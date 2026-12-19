@@ -1283,3 +1283,118 @@ def test_pr303_r23_family_escape_rates_bounded():
                        if not quota_sync._alpha_value_shaped(v)]
             assert len(escaped) / len(values) <= bounds[name], (
                 seed, name, len(escaped), escaped[:5])
+
+
+# ---------------------------------------------------------------------------
+# PR #303 r24 repair: attestation completeness (dual lexicon),
+# compound/cluster sibling escapes, loan-discount scope,
+# symbol-segmented strong forms.  Generation dimensions are
+# disjoint from legal baselines (onset/consonant inventories,
+# stated seeds incl. hold-out 20261224).
+# ---------------------------------------------------------------------------
+
+_R24_OPAQUE = ["notecabb", "racchome", "cakeracc", "notesahh",
+               "sahhpage", "booksahh", "homesahh", "cakesahh",
+               "raccracc", "blograccracc", "sahhballbook",
+               "shreflet", "shrefles", "flasquat", "trischwat",
+               "prisplat", "brochrot", "troprat", "shrefled",
+               "cetcetcet", "lifliflif", "tagtagtag",
+               "pshatt", "pshikus", "schmofu", "pshured",
+               "pshori", "schmasa", "schmapub"]
+_R24_WORDS = ["zine", "quartzite", "magnetite", "calcite",
+              "blister", "cluster", "plaster", "plastic",
+              "drastic", "glisten", "homepage", "notebook",
+              "dreamtime", "waterway", "pshaw", "schmooze",
+              "schmaltz", "schmutz", "stable", "plasma"]
+
+
+def test_pr303_r24_named_opaque_refuse_all_forms():
+    for value in _R24_OPAQUE:
+        for subject in ("password", "token", "secret"):
+            for form in _B1_FORMS.values():
+                note = form.format(s=subject, v=value)
+                assert quota_sync._secret_shaped_value(note), note
+    # Symbol-segmented strong forms judged jointly (B4-R24);
+    # descriptive hyphenated phrase passes.
+    for note in ("password: Xk9#mQ2$vL8p", "token: Zx9#Qw8$Er7",
+                 "token-Xk9-mQ2-vL8p"):
+        assert quota_sync._secret_shaped_value(note), note
+    assert not quota_sync._secret_shaped_value(
+        "secret-window-2024")
+
+
+def test_pr303_r24_legal_baseline_passes():
+    false_blocks = [w for w in _R24_WORDS
+                    if quota_sync._alpha_value_shaped(w)]
+    assert false_blocks == [], false_blocks
+
+
+def test_pr303_r24_family_escape_rates_bounded():
+    """Generative families: cluster+coda, cluster4/5,
+    compound laundering, triple-obstruent, loan onsets.
+    Bounds above measured rates (cluster+coda ~3% attested
+    pairs, cluster4/5 0%, laundering ~15% attested-part
+    residual, triple ~2%, loan ~1-4%); attested-word
+    residuals split from unattested escapes for len4."""
+    cons = "bcdfghjklmnpqrstvwxz"
+    onsets = ("bl br cl cr dr fl fr gl gr pl pr tr str spr scr "
+              "spl squ thr shr sch sph chr phr st sp sk sl sm "
+              "sn sw").split()
+    legit = "note cake home book page ball fish tree star".split()
+    bounds = {"cluster2_coda": 0.06, "cluster3_coda": 0.06,
+              "cluster4": 0.02, "cluster5": 0.02,
+              "triple": 0.05, "legit_opaque": 0.22,
+              "opaque_legit": 0.22, "loan_psh": 0.04,
+              "loan_schm": 0.08}
+    for seed in (99, 424242, 20261224):
+        rnd = random.Random(seed)
+        opaque4 = [rnd.choice(cons) + rnd.choice("aeiou") + c + c
+                   for c in (rnd.choice(cons)
+                             for _ in range(2000))]
+        families = {
+            "cluster2_coda": [
+                "".join(rnd.choice(onsets) + rnd.choice("aeiou")
+                        for _ in range(2)) + rnd.choice("tsd")
+                for _ in range(3000)],
+            "cluster3_coda": [
+                "".join(rnd.choice(onsets) + rnd.choice("aeiou")
+                        for _ in range(3)) + rnd.choice("ts")
+                for _ in range(3000)],
+            "cluster4": [
+                "".join(rnd.choice(onsets) + rnd.choice("aeiou")
+                        for _ in range(4)) for _ in range(3000)],
+            "cluster5": [
+                "".join(rnd.choice(onsets) + rnd.choice("aeiou")
+                        for _ in range(5)) for _ in range(3000)],
+            "triple": [s * 3 for s in (
+                rnd.choice(cons) + rnd.choice("aeiou")
+                + rnd.choice(cons) for _ in range(2000))],
+            "legit_opaque": [rnd.choice(legit) + o
+                             for o in opaque4],
+            "opaque_legit": [o + rnd.choice(legit)
+                             for o in opaque4],
+            "loan_psh": ["psh" + "".join(
+                rnd.choice(string.ascii_lowercase)
+                for _ in range(rnd.choice((3, 4, 5))))
+                for _ in range(3000)],
+            "loan_schm": ["schm" + "".join(
+                rnd.choice(string.ascii_lowercase)
+                for _ in range(rnd.choice((2, 3, 4))))
+                for _ in range(3000)],
+        }
+        for name, values in families.items():
+            escaped = [v for v in values
+                       if not quota_sync._alpha_value_shaped(v)]
+            assert len(escaped) / len(values) <= bounds[name], (
+                seed, name, len(escaped), escaped[:5])
+        # Len4 doubled: escapes split attested vs unattested;
+        # unattested opaque escapes must stay near zero.
+        doubled = [rnd.choice(cons) + rnd.choice("aeiou") + c + c
+                   for c in (rnd.choice(cons)
+                             for _ in range(4000))]
+        unattested_escapes = [
+            v for v in doubled
+            if not quota_sync._alpha_value_shaped(v)
+            and not quota_sync._attested_short(v)]
+        assert len(unattested_escapes) / len(doubled) <= 0.02, (
+            seed, unattested_escapes[:5])

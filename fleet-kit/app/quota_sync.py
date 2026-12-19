@@ -1476,137 +1476,147 @@ _QUAD_TIER = lzma.decompress(base64.b85decode(
 # cake) - both have clean quadgram profiles.  Judgment for
 # short tokens therefore also uses whole-token attestation:
 # packed class bits over the 26^3 / 26^4 token space, derived
-# from a public-domain English lexicon (dwyl/english-words,
-# Unlicense), lzma + base85 like the quadgram tier map.
+# from public English lexicons (dwyl/english-words Unlicense
+# union CSW/SOWPODS scrabble lexicon; r24 completeness: a
+# single lexicon's gaps false-blocked clean legitimate words
+# such as zine), lzma + base85 like the quadgram tier map.
 # This is a corpus attestation class, not an example list:
 # every short token is judged by the same class membership.
 _ATTESTED3 = lzma.decompress(base64.b85decode(
-    "{Wp48S^xk9=GL@E0stWa8~^|S5YJf5;0Tli#9aVDh5Unxtk;oe*gm;)+v4u)qhD0d|CF`FK$Q^Zm"
-    "~fDQRQJ?{S+lp^74NAh7c50-RkuH~=H<H_TO!5IM}R2V6z6R&2r_)t!I}MvSO%K^2AhlD7~WSqZT"
-    "y?&jMs<B#(-$U>bQp|r>k^inxc(ZEMxI(e&)~l_BNRfeE{+e3FOq{+7S6V-yZ{ZTk0+}o5@y3Dcc"
-    "5Y9)Lfh{+#6TDKpf+avGt~?SLm^al~pI$VD#QJTX?PL}#LFSB2AOcBJPm)0O6b{*~%<W#y>2h%q0"
-    "kKZ+xTC9a2~*29Vjpu<*S&SR2TzI;hJj)WC)`5IcNtHyc}4c~o)&7g`edM<LvHBSfI{appp1l$fO"
-    "6R%=UauAJYstq|$j~Ny-jBI5mbh8v&fh{l9dXJ|S9p$A2if3aT2leTke&3n@bQ4zyajZ#XToGQJe"
-    "!K4&gz{1cyG{3qTl$-PsqX*v|HKa{pY1n6Zp+TCD%Dw@5XFTr^{IIRO)ehI|C5#HJN2?Za*l>l1K"
-    "w*@f9iC^w5kw;t4zU&piFebMoze`o4#Nd$rr2^6f-NPD2^Y>MXC%yj>ch*HeGV-h#9;>WcmG_dnY"
-    "o!xW?3Y{pFe@+;O4FQXe`=PQ-*>uly6!5~1^N+Ior;6i5f}0!0|+d^J*`e+9=MJ>S}>Vk43D3t}h"
-    "W+pl_F%I!^7t!xrDLCa*cvIkW0CXCB(VGnufed>a4vQEWbgh&O@tFL*I0c;2^VF}=^kq~;RaLsrH"
-    "P=cm9fd%feq^+ClIM+8Q+g;)lnEb3U^78gXT^9d3Ncm2Nw(KG<<S|%?$6x3*9(HVQ`xf@5QbIEoj"
-    "u=m)IMz2_B|(luYl9D13{&lbRMK|FoQ$+B9{#Uu>EI>xf%~+a-ecveC7q_<X{+v}kMj(aKmFdk%R"
-    "cBD6_%<LPLXol1Bm=d;LlzbGUsM+CD|~dHq!o>*tlc&n)%}t<@|JTNEW|w<^r}$QbYM7FNpqR=(s"
-    "F+%s+cq<Y8~&Yy_PiFl~qm4hw(MnJ`T^6|s6RICVGUUyRG!5mrfE?p<e4{5~rBta$+2aasyEyxWv"
-    "ONP@?Bwe+|0l9k#9pvPzFi5zj>Ylp$h)Za`gy7^7?s5NsA<Zb#s-etkk<si|8V5a18t0}U>&lzb9"
-    "cSH}P(4}YhfCMe{H26dMD1@jUJqX4QeazD2=#^rPKi3E+D@9iB!RrNeS@EO-2GI)>U1YbkStVI%F"
-    "td~-O)tkf(k)IxADtaH2rqXn@Jv2;3nE)Hz9-oG{no2$e1-DLep8tt+d$G!&AH{fJY_8Pj}G5@p>"
-    "wPN<wAZpbx_3o8A}3F%OM!KOOsc^=tVZ6;xUiO6+sFs3aei}FU_8%tr+v^=d%%kK1JF}gbGVde|@"
-    "J1MWurg)=*-iT;$~agOSQq^%77((q$q0?&{T6pM=!kAlts3a|r-9>3No?|1Z6vNpE56kpKh5s}0h"
-    "H?kat3GA6ijOgAC!X2B0Ge9{q1J-(wpWbpK-7)YJ%+^5lUdXn*QTy;BM9#gCP3afU#sZ02EfL{DX"
-    "Sx=504RymR2fy1a8_b9SwsKXt!+c?h2B!0B%MW&KH&6fo4<}!woK90R00H0$l@R~{|8;v$vBYQl0"
-    "ssI200dcD"))
+    "{Wp48S^xk9=GL@E0stWa8~^|S5YJf5;0Tli&0PRMh5Unxtk;oe*gm;)+v4u)qhD0d|CINSWF"
+    "HzRFu5>84KAzcsTV1Hx+Ey@YL9tTwgGS>xM-#0QzZ9fq8}x*=@@}>F?QyD`iBX#zLL}r@5)e"
+    "@s^##@R;#cK9w%X=I7vI~RTk_87G1=66`cr-Lk36mWRfz%aSwyuz<_MKjr8@wuS_JYA~2o9p"
+    "RwCV;=$4f`{En<5Ok)nM#k&`m~nA$@!f3UolcBK*xgxmzcq7209!A?ifR_>N=lh+q^yHx;sY"
+    "}D<H>V5E$2p}k@%hIR_F;>`wcdjud>B|&M_RB#VQy%yz*9vTdt=!#c^yFIhJ*eK0Lpc)>Yn|"
+    "zI><Eg55{HwrGNFaK^zpJ1nq>7Y$}C7y=OCiPfzA7U34esC3LlSMak%7N!1<N@uBKQnc;WcM"
+    "^a)lW@w4_npn>t<K5sHU^lfgi1aftu<98`KdS=1h5cMgz3r`m#QR>YHD>M?XUKY<ppKeDM|h"
+    "EnnffTRHDhL6CZn?;^NY06B&B?tfW<MfU~zE{LN@MLmnDmBV2kT%(2xduz4+Gu3jm1uhbj@*"
+    ";rJng>&VqV-~z~Fo|0F7p8;Ao2uOyw)?skwbx5;&YmkgQApJ$4GbAG_x$+>Bk~Gf*)w931m1"
+    "zBnP6IKm{2xO9i09U+*pX&k@A@`z$uI@s43nmI<+FiJ*nPn0bjTwigt}S53XVfknZ4v10$`("
+    "%=d?GoY$0}Sy%SuyOaq}5#d)@G~PQIJ*miwl^hFvxKgxwkEml2S21l4eLAxd`#Vee8zhaai<"
+    "rfT+c5oyNFL+UQkwmmEUaG4NC&_oYeI&GVFXh9vN3x@fW3$wR4}3F`nQF}&^U!iY*2vUMsBW"
+    "m^}X#{$6lArY=VPePd~S}5NFvLOAM^emK7w|;_p^X87{0A(v`XX$E(=UoGlGmbxX&t()B%uJ"
+    "~9=Ipk;Tn(Ecr52so)FxEh$^5C#oIV%WNhtA+aqbeXEYBQzWh4EYlS;n~1}O&&|5K><W_3bn"
+    "EAb+<H$P<z0v+#X#xLJ#F$x(X7OIF)9Ar%YQW&6IYv<6o|W2&W9=4i%v5=5ay${rG$9luKOx"
+    "KWAy0We7HyxaLae-ILZwKj2Fs0fVWy`W*2Nx;I~cIRMB5LR@-5#FCv)c5$?u7OMre`%apPe#"
+    "KxQ1p9w7_%pTln+#t-73bDj480&Hf`%*?oV}(nIOGF#wWosOPdnn>)UYYF00+ZNcEGYH_orm"
+    "?J4}$p65{EX;>o}?hdXIHpsX5yjp!KobApsZP%qIW8&D4?^KJ|Kc-M;r{CD+Zjde2NMs~pmK"
+    "hweNQ#hJaHO#ZwZfrfcrUJA~y|8e=^4f+xyo?b_#g8%6sNc2Zi?Lb;UicD>D(X}z5xk^If|R"
+    "~fIb#1&j=X74ejWTZO%D1qUnW*A{hq8g-a!lL#;4Z6xOSkK>5woe-UPg<E1aO`kVI)*+*b>("
+    "VCuBP91mhj|DN~FRGp5cWa3DMjKim%hQ+X5Y8G0b4_nmoOu9M>#-s5i=B-wz7=lft0Fo{Hrl"
+    "l2iLDrZ+?h}*R{&xj(X{8#DNhtg0FnaB3KpRWV)$hJ?X~`-Qfp-fm@(GX-&uA9_00000$*7p"
+    "d11d1^00HR<l@R~{HzaguvBYQl0ssI200dcD"))
 _ATTESTED4 = lzma.decompress(base64.b85decode(
-    "{Wp48S^xk9=GL@E0stWa8~^|S5YJf5;NKw_1zi9DZVE|$F-+L#U%PQTAe5kv$O=<5b7fojgv-${V"
-    "Oc%^dm_0}OW2ZcfRZjPlkS9z&0=^8{U}?*Tc$l_t8zPoSYv}J4PfXH7Q_mjsLb(xd>=LC)R3WHi%"
-    "NAJ*}=G=Q`B2Wco3CPBPNb;6Mf|4&-3OZ-{<1R_ucW<TmRkor$z8P8u<oiw|E~I_p7G9)giUgw*j"
-    "_!R`bX=RG9uXlc^u7a(Z9nDPwFIu@lGN7Pf_JRVf&Cx`oFe0MbSV1NKdLV04mPwmjh1^s4@ut~UK"
-    "{QeyrC5ndTW$`X%hD)?E}98nqbcKMEJQ;xg2Hy@S0bekOKEk1kPOCfnQSwC_2da4U^@<cm_Twf~f"
-    "37l2x1K?120#Zlt%~3o>{yeSPT&v&Tcy55TswJ+SiU5GXj%q-Yt8RCsfin(7Y{H9<v3>3A8rgRtF"
-    ";!k0ha^@e7WyhEyMW@qI{jT8P7fQr<Hh{<^eEy9PDc7%u$%Kz=_HX3bjf|O8vV13S99x6R6zKUIf"
-    "_8q)7_Es0dMsi)GpOOe<l6#X$TB6ePe&6#a0CttW*G?p$<#Phx@yF`nrNH8titDP@TGB9@EYV>kd"
-    "Xueve!kza(rj-UNk3GwS^orXXe#+~<6QhtN@{#(B7%*rxUH_o!tF7_-ZZ>>Bi^aPDe%sn8+KC{l;"
-    "g3a|P+C+DPGtS1_IqZ^Clf%Bd?ab~O?dNRS{>Fvb7##Fk#CsY}0hYeh+P2U+<e}**d7GjlKlevi3"
-    "`gc%JY1;rYsRRbI#`TKf?wdtoEZ?BX?~BmF=}n->5GW-@#9}@uSdl6h3c{(yej5Gu4pZ6q3x7kEj"
-    "*hD=#)Aov<LpuM>)ost{}pj}6aDPILvk8`WM*@6eN{d3EAb+F?H{7s%vYd0zz`WI2)7+&GH1v^ti"
-    "ZXF-!4vo`@4jlXT(FoxSp3w`ws-0v9m~BE3snl=T=fDB7wnU`2PeoIrbx&);is;Awk|+fX2Xh9-W"
-    "@td>WjW_Q7<Va>ZgC2}oL)xh^4Dd4Lh?XQd%+J2NLQyU^@m@M+9le!j*%;UUwW&{~&!nG@B5!Hf="
-    "n6<u6H8m|@MYqL^6EK7cppinY|mcx9aGkzof(=|5=H)@)<u0Bo!J-#T1KmtfQ?Xm(GiIhu;fOsv$"
-    "ZTI|a)bs*pPGia<Q6$;pJtQ4P{$7DgD=hQmTln?7bmlKI>&L!tO$FPR=|aR@zy(*mMSVcyxq;GIc"
-    "sr7AKsTXye~8KQjF?nr&xe#X+2<az#{GFDTn9jp1#8}e|4W0DB%(O$TB^h;6<&C{S4;9$WuvxX%{"
-    "?BF!$K}ACd(g8m{w)X1IhUt-QfXUK2G8OAdUbWsupBoxM3-%^<vrW-EaH2<PdWm@Iei)q$l8d;TT"
-    "f*pVW_IWBd&hYl-lqKL)wOy}YbPM>$2jA~L#U`3UfjpqehiJT%&kA9)JzKrp!T2lK8t3RRRku(K("
-    "Fk5Pby($39gTxA^NpR`!uB(YhO#wKT}Ig*h^`t&0ON89qOE49K>V=BqfczHuyU^gRAqGT+w$JXy}"
-    "C}r;-iO*|t7SI*}^R!Ha-4XkAU)(Gg`7bQGKVsib&C#2UyiGLBum|?E^xU6Zm4fjY_dgK)&2l+FW"
-    "q~acy>h8o(o#S_k?aoqoa|i-rzZ@^_!eokrQ4E1r!5+UATs-v$9R-8M0Hbz(Zyk)$L98=oH7rA#T"
-    "L((Tc__b12T3jN<@S!`0v@FvuyzxnaZB#R&1lKVADJ8us9G4)SLuBO5|92GPX+UIOlCCgsZ%Rk|l"
-    "?+RfOBI&^Gv^qo>O9ni*ff##i+F3KBwf;@Of4n>VJ<pB+kKlu@E`jU&6uUdb#_uNWq+Y_ov-Crg)"
-    "#FzpW^JQAaZFpp^Vnhlnlrj2Y6Y>N~0E!j@PFOQ}NB80K2a%&G?k{t5)vjum}>|L4VSJzl=ER*!C"
-    "0kIUA@8fig%<98VW3CFpVW*tfppEsA@M-7f^6<bzthF64PSCZ?r-;)a4#}P1V0wewwwQ6jpPEQTP"
-    "d5enSBB-=gyENf=k(eI;sc?4;%Q30NF#QhPxVK<0;~2dgt_eTtV^+fM4kswG}ERPO90_*(-{0<Fe"
-    "o%qVh*wGt2GeIJx2HW%#TUbN-Q_&gmMNYJ0s%r0tTMj>tu7tC3|nD8(LPz-skdR#+zq$-*SW~f+A"
-    "~V`F{a#i00hq@eDo_aTniG>7_EAFV8w#Tgv;u;?dIV=B#7kH1<O`+PPgH313-3AGix<&f*llZ_q1"
-    "``71JD8*YgHN}+X_*m3~@ACNK+M*#5J-^P^x<d3ng76Z<O{OT#T1z)Ls9{K@k8Yq7^RnIOkKcMR-"
-    "ipaC2nGtX)G{-}-=^8@>N}pa~QV&GjJ?Ok+U-T|5p^6gZ$${$?*@iPwjOVQYKu}4`0ptb3(Vd$72"
-    "P}nL&7G%LHu+mk@F!#Zu#Gmphir@$WyG07%LShdkOEIRy@<W?aW~m9K!>9kXba=X8x<OLoB~KmNa"
-    "La<9H)bHje%C<U{IB?rTsH<^WE}{sZ_e=^gR%ulB5StY;@nemzD#M&26>~<R8O<J!XIuBm|vw2qf"
-    "S(#Gfy2r3rdWKlMay>R<k^>FMq|e<h&R5WglLc>lkV`K6#`4T92P#ua1HnpL({LF9VQI%>{mi~@T"
-    "n=FMiK>`HMZ{aiZ7&Wb^-qHTU=5DhbFDZnkm59#7hbdvOO7oRT~7?KMHF2lJ-Wybp4+CY)IZ|Xz_"
-    ")_?I%H@81-oI9mL!|gN$f<y+eGB53wKD4;PReiBH+f{T1Eul7SDvU+j@&0~JFcflFUeKp?UE@E><"
-    "PX(1;$6*3F4z(l_ByeN)de4pF5zwB20-;%rvssONfm#rtm!4t3H~TG2}e~1Da@OU(%U!$Ii(AIK$"
-    "rEL?;EwC?A?jUALGZ08fQxFBfNFyroSqqnrd+V{n#bx(KL&)Q*-hU+H;nW)HX_-P=)Pi4_uFAuu;"
-    "h9R(e(c_+8^L?IxadetyWt9ayr{vr%Nx$AAl!T@I~=s5TOozpyG4EcoH7ihaVo+>uQIMjeXYQ~iJ"
-    "R7G2d3+Uy1$OF{qOwa#qjTxh)Ar_^!r0BJaxF}7rC1CXe=9d`672b6_KLWqSK9ixdG`$|2NI{)jN"
-    "(JMn#K~l2%nVBfZ07MXWDj3DYy{&w=fhnR>;`!{o9gVhFmVUefFbo0)0U@u_<9V8{1-hhXiTGRFR"
-    ";JRmtruz~V3)lX$_{++FCBrEnkqr<{BVME9#L(#aj*EDOY*4as~0uP6~RYKU1iBdrOQm*x3fJmmd"
-    "OJ27=v3ZT=qK*l9XqF%^=T2KxLwGg;$R~Yh|4t@K+`I1!wmq)s6%3)T64%0pHtO?M#|XehLyZtq7"
-    "X@tN*|}VlEohNI@B<na^%WL@zDO2}RCAY-Oz+W}Nd?1hQb`ANK1+rXNB73f>meJt?o?cg&^y9xq0"
-    "wHKcX|AzaDI_FGiZ+-4KAUJxMDYP{RRPdaGCC<ldi$v2)}UgNa+rt|A!aOOg#&QBLJXpz;kIK>ra"
-    "OS>ma2tOzMjP5(K`08ep=7wS^-UY`J>1En4fMuH~TI@eSDdl)Q0L^*HdNz<AsCraxr1R}eu02Wk|"
-    "3Ws#lUI!N5d`Xktag=K*^}wxIZX8qvj7uk9AAj`7R<58k<Bc|cTS92^JJR>8#<zQx0|YS+v9R$6d"
-    "*G{hNJai0g|+mt)YAWbc`*hM!f6MXf_wyFnhTCL9b8|uFp{?Bg-VO`RhI1yec3(Syg@S$q~8!-pV"
-    "Zp@VYmEc9-Og@@crl{#5U}L_OHFNPLHk0*D!{w}+2b<dZ%_1t>K+pd4r_h0B|bPD#pgB<@&2dyy$"
-    "6_#wk^2M3i`xj=^`5Aidl>CPlvz69k!SMvzl`31)GWXf2a9|&fG#E<=+`fN<w4V&HpL#9J=rYs23"
-    "(A-6+L>=5_(~9b8k6!I#t3EXX=E3Ug<+mQ=4*mbzsB$TaPSX4j0Uo&5)(%T|O%BPcj|3{_)=9&4Q"
-    "(F3!0Z!}{`6_zPGGd>=Q95Q(`xV!RH+@1rLDL-MSi|N;pLb?j)G|*07<q>ykuxnnF+d0-k8r&_Y|"
-    "G0(LFawUfYPvQERkWxCRIYn4v|d)JOySaDa^&Rhv;-KC?3<rFnWW@Ni<c3DrvNB5|X+tP+*<uekD"
-    "tMm^y&WmY}OJyD7{!<R$&cv?e%0y$=<?ej_ZJuw@;1`seAH>L9!1h7Ew9x~hB3g}=k2D?UqEso@k"
-    "oXE@(=bjlMEJ;Z(2%kTn$=V_aNmwdbbPiSH$p>bxmn7}AwBb;I5)8rHTHx$@JNDexF<(l#AP%6S<"
-    "zGO{qXzXXMzvXQpDtPtoD7L9<ktcGi5@F>tiKGJTgDn)n16R>eHBcN-<Q66<=3I&?xfx`IGjzFc)"
-    "npp{Gb$8kon?aYG*~6phn^%C8A2Xn#LZ?0qd!3gl`FWo3Kn1{9fYKq3}G@na{H~%UN78eqUu3+7?"
-    "P-!qLOzAH3erPTs-0agVZAN-CLd|_43|E>5#L59F*gHpEWQphQevli@Q;QXl{CFalq^sMzv}1+7&"
-    "1SErTqs-88apRLNCMXrZd8gwyDgr<*d64oz;)J;rxrK7wx~!L{v2(|r|Ln;P2%r7qkeN(mLmt>S&"
-    "q!76oRh`7>by>2se_T}A={yB+LE0VpSzxSpaUGv>XInTFYOwiC{zIbYJl%HV;mt9U|(Bph-ubk@O"
-    "S#Kk+F)y(U44L6py;I22w_|+Oy-SZlZT@6Ds71iaIHfzI{PGPX(@f4UVzPu(DwOHT;Pu)(VZMTLY"
-    "6wZ1bkCK&x5l7?RIZ~ftrNXRITx?w7Ew9bZ9=~O65F|9mDMjW3-Ct5lAk(%s{_(h)2*Tr=|*VK-i"
-    "Ab&p#DjW5)rvb^J~fFryps60r7#@KgavTLFnGRmr4f)-+-#+=b2XotV;bMHaSkI8&Y@y8QTZG5lV"
-    "6t@NkarA?x2=*8+#orI&ZXquqcx06KDi%~UiqFRQaA^^t-W){+>N(y54)J{y;h8=K~S>_Z1R3gQ|"
-    "MkE;8DixES@!Whg%(bt+*9=Rwzb&bAIoL4_v(*w~o3%~6s#G$@Qy%;PFGkJ)@`H(S2z?3_2;~bcQ"
-    "zf{NsyLR3s$5Z3p*!8a<Eth=f;a#|D#cn-sWF5W_Q-cqmy8+V6JF6_+IS?+D#>=i381JU(co{8Jh"
-    "k7{xcT&jqz(-3k>;M%N)$2R4{l|;A-T{e!s`vHg3a;H8y@uPGZ=>%g3wS_I)U^d05&cC5$Nor^pS"
-    "6%HSyo+J);elRl*2FOR2hyv;k~G)aO77H0fSMh&=uFoB9pcXm=Fk&w}?xmwK8sKurIahS=+GNk}*"
-    "Ne$H0mBLPpx#Hr1d$1zof_o8flkAU;VDOE8qC;X8E_F0J!Z-lA$t^Q!>8S1hkltXw)dVD%ecKc~Y"
-    "4%R5kSM{_#d;iO=TVjL{fkXE3Z;Xa+9w0Fam!U}T8)UP{)<0GG=99pPuAv#vq@jPM}EDoWJU=dwX"
-    "PR;}wz`?d@MC6%My&byD8G1kU9tw%Ex$e_6hh^wCs8Pd1_O=!@f6fv-1!KT93ZAM_vU(RJ?|?uw_"
-    "Svm=T$j!c_ybh!Ogr;${5FCPIA2=Y6NaPEpZnXaG9z&qRZ$LrEO-jlkc!%G=R5t%k)rghN#zk~<C"
-    "4rq_|#I5-?f-f=i-0D%ccZb!i)V!MA>W`ag-Zn0>ccC|4uP@wY5{ZG77U^?fweF#4r{I?l563tZV"
-    "R%-?0$1_KBS&tC-0Eaa_P0o7Mr71W@80HFj*QtC3P6{HY`+y2NLcc_KqBLx3Gwlb1L;^m6gKJ)Tu"
-    "yNHdWl>0D<Q)(2%}80hrW{bM<N1QyQW1zHKozp!((TndVMh<fsmx3%m;Q|x5(PoWrk(-!c%1zwEn"
-    "p-A{K3fucVUcS9f57*YQ`V-^Y@g4UQLuA6`oD19A82mc!d^94*)=S&nWKa9fJ@Oa2Fj0VKV*75rI"
-    "Y93V!_dKNPYIR8TVoVoJDZVJ+m}FzAt|QzCKhN)XuB<y>~c!KH}qYklREbTVmF$UDuYlYqb8XU4<"
-    "C7Xm`CQL_f*b82thRfhBdgijzGJLBu~b%Yk%@{%7hSqgzSsEm!f8J#x>_w>WF^qy%!}CJKbSeFnL"
-    "29vXpb;7s8KvI>C1P9V0cR*!vZeszhY;K3jG#4IdZlFpfPX;G%gX?Q<IbV`tgP;1l*ghPNQr$B)&"
-    "oeF+Uu10`Bv1s;EoWJ@9FvM9(mIr#j9J&xud@|8aJ+<j<}YRw%(3GTa<*B|6iM7Wo4hAKa>In&)_"
-    "wyl20jy^5A>~H6j$LgC!dY*ggXQwE@14HQaf@IxYDk84|IN(!>0*RFdRpRuCrHz=Z-`0wVoaXo*T"
-    "gVRvxGPf@3V4gG$x&|zjT>%MdXXzroq~N`<{8uuzXC}9bK^Z8$1II(E;NaPH{}!rf|Q#RJ`_BYed"
-    "Svdw`nREtcN_mLsU+-^#EK~Z~_F8m;3m&b1yu=l!j5ZW!==SauyUdK{%~+wOCcLmAS+{WHBu_Lwh"
-    "={nHk7`f4Y0jvSiW&$akr~<s)i1;psU}^+|l+Aev^l&dP4Zg<cgE49J8RS1vFTrCHts4MO1sxoxJ"
-    "R#fSF3NF+FYq_`)MaF#3c?B90e{ZB6h4ycmK_$q<&_>>Np2Hs)bOx(Z{mV@!9>OaESCsyN=hV);H"
-    "xAiCyDgm{+n)x9DXDf7zNcBsu!<#7UkD$$UZ2l7Yf?8O0$z@~!Q0gGcKt)!vdI-ugof`+ZtZ0~qe"
-    "RkzppHt;EOf3>bfzf^ka)ymzii+m)Q=29#xNrrDRUHr_6fbDurZtLvn|wI)RYNBNtC^oVcaxOa))"
-    "UTAfLO;nX~v9vpexBNoCOX=avv_1CTLDP&(CJ&y06khVZq*h;Bbqhd8q(V#XznS3$iBwShTx{HSN"
-    "xYz?K2DLAc{Qxz}EYUuTav?`^N~X4q43-4=nxz)oRyta-HdYcRZEd#<*Px9SuCzR)eW$|3K<;;%^"
-    "2<!W=L1evw1F0$%U<<u#{c83zT5?2>tM?VF2xDEvpasLg{)|s<&$7WenX%C8qOC}`fy&uEq)T?0*"
-    "iHUefG;tU~m%cCf`+Y^vI?f9ClXJu7#)7<k|7zSXuiI-aQi~!eb~6n9aq5gh`oTkdT)Re5%`|@9!"
-    "iLj!hH`<*ts$_HexigB%-9T>Fkkj-v258c`uk^&9(}08t|c5WXI^wpucl_7Bs9UuI1Iy;t~(|>J|"
-    "GMpm(s?f+>+UdIAkcym0qZxydq)vzu%TyLq&~>Ihg!o%O(^9XtH<`3sRD*PteV*ckBF$ef4%6v5k"
-    "ihAC7eW-qD-)b=s2WtK`J9o;E)Nh+f-n%WdhWq!w0)pKY>lS<1B^bqSvxToZR}i9N)$>IZPEaGxP"
-    "T22U>;y!@Dxj|3a{4T4OVoRw;D>y2ME!R^KT3sb1afI09FO^MpR=48;bz209MuMzzD?a>flOPQoH"
-    "_)a?AMtfmJrcSz&<KMnL4j*8>#s!C;MFO6c#?AF`AQBn@=|uhq<@?|@n*Ipv>YW{SepAm}5<YLS_"
-    ";re)O##Lo3bC`15u<no!Ow9UZ`4I~bB5wQbySo2RqwLXAr4D<FB>^Z_sSCtY1c?k<r$iP==_c|^5"
-    "y^k9gibc;;u1GNm|PQ>8NlE$WeuzzSJY3^a1|k7yB{ZwwZT-J^k3sze>YL@=n{4{TbL73Ql|(80j"
-    "$BXXY+CCB%IV*fM(;QglZ+$s#$US{BINivi;I@zVC_&WIeT`B|FyATXYXaESWAbs2(#YDQyquqds"
-    "ZQ>F~aICITLMtMY|5QKe)Vy4VY#vJ8w_wR;J2MMGs2&;LO;UmL9ipOo_Wds6TD2wRC80KK27kl$|"
-    "$Akxu!`ig(9oV{4z!@~Kj=t*(5c4Y&ejvKt8lZET9-vDrXb;SF3OsZpxnDu;ZGG$tvR<&rr#`wqa"
-    "KJvC!5eJDm&W}G!m4r#P|0PGuHAx~zw|}yJLQ0e>`-xAxPz1c00000Y%{a`bFVfv00E&eqP_zFNB"
-    "_ICvBYQl0ssI200dcD"))
+    "{Wp48S^xk9=GL@E0stWa8~^|S5YJf5;NKw_a$NubZVE|$F-+L#U%PQTAe5kv$O=<5b7fojgv"
+    "-${VOc%^dm_0}OW2ZcfRZjPlkS9z&0=^8{U}?*Tc$l_t8zPoSYv}J4PfXH7Q_mjsLb(xd>=L"
+    "C)R3WHi%NAJ*}=G=Q`B2Wco3CPBPNb;6Mf|4&-3OZ-{<1R_ucW<TmRkor$z8P8u<oiw|E~I_"
+    "p7G9)giUgk3Oi@XPt*$2$x1fnxAj<8!;m|0&zsqeF(1yi3mvO&6iPpa3jTd2)!M<f7;)4jAR"
+    "5&e>OOKw{_fV=NI3vm?)OoIOQCUB5ir28pen8;>)_CB+!FK02{Zs)tGNpNJH_ZTW}u7z9M5p"
+    "@=^>hVJ&pt8ilp8QL-Sj&VI0w`g@I4TJ$Fm)q%e6DHXj-Q4Ji!H!sa|dPO2=3j~sPdsL2&(0"
+    "o}d?MvxSd7Ea4Nk(u2T(@38=;||240Q3mAD!m)o17OdPkWPp=LT9sQK*5nn76uEG@j+x1<&q"
+    "Iv)=3u<>0v*>RT#M*eHlQn3effoZP^xJZcZglKy<uvHclz7cl8~y2xnvxd~sN>QPTNfeCL*C"
+    "Qq~Zn7G}y@G;EkUW7GHQ4b3wv-uyLHHK|x^9G>$Cr=+Pw+c7%Kupno!%44Bh;&LA-1`W$n|b"
+    "n`O-d!CmyjGx<;7611F>i-Pst=aU9yvBe)x^sj7IKM2Pm1>o?ZA$NXJ7|AImtMu=9wMlDaR}"
+    "UWtA-sa9zZDy6T|gO8iQTxp9tQ23F){v{a^`X<%X1`^8^*Ynvv1f3(-J<=-;ls)qacamz$hY"
+    "D~b?TwjvZH}s@IsgWrnG$04Q@rFIfNnTFMgc4>K@Y!gS!cPGTG6jiN_t<ODePG#2K=J{$BHc"
+    "wy3Mlk5TS{@YHQCtmz43(Nj5*$!}~mh*@<Jq#@Mc_;-?)rPTS+Vsp^8(4q@&UAZd}kbj#Hb+"
+    "V}3(7I*+iy9I$ek%1Jp;-`QLlaR}cFH5<2d+4!&qLuARI+18~{pAdi?nJfH_5LM*5F?(hrCb"
+    "{d0ySITOFRu`D)Tu(rEB4g<094$fe7S5;=Hu=-wOG2oF=+G<D-S@-AKA83iCuZ7q$H7h4(%b"
+    "G(u{EjX_lSDH$qTNYWF4hCUVX*D3&q(Ej9SY0bKleiS9D02>1MO`4QkS3<=rx`tTx6kPMP_Z"
+    "xG9kYDGEw&bPAIUHV_(1&R@J?&~Y;`A@lEv(qiT-8e_7ssh-heu;^;>RRCficSUy#HBTl6v!"
+    "(hqdU2gm<s1D`3!irHNcgJv?^~jS2BiM9~?v9E32)kJL&7MSzZvl#o0jm+49Y=Gn_8Zvv^<i"
+    "Xkse+zV+E_1<PJVE?&77$n=!reg~u@$7MZL=OchWHIa`R#}TF_l8wW(2x`rEywd}CUS$_i1Y"
+    "&)S&W3_YXaJVKTyCdpV`n<EzqTros87%NLUz0d@+xFoB1g<o41&0cev9;ATN-DJFj>9);^&a"
+    "f=c84mK6OSQ@2e+7m}2G6U|gwK{2Bn6U<bJXkc!YKY=R|$oBHkYr4(VaIO@ov^ieI<e)03i5"
+    "<F{O~#6~zV5AL$2R=25a?VPSzFEChmkSxM`(kHCS_xPr%^DtUzmt}ul)l4iWo;fxH^z3mhj("
+    "q+Zff#sJC)wGybHCU_Og002r@VRJ!WgaN$|j0m%Z46$Y!WLX_u$qL@V2kD&OLXiXs8s>q$yL"
+    "uA6j^~7OwR?}FbPX?(4Z6WKV2^<-Rde^ez{W+sqmxJVZzPCFQm)IvtMObA&BGM)csAI$%(jR"
+    "?_z33uR5Yf?x5U$a@>*=4Dt?ik}l^B;9MLS!=0I{?h6XwJ4XbtF<3vKjpC<>5;YY<5;Iz;a<"
+    "37$96`E0?Ae0n_i$CpQSN|ZlL_#7)EJf5;?${JsW+8tCLWK)X(CYmDcXZ-@3|3PkSIeFs*So"
+    "sgFj}CVFqKiGeNUwgkUlZm|M&x-d+7-&)xEEyVM#`p@BG`%B6mG&=5wKy(4al(|?}yg1XOI+"
+    "hOdS&CnBud>u63kl6TsK)K30!49_)4@NwzR#aZbpP9I_liBLkgBr}9#`m^L{`WOa_SlXcG(5"
+    "ph~j5??|!jO}@58vaupH(}bcB0Nn=F+tb<%UnGY9khF1_i`WXv9RMveRpdlM_r^?E3VlNR0`"
+    "}B@q*_dg4bm+V}$q#)%wJjhP3X8h#5<$-IJASny0FXtPx0_u1anhG1N@Z2V=t;i9(Y#MZh=k"
+    "`dMdD)*mv~O?x#n?vCxqgq83wb^anbu435&WbO=sgr8SUH{5@ccjgC`&i_ZRAArZevoyqyZn"
+    "4h8RC8&o(^+Wo8L171*%(J+7zCzm&K^JQC=T6y;6*x0I)Tqf#d;wpm!Geh%{7o0C-e{<_P<~"
+    "-70pvJTuhHk+H{xAjF^=Tb*5B4c$~+xP%%NrGP3cEl=gr19OLEv-@`qu<Oam)jd&q?A31^Am"
+    "r)~)eO*sv&9KQQRBH3{q~ytvJO$^Pg7?QyVe$f^_kQQ-D9*pYh#^7*i1iw2T5y>yIB|Pf6wk"
+    "gl^~(!xBR&zUnux5febYO$MfKwKk;~&<lPGlDu+iaHt%V<?v3;nftFnuK<hXiwF&IZAtTWn{"
+    "o}4|e?2|icAo=p<R8s5el5e0kSPAvsEo2Xi%>Dl!6EdGu(~!@CkZ{OI7x33_jXXv^o$61;`?"
+    "5jp9OOwNgU&Ohm>(5d#W<IUzKP5DdR|G+@uh&Wq&GS{;3)TDKz{e086;e2UUCjSRe65DP^<9"
+    "$UU>;nV*=JC9y>h)KU(H0k(nIg3i`{IX(Mgq7clI1aPJ$2TSWl3uZ7+~qd|y|18mbeX~!|Gu"
+    "2N#3z+Vv#zFF43#(sQOn)tW7BU_b!sk1n=ubVB5DdgutTEWz0;S#sg&3xN_LmBtwbEc7!_fX"
+    "u|P6hf>X1=$p=X5JnNIXmTY|_&i%Wjkk`uAxuYC{@Lf`2n{8kNtpCZPjlQ*xF0ASoZiJVhQ%"
+    "z}6NBL&eF|oy;a=K&01xbyNNHsPH(fhJZ7FIqDc(DY?O3<&5svOo4RS^i41M#7QrnQp+Kht2"
+    "@*+j8n6+G=5mytNV5syRpSufg*@>JLJ`(V1M#isR-L1&Ss6EQL*)b_!U*c2Begq$aP@qe5`h"
+    "|!>NO>{Ek!Ja*@3gm<;t}epJpsNg-r9EhuKW{qEJ%R;i3J$eiQM<<pz6G%Kq8HuU|^W*}w*$"
+    "M~32-VIwt(^n6SE!abk9NW3s<SsUlhY<>wwzq8@B|>Pr87(p3zzQr+hElo0Bd(zHNO_?IA3@"
+    "Z?X@QGG9w0B~%Ix?N?3*evQz(I5dOt$yJlcbu^dEDtFMm&)M-!AmHL5pW!yCWkDy}&Yprpgt"
+    "5SOCKwjs)Rb!!WYRamjWFM@_03GGK22#)U|NPolb!#SkXTmdgVE|Dzo8LZt)-${9L)=9R>M_"
+    "!|g3EoUje&icSh{&WPLCXA|bahf7rf!iIP{|v}D)S0e{QiZ;3EEaf@%P{30Y~B#Z^_Y4AXjK"
+    "HRRv5$Ce81X*zJl>;ZnzKgplv)RbL8sm%%x0f9mT7Gs7x2l8WCp#L%`5^3K(ruF4AD1W^F=>"
+    "=)gCmd0f=ewUsT`I(2C<#l?a7SVB~N|4Q-*2rp&N<DErVGhI#X{ZGF*^*kZnxFFg8_~`kJ>!"
+    "H+v8bktvsbok%}T)NduE&$z_phkfB%ulb1C}KMIM>RFyALZv+`eKK&PxrNIOC3%JM4W#}Z2q"
+    "PD_RxmADBTgSEE-wXjhJP!*T9``=XR4+H_4`1S@OS!Zp~H4nO3-(dAOi-<Pd)mq2_c3X%HlS"
+    "Mb?XPzT+5bB-cCYnmm6)*J9l`Txdq<8<g)UML(t@rGe>ZF$DpkBLT2)TpP?xzlgluX+68C0S"
+    "NEY^`T*_!3(UhRKyPo^q0AHA_*R05h48@_Ip-n(m$escoQ{tL+bed#K$_koZ&psW#>ZfC7qX"
+    "5EP90EW>wEpFPgxV5WG-EIZ>nS4{I;6?ky2i!U?t2oZ*NTOke1y?F$kV)`=^5CIcy2SaT1X0"
+    ")1P#U<zsNn><>8TPi#NmAyGvt~I_#K$l(79!^11<_bs#lUUmju|yP17`e6^1{%)Zpo45~sb3"
+    "e=98;@Sw0e_Nv-%NI3Ft76pbrC2Qm9Z@BxAbDVwO;o`B#=Sjr%yr2q*#zG)8oDP%wQX4BvD_"
+    "d$6V#c~1q5~2%vC%x!(i$b6_+X@fj^avYvGe%{y7U})NIYfmQBx`}G6E{a_O#Ue05+8s_(d*"
+    "I>IR5=Ca;-m_8kZ9XJpo!U<p9t<bAf8!7!$soI`cybof!UcZ1ippFO==t~G2O;Q-igOyo))i"
+    "+&+x?vBfd{a2Th=J^jnJji?)^tf^X5Vp25BP!1OebvnjG(2QhC{CQw0Y<=P?tHJ+^RF}fNZE"
+    "9c8m9!VO1m)GYkE@g?Hl5sN~vHSO9<o}z$Z_j=7(vH2S`1wFgq#XvB8P_=0Z9p{+B-i)Eh)K"
+    "jCPZ)HEgkYBk<u;OqF~6JMl3B!P;ilh~aaZg;4g@u1s}LHp;k`xJhkgeIU+*^xz<+Tv1A^L^"
+    "5?U+r?9~&+)z4GQHRgYu7pQo8_17?n!*eSCQTeQrPcmoyT<JE~g}1jFLl$yk;V4V}8Cp2Zf!"
+    "R6XXf>JEFuAjB>Q{#s<QUIxR>YAVD~~EKQ5-nQXxsC|QcqjN@l*2#mLCI3f${85;=M)-7_C$"
+    "27~S1d7o^w9RReE|^S|@VN?N9=>4}Q=hfvE_dtjfgr=-jEY{DpG@t2zE%o-?Nm-6Covg5Gxs"
+    "&|h{Lie<Z@nm=a>-Q2(6AEH@7IQzmn>49@qjSM}beR$X}(=R%!pWOU@>BPXk5(QdL$o*UA%{"
+    "hmAHhoZn6W$tc{>{{=0F`?oq$le68(@h-zz_#=o7tm6$8axGQxAec%0D2jFfY^=j91EDwsrj"
+    "FWfh0%aqoB^xoQEOXxlw65&iHGvL7+;_Vi=14;y})Dy>__4#6m%69y?jN}$|wahg~8l8ti=}"
+    "ub0g>vDV$Txg-JFK>Qt{XFH_LZ@%7pIR|-s+_i!DD1Gm<FcaLo%_sdYySsoC9CJD+AgVJ`Ap"
+    "1iDp!6{O&ZCiPQQVBB0y^X0d+m9Ena>-2xN)zf}r;6{PZ|9AUKHTXXxlgw7{*G7Qc_qW}@v$"
+    "*xvChJy)I<f+%kePaaK6dPjv$4=M|fQD0Wab)5w*zVc`FFGI5v<;!H!yNrDjV&32`bTw{T8%"
+    "TBj<O>fpbTy!j_^<8W8&#}-h)F(D{SQ5=Wy8$d%1VUvaX$3Kfrt4=!A&=`Hj3Otqo6d|!<cn"
+    "6-PkVb(hQxl3|Pt~ok%c63yOQALsk6+nbiGYho&Ov{(swFDa0&w*G<Xj||$b<i#5(v!wyXDb"
+    "oG4q-IrwC_W#PUiX;egT$mdjgU64~gR@gdepbKy=yJ(NG@_+P9V6E1lbs+zr`@`rOxku}_GZ"
+    "i80ESgM;e>EuupEtR}HcmgKo7!pL$u3yPZ*DG4^IDa5~K8q8p`t%JJ?w7gIE=~)AHJS97NE8"
+    "W~HvuXSRT3MgI#0_*P0RwG@EC>Y?)|T8p7HY+EnE?#)AqFYNu-Av{fy^ot2Bcx&-0u$lOZ9x"
+    "$g~_-chGh#msU8CQgp9M9SVQGqICDIL8(}0hJ&eN@8nbewbLJ^m~w|=6_8^>Y>0NAoOPxHKU"
+    "ora4Z2IbeB2}e2~<L$cCyPuf1lc}W%$pB3xWP8hs5{o{vB&WX=8OHgTH)pJZ~-QDsfgrIPRj"
+    "0<GoLS@<`WnQc_xOt)K%|$`&I+;S5iBpT!q?idl>Z$(!1p_2JPhIMG1J_JGS#DVj6znh=?5E"
+    "+dctK^6o%j=arVV@2Y&lc_QDo8r#NFc%A|hAq1s=i+TdZ3r>V!)f`YUjOjCJ_G)=VKG~r(%O"
+    "bB_JAO>J>>mRFR(lgZApb!kduoDyKAD#xq^Yb8j7$TdmJ=(PchmSu6W(C+wPtbE{_Ejr1Dc("
+    "M)Hf9LH({~h){9+N<fWtddJjc7|2Ve5c7V}wZ2Anx!61NKqpiiuGS20)O;#PxAiA`C$=&VJf"
+    "t4N|A}7b&=t}246oy})Rk#_V;Q%Q^Z0`yO=9f9e6UN%DmAo$&c9xw-@>a0sw@3<A!gJnzy!@"
+    "<&2e?*Bb|!qR0aLg2cM_d@npO2oun6R#sv&y{iO$J?qoy0>Z-k+zT>_9HrdfLG9&3R1I|p*<"
+    "!LeqpHqvxfHhNC*%syd*G1N*5Nnh2Z+`ljK@`}U|1H~OBy!D%jBn8jr+NtDu}9h3%$~~H_@R"
+    "84+ZI{NBuo#Ipq1@Z?ysNvpNr7Px3ww_{!$Rk44CA0X;)X2PK^vpVv@69h|0_f4iF1Pw*RPn"
+    "oB=CR{|S#>Zevxh{(DcFDc!k@WUnFO#RYqLF#ZcLn)SeNh&e`rf!xC+P=LQiMQGivoA51F0}"
+    "}R)A0cvYtsO~zX(%dJAV^UytZJ*OTtL|wwT6B5wljO5PZ(KgaoBFGuB=L&yGNMk_Hn!x2RTx"
+    "ztEnDJsooPl9FdMRDlznaFkJT=y;5RPw1!xwgpX-!`r;tajp`Bqn=Dk?KA6M8Nc92S6US`9^"
+    "j1WYw!2#;WIN5z7vY<bl!2|Awl*@pvkG3{Rwilo=;o<WCD_k^J9BygTf@25kwWsuk9&<VuPB"
+    "x18}cx?5zAV4q)({Ar+*}Tc1~Rnv-gnYmf4TE|M!vO$zm-nymmtqhY4Ly@C+TLslW2|<HdCi"
+    "Cn%K~)QHRWo>>xKS+*`({@_@9+d1#-b8vPU-w^q7OsJz7Y9P!;z_g<qIrg9%oCAS3tdMavF~"
+    "D3f=G{baDnpY|m-*_&CrC}|!jSR0wX2D7o{KevJNag1Z}4Np!e`d)k9sLdh=U!~z?nSeIxTB"
+    "V(!+KWN$x|FhM?<)BzVU-{#{0SC@Vu0Qv=~<u^pRzC{v{L2c;{5ybufQ#9~Gc`c&kH)H~dT2"
+    "%zLo8e&gpw|ITjcg6(_P?ll#Kmgg8tVryg)U8V3{H{)trzzAnyioED->uh!saGbNX~q*Dm&t"
+    "hVN5@8w)c}+}jbE73$J%0of|~7Oi6(0QnZSP1nU_Do=R41~b|ulp1A#nA1rJ&F8o%bi!|ue_"
+    "+H2NI(Te%&Nj_R#il*syABem4uUZESc=BlLsH!namNoGX^3>d#EscNf)JE<v_&tPP(@i`_V5"
+    "5O6(e^`>Y0)r5r2R0ZSe`Fr3Oj=!|GzMGs3U)-iBR7kV}VR)^=_61)O4q^8`rw@8Z&;zZwkH"
+    "Y5E}vr@)>08bE5KMw!#6JiO_p8)0}Emb1=~OZdvcC6+!a`wC(+hoOFtcNmUTkr~lLoW&#eLI"
+    "AQ1Uvo&R3AA*d)721MKbdTb<FQmaQ6DU6S#4cT^-^UrnT})XfLvJ3u=`i8>@(%rjMj4A<-+|"
+    "xr#_`&<Luq-0)-rd1jbMp&Y$7nACPU8cFbg@AQBg?ER6B(T*PY(SU$0%~mMDRCQ$ULf2br38"
+    "z|)N$81?A)lTfVe;LA_$b&Iss<uJ%SxQQYcFc9UTU*C7?n=MigPNVjgSb#w|GAE3zlA~C4n$"
+    "F`V{QsJg`K+eb7pyU6m28C|YozCpm9L4}2j9(iHh-fn4jPT>EsIpG+xeVa;5molnyt{A0GUt"
+    "z028vd!Q{9<T`Yhi6Nl#&J8OC2yMq?Hv<j;|&JL(?fV5^}zq(E$Ch^$tX)cHd_wvFSxaF6aR"
+    "NggWp{ZQ~5#@|P9u^lxLAakoHCl43Q#*BUIFxhI<C}!3)Ae2p>1^3f>wPxd=1OBpL2cc4la%"
+    "mj4m;8q)4~iHTAPeTh>V&MkzhDqlrPsICRNs-tr##w@Y|o`t*4R|q)2Q1jeB9v5&=MDAC_7V"
+    "lnO3#zacvcetXk0&;o`)PjyifSVH6`z`dqC(u4k)hhjj;?`9g`Qw#BU=?@l6lIfe7{j4@IiH"
+    "i~@r3H+_Q<2%tppDmBK(5bPP1QfLVhA;wPskYLLZ7@23U34mUcMP|hp1b=6FaBvYyD8<2*K+"
+    "Skw9El%Xv&i#6Q%l(gR2>7XhA46DnfYDw&gfjgz)`s%#GQNCK^foaX7+iL0ZggbA#Fs0><^r"
+    "PW5=z9%2>fc?I3yjYl+9~)yoia#>sIIH5?JT}dE`5%Otm&s|hB?mjaoM~ejxwkVuSwaGxS3K"
+    "mK8Mv)HNL9`Q1poj5$8gFxX2Q3N00E9MqP_zF6k#EFvBYQl0ssI200dcD"))
 
 def _attested_short(low):
     """Whole-token attestation class for len-3/4 tokens."""
@@ -1623,13 +1633,25 @@ _CLUSTER_ONSETS = (
     ('schw', 'schm', 'str', 'spr', 'scr', 'spl', 'squ', 'thr', 'shr', 'sch', 'sph', 'chr', 'phr', 'phl', 'psh', 'bl', 'br', 'cl', 'cr', 'dr', 'fl', 'fr', 'gl', 'gr', 'pl', 'pr', 'tr', 'tw', 'dw', 'qu', 'th', 'sh', 'ch', 'ph', 'wh', 'gh', 'kn', 'gn', 'wr', 'ps', 'pt', 'pn', 'mn', 'rh', 'ts', 'tz', 'sw', 'sk', 'sl', 'sm', 'sn', 'sp', 'st', 'sc', 'sq', 'sv', 'fj', 'cz', 'kh', 'zh')
 )
 _CLUSTER_ATTESTED = lzma.decompress(base64.b85decode(
-    "{Wp48S^xk9=GL@E0stWa8~^|S5YJf5;4AR~VqE|LZ~gs829&`g+oqrcozO1|s_(FA^gyE&<)H3U5"
-    ")!Yun+SSPC>V=dGUkamD@?hKF5L<>5VAuSzO!W!ANEquyd(V|%QfuRXc@K`QiMOOri^ti1YzF{$Z"
-    "fK$hwRX%sCl`89kqm2vq+cv{8ah40Z#EdLnRf}Uvj;}bGrh2Dn#8h_}qL-Ce>Um1h|<qHZMn2vI$"
-    "V^GRL}9Lu-~7Hj1S^Bg|FYmf(N}Fuh~~9xkFtj&EJU^^IIQXzC<A|F)53Y8i#m7boZYxCel2X=M8"
-    "e99DnQA8{hD<HLYl;n9KN0c5^yH`yA)e7C}$5<1ZwSRq+s!ZR<JDNEr_XgVkl=R8pK&<v_sqCbR6"
-    "KjQ*F*aYmWbe(bWId+|Cr>DZ52E`ytG(|w0`7IE#raYJdv!DAA=Ur<0T~aby!95wEnA*Jw31WZbb"
-    "=ct1DQ+xtOYm07y5sA;uL4Kr#sB~SCrlC7c48RY00I62@>c)=%^8u?vBYQl0ssI200dcD"))
+    "{Wp48S^xk9=GL@E0stWa8~^|S5YJf5;4AS1{apY6Z~gjpm{1F4>QOze+GZa~J;RQ~z4tG>h5"
+    "=fRT?nWofw$8pJcsL2$*IHaJuA&}X1l7XXl}6LaL*q_Q}gnL#&83^k4H0v6`Oh(b?JWWY8>z"
+    "kvV?7I=$fuhqOzjLOdD_`7#2@qIo}ywzt?}UMb={!0Q|~cYM|>L@IVGMzlnb$thut{i`DNKM"
+    "14{I8o-1aWciPtC155Po)9LiZH5kra@Ul0SJ_e1M+m|YvR4xwb}t5XiK(X(_Wd<ich4wSzz+"
+    "vrkcR$IU*}AhB`Z2Vh$dHj7|)$g@?MNVtIwBpSC8H2foW-@{6IUGbJk(zT%=22f{Sxb@QMGs"
+    "yJsBK;PO5Ru3_|Wy%3gezJAwGW68D16s?Z|1v6GM*MT^ic*aj0XCHk~ZV|@-t|&XQhcM?F(N"
+    "M;bA!2PeO>_L%^hF{yy13~?Jo&l|z4=!%tQ^eBosY|Cn$ME5awX0%RD!~~BwbL`u6Lt8egYw"
+    "cG^#uy3Zx9g*$|#B0BEe!*2gr2##Ijp1sHZ2#(W+0K3ViXj}a&7m^*M~j9I;9iBfPTUlpnFI"
+    "3^7!smZ^^L4}f=Rj)e!gG+rz^97t4`%qm8fZ9oI(w}_C-No#sArZDr2$(b7a%v-P-XTt;d~e"
+    "s;<9*%PZu8BYkduNbO*i~<{%h+~3hwnkTyajjn0=v^@C>oxwNzl%DJ2-cYaE5bn0r+_xLJ0m"
+    "7F~cKX*^h-8Po0UaeK58JZP14K&7><q^<>}UXjb7pn>QC!2RK$)U<b(UF}%?FpiD|qTbEaV>"
+    "|Qn*p342Ckes^j>kGZv%yPtR)wc1XFBU(L4)UjgdGGZ+ei)_7Js0`c{!fvnt=&v5Ky87ZJ?Q"
+    "wM49cNI{dInX=+LK&#94pY$*-)2J;Jj$T7e^)_|FffiLkMSnDN>06~?8DIfs*oEt6Sf5-DkT"
+    "}vgUI@Mx3v>7u^Tfv2m^}ighDpcdP+DfIKp*pjpZ!QXZ4Jg;Mq)}Tg>p&po(+j@`spo{6Fcj"
+    "~Tp7Y@gT`yuFi6{@#Fo|;a!4Y(-p-}+lHdLcrvOKdZjPHtE=V6-)U;0}6Q9O1s)vLSzhO-`^"
+    "?oFKx(B!VDh$|UkC?lrTC*6KUW`qVL(E4yj>7>RR-==Q%LpeQN=3@QAB?IKM0X_VW4O_No{p"
+    "2!a9&d=y6cz?V{%`Lg-%XcCM_hizo>ej7PR90U3d_=yes4D31&d8>(zD|yXp|Ov9E}4SJnWs"
+    "OwZUk~()+xodv}u<$Pz85M98R&6(bCDCn)tR|E6t_#|Z3(_|xFB;`5QNozC#z>$!v)u^Mi6<"
+    ")C0!@^xfjwg&!71Y9`)00000e0U)Buj0H000Ef@@>c)=jy}+gvBYQl0ssI200dcD"))
 
 _CLUSTER_BY_FIRST = {}
 for _onset in _CLUSTER_ONSETS:
@@ -1637,27 +1659,42 @@ for _onset in _CLUSTER_ONSETS:
 
 
 def _cluster_syllables(low):
-    """Parse a token as a sequence of cluster-onset open
-    syllables (shre+fle, tri+schwa), else None.  English
-    words are not built this way outside a small attested
-    class (stable, plasma, blithe); a bare sequence of
-    cluster syllables with no coda is a value shape."""
+    """Parse a token as a sequence of cluster-onset syllables
+    (shre+fle, tri+schwa, shre+flet, 4-5 syllable sequences),
+    else None.  English words are not built this way outside
+    a small attested class (stable, plasma, blithe); a bare
+    sequence of cluster syllables is a value shape whether
+    it ends open, with a coda (shreflet), or runs 4-5
+    syllables (r24: the open-final 2-3 syllable cap let
+    cluster+coda escape at 58-80%).  A final coda of 1-2
+    consonants after the last syllable is part of the same
+    parse, judged by the same attestation class."""
     parts = []
     i = 0
     while i < len(low):
         onset = next((o for o in _CLUSTER_BY_FIRST.get(
             low[i], ()) if low.startswith(o, i)), None)
         if onset is None:
+            # Final coda after >=2 cluster syllables.
+            if len(parts) >= 2 and len(low) - i <= 2 \
+                    and all(c not in _VOWELS for c in low[i:]):
+                break
             return None
         j = i + len(onset)
         if j >= len(low) or low[j] not in _VOWELS:
             return None
         parts.append((onset, low[j]))
         i = j + 1
-    return parts if 2 <= len(parts) <= 3 else None
+        if len(parts) > 5:
+            return None
+    return parts if 2 <= len(parts) <= 5 else None
 
 
 def _cluster_attested(parts):
+    # Attested class: every adjacent syllable pair attested.
+    if len(parts) > 2:
+        return all(_cluster_attested(parts[k:k + 2])
+                   for k in range(len(parts) - 1))
     if len(parts) != 2:
         return False
     n = len(_CLUSTER_ONSETS)
@@ -1880,7 +1917,8 @@ def _alpha_value_shaped(tok, _depth=0):
         (i for i, c in enumerate(low)
          if c in _VOWELS or (c == "y" and i > 0)), n)
     onset = low[:first_vowel]
-    if onset in _LOAN_ONSETS or onset == "x":
+    if onset in ("xr", "tz", "ts", "cz", "fj", "kh",
+                 "xy") or onset == "x":
         # Discount common-quadgram misses attributable to the
         # loanword onset itself (xr- in xray, tz- in tzarina,
         # xy- in xylem): the onset is a semantic class, so its
@@ -1897,6 +1935,29 @@ def _alpha_value_shaped(tok, _depth=0):
                         >> ((index & 3) * 2)) & 3
                 if tier < 2:
                     common_miss -= 1
+    # Loan-onset gate (r24): psh/schm/schw onset + a remainder
+    # that is not itself a descriptive form (pshatt, schmofu,
+    # schmasa) is shaped; attested loan forms carry a
+    # descriptive remainder (schm+ooze, schm+altz) or a short
+    # diphthong/vowel remainder (pshaw, schwa, schmo).  The
+    # loan discount never overrides this evidence.
+    for loan in ("psh", "schm", "schw"):
+        if low.startswith(loan) and n - len(loan) >= 3:
+            rest = low[len(loan):]
+            descriptive_rest = (
+                (not _alpha_value_shaped(rest, _depth + 1)
+                 and (_attested_short(rest)
+                      or "tz" in rest)
+                 and rest[-1] != rest[-2]
+                 and rest != rest[::-1])
+                if len(rest) <= 4 else
+                (_quad_misses(rest) == (0, 0)
+                 and not _alpha_value_shaped(
+                     rest, _depth + 1)))
+            if not descriptive_rest:
+                return True
+            if attested_miss <= 1 and common_miss <= 2:
+                return False
     # Final -i after a consonant cluster that is not a digraph
     # onset (hoolsi) is not an English word ending; sushi/muesli
     # class digraph and single-onset endings (khaki, yogi) pass
@@ -1938,8 +1999,7 @@ def _alpha_value_shaped(tok, _depth=0):
     else:
         shaped = False
         cluster_parts = (_cluster_syllables(low)
-                         if low[-1] in _VOWELS and n <= 12
-                         else None)
+                         if n <= 24 else None)
         if cluster_parts and not _cluster_attested(
                 cluster_parts):
             shaped = True
@@ -1955,6 +2015,12 @@ def _alpha_value_shaped(tok, _depth=0):
                 and tg_miss >= 2):
             return True
         return False
+    # Triple-repeat gate (cetcetcet, lifliflif): same
+    # syllable-class rule as the exact-repeat gate, extended
+    # to three repeats (r24: n==6 cap escaped at 8.9%).
+    if n in (9, 12) and low[:n // 3] * 3 == low:
+        unit = low[:n // 3]
+        shaped = True
     # Reduplicative CVC+CVC gate: no unconditional pass.
     if (n == 6 and low[0] == low[3]
             and low[1] in _VOWELS and low[4] in _VOWELS
@@ -1983,6 +2049,46 @@ def _alpha_value_shaped(tok, _depth=0):
     if (5 <= n <= 6 and common_miss >= 1 and edge_miss >= 1
             and any(c in _VOWELS for c in low)):
         shaped = True
+    laundered = False
+    if _depth == 0 and n >= 8:
+        # Compound laundering (r24): a descriptive part glued
+        # to a standalone-shaped part (note+cabb, sahh+page)
+        # has a clean whole-token density profile, so density
+        # alone passes it.  Parts are judged by the same
+        # shaped predicate as standalone tokens: if a split
+        # exists where one part is descriptive and the other
+        # is shaped on its own, the compound is shaped.
+        for i in range(4, n - 3):
+            if min(i, n - i) != 4:
+                continue
+            first, second = low[:i], low[i:]
+            def _descriptive(part):
+                if len(part) <= 4:
+                    return (_attested_short(part)
+                            and not _alpha_value_shaped(
+                                part, _depth + 1)) and not \
+                        _alpha_value_shaped(part, _depth + 1)
+                return (_quad_misses(part) == (0, 0)
+                        and not _alpha_value_shaped(
+                            part, _depth + 1))
+            def _opaque_part(part):
+                # Standalone-shaped short part: doubled-final
+                # opaque class (cabb/racc/sahh) or a shaped
+                # len-4 part with attested quadgram misses.
+                if len(part) == 8 and part[:4] == part[4:]:
+                    part = part[:4]
+                return (len(part) == 4
+                        and _alpha_value_shaped(
+                            part, _depth + 1)
+                        and part[-1] == part[-2])
+            if (_descriptive(first) and _opaque_part(second)) \
+                    or (_descriptive(second)
+                        and _opaque_part(first)) \
+                    or (_opaque_part(first)
+                        and _opaque_part(second)):
+                shaped = True
+                laundered = True
+                break
     if not shaped:
         return False
     if _depth > 1:
@@ -2015,6 +2121,17 @@ def _alpha_value_shaped(tok, _depth=0):
             and attested_miss == 0 and bg_miss == 0
             and tg_miss >= 2):
         return False
+    # Mineral/chemical suffix class (quartzite, magnetite,
+    # calcite): descriptive stem + -ite/-ine/-ane/-ene is a
+    # derived descriptive form judged by its stem, like the
+    # plural stems above (r24 quartzite false block).
+    for suffix in ("ite", "ine", "ane", "ene"):
+        if low.endswith(suffix) and n - len(suffix) >= 4:
+            stem = low[:-len(suffix)]
+            if (_quad_misses(stem) == (0, 0)
+                    and not _alpha_value_shaped(
+                        stem, _depth + 1)):
+                return False
     # Compounds of two descriptive parts (kiwifruit, homepage):
     # judged as a whole token first - junction quadgrams and
     # trigrams count, so an attested-miss or high-common-miss
@@ -2024,7 +2141,7 @@ def _alpha_value_shaped(tok, _depth=0):
     # junction is a syllable boundary, not a compound
     # boundary (shrefle, prispla, trischwa), unless both
     # parts are full words (kiwi + fruit).
-    if not cluster_parts:
+    if not cluster_parts and not laundered:
         for i in range(3, n - 2):
             if min(i, n - i) == 3 and n < 7:
                 continue
@@ -2038,7 +2155,9 @@ def _alpha_value_shaped(tok, _depth=0):
                 if _word_skeleton_bad(part):
                     return False
                 if len(part) <= 4:
-                    return _attested_short(part)
+                    return (_attested_short(part)
+                            and not _alpha_value_shaped(
+                                part, _depth + 1))
                 return (_quad_misses(part) == (0, 0)
                         and not _alpha_value_shaped(
                             part, _depth + 1))
@@ -2067,6 +2186,35 @@ def _alpha_value_shaped(tok, _depth=0):
     return True
 
 
+def _symbol_segmented_shaped(tok):
+    """Symbol-segmented strong form (Xk9#mQ2$vL8p class, r24):
+    short alnum segments joined by symbols, judged jointly -
+    combined length, digit+case mix across segments.  A
+    descriptive hyphenated phrase (secret-window-2024) has
+    word segments and a year, no per-segment digit/case mix,
+    and passes."""
+    parts = [seg for seg in re.split(r"[^A-Za-z0-9]+", tok) if seg]
+    if len(parts) < 2 or len(parts) == 1:
+        return False
+    joined = "".join(parts)
+    if len(joined) < 8:
+        return False
+    if max(len(seg) for seg in parts) > 6:
+        return False
+    digits = sum(c.isdigit() for c in joined)
+    if not digits:
+        return False
+    mixed_segments = sum(
+        1 for seg in parts
+        if any(c.isdigit() for c in seg)
+        and any(c.isalpha() for c in seg))
+    case_mix = (any(c.isupper() for c in joined)
+                and any(c.islower() for c in joined))
+    return mixed_segments >= 2 or (
+        case_mix and digits >= 2
+        and _entropy(joined) >= 3.0)
+
+
 def _bound_value(tok):
     """Value shape in prose binding position (copula/colon/dash/
     adjacency after a subject): digit-bearing, or a long
@@ -2076,6 +2224,8 @@ def _bound_value(tok):
     tok = tok.strip(".,;:!?\"'()[]{}<>")
     if len(tok) < 2:
         return False
+    if _symbol_segmented_shaped(tok):
+        return True
     if tok.isdigit():
         return len(tok) >= 2
     if any(c.isdigit() for c in tok) and any(c.isalpha() for c in tok):
@@ -2176,6 +2326,9 @@ def _segment_binding_hit(variant):
                         return True
                     if _segment_value(nxt, weak=weak):
                         return True
+                    joint = "-".join(segments[i + 1:i + 5])
+                    if _symbol_segmented_shaped(joint):
+                        return True
                 continue
             # Glued forms inside one segment: password123,
             # mysecret1234, tokenabc123. A descriptive remainder
@@ -2244,7 +2397,7 @@ def _prose_binding_hit(variant):
             r"(\s*:\s*|\s+(?:is|equals|was)\s+|\s*[-—|]\s+|\s+)"
             r"(?:(value|code|string|text)"
             r"(?:\s+(?:is|equals)\s+|\s*[:=]\s*|\s+))?"
-            r"[\"']?([A-Za-z0-9][A-Za-z0-9._~+/=-]{1,127})",
+            r"[\"']?([A-Za-z0-9][A-Za-z0-9._~+/=#$%@!*-]{1,127})",
             text):
         subject = m.group(1).lower()
         value = m.group(4)
