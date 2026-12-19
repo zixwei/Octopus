@@ -360,3 +360,89 @@ def test_commander_high_risk_action_gated(client):
         "action": action}],
         "client_idempotency_key": "cmd-pay2"})
     assert r.status_code == 200, r.text
+
+
+# --- rework matrix (2026-12-19 self-audit before wuse verdict) --------------
+
+@pytest.mark.parametrize("source", ["USER", "User", " user ", "OWNER",
+                                    "Owner", "\tuser\n"])
+def test_relay_source_user_spelling_variants_rejected(source):
+    # Case/whitespace variants of user/owner are still the user: a
+    # relay card must name the member it came from, never spoof user.
+    card = _card(instruction={"text": "x", "kind": "relay",
+                              "source": source})
+    with pytest.raises(ValueError):
+        rf.validate_commander_card(card)
+
+
+@pytest.mark.parametrize("kind,source", [("ORIGINAL", "User"),
+                                         (" original ", "USER"),
+                                         ("Relay", "G3")])
+def test_instruction_kind_source_legal_variants_normalized(kind, source):
+    card = _card(instruction={"text": "x", "kind": kind, "source": source})
+    out = rf.validate_commander_card(card)
+    assert out["instruction"]["kind"] == kind.strip().casefold()
+    assert out["instruction"]["source"] == source.strip().casefold()
+
+
+@pytest.mark.parametrize("mutate", [
+    lambda c: c.update(auto_approve=True),
+    lambda c: c["instruction"].update(confirmed_by="user"),
+    lambda c: c["change_record"].update(auto=True),
+    lambda c: c["conclusion_binding"].update(force=True),
+    lambda c: c["acceptance_criteria"][0].update(auto_pass=True),
+    lambda c: c["non_goals"][0].update(ignore=True),
+])
+def test_card_unknown_fields_fail_closed(mutate):
+    card = _card()
+    mutate(card)
+    with pytest.raises(ValueError):
+        rf.validate_commander_card(card)
+
+
+def test_confirmation_unknown_fields_and_amount_canonical():
+    action = {"kind": "pay", "target": "vendor", "amount": 100}
+    fp = rf.action_fingerprint(action, "g1")
+    # 100.0 is the same amount the user confirmed.
+    ok = {"kind": "pay", "target": "vendor", "amount": 100.0,
+          "confirmation": {"confirmed_by": "user", "fingerprint": fp}}
+    assert rf.guard_action(ok, assignee="g1", actor="g3") == "pay"
+    # A different target spelling is a different action.
+    bad = {"kind": "pay", "target": " vendor ", "amount": 100,
+           "confirmation": {"confirmed_by": "user", "fingerprint": fp}}
+    with pytest.raises(rf.GuardRefusal):
+        rf.guard_action(bad, assignee="g1", actor="g3")
+    # Smuggled confirmation fields fail closed.
+    smuggled = {"kind": "pay", "target": "vendor", "amount": 100,
+                "confirmation": {"confirmed_by": "user",
+                                 "fingerprint": fp, "auto": True}}
+    with pytest.raises(rf.GuardRefusal):
+        rf.guard_action(smuggled, assignee="g1", actor="g3")
+
+
+def test_parse_mentions_parenthesized_token():
+    members = [{"agent_id": "aaaa1111", "name": "muse", "channel": "hub"},
+               {"agent_id": "aaaa2222", "name": "muse", "channel": "hub"},
+               {"agent_id": "bbbb3333", "name": "wuse", "channel": "hub"}]
+    assert rf.parse_mentions("(@muse(hub#aaaa1)) go", members) == ["aaaa1111"]
+    assert rf.parse_mentions("@muse(hub#aaaa1), go", members) == ["aaaa1111"]
+    assert rf.parse_mentions("(@wuse) go", members) == ["bbbb3333"]
+
+
+def test_commander_retry_same_key_different_payload_no_new_card(client):
+    body = {"mode": "commander", "goal": "ship", "commander": "g3",
+            "assignments": [{"agent_id": "g1", "instruction": "frontend",
+                             "card": _card(),
+                             "action": {"kind": "write_code"}}],
+            "client_idempotency_key": "cmd-retry-diff"}
+    run = _run(client, body).json()
+    cards_before = client.get("/fleet/board", headers=ADMIN).json()["tasks"]
+    changed = {"mode": "commander", "goal": "ship", "commander": "g3",
+               "assignments": [{"agent_id": "g2", "instruction": "backend",
+                                "card": _card(deliverables=["other"]),
+                                "action": {"kind": "write_code"}}],
+               "client_idempotency_key": "cmd-retry-diff"}
+    again = _run(client, changed).json()
+    assert again["run_id"] == run["run_id"] and again["stored"] is False
+    cards_after = client.get("/fleet/board", headers=ADMIN).json()["tasks"]
+    assert len(cards_after) == len(cards_before)

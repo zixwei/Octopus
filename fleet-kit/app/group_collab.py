@@ -485,10 +485,21 @@ def _load_run(conn, chat_id, run_id):
     return dict(row)
 
 
-def _commander_card_id(chat_id, client_key, index):
+def _commander_card_id(chat_id, client_key, index, step=None,
+                       commander=None):
+    # The id binds the card content + assignee + commander: a retry
+    # with the same content reuses its card, while different content
+    # under the same client key can never silently inherit the old
+    # card (and its old instruction) by id collision.
+    content = ""
+    if step is not None:
+        content = json.dumps(
+            {"card": step.get("card"), "assignee": step.get("agent_id"),
+             "commander": commander},
+            sort_keys=True, ensure_ascii=False, default=str)
     digest = hashlib.sha256(clean_surrogates(
-        f"{chat_id}|commander-card|{client_key}|{index}").encode("utf-8")
-    ).hexdigest()
+        f"{chat_id}|commander-card|{client_key}|{index}|{content}"
+    ).encode("utf-8")).hexdigest()
     return "T-cmd-" + digest[:12]
 
 
@@ -503,7 +514,8 @@ def _create_commander_cards(tenant_id, chat_id, goal, commander, steps,
 
     for index, step in enumerate(steps[:-1]):
         card = step["card"]
-        card_id = _commander_card_id(chat_id, client_key, index)
+        card_id = _commander_card_id(chat_id, client_key, index,
+                                     step=step, commander=commander)
         step["card_id"] = card_id
         binding = card["conclusion_binding"]
         change = card["change_record"]
@@ -547,6 +559,18 @@ def create_run(tenant_id, chat_id, mode, goal, participants, lead_reviewer,
     _validate_members(tenant_id, chat_id,
                       [s["agent_id"] for s in steps], f"{mode} participants")
     if mode == "commander":
+        # Idempotent retry: an existing run for this client key is
+        # returned as-is; never create/reuse board cards for a
+        # (possibly different) payload under the same key.
+        with db.connect() as conn:
+            _ensure(conn)
+            row = conn.execute(
+                "SELECT * FROM group_collab_runs WHERE chat_id = ? AND "
+                "client_idempotency_key = ?", (chat_id, client_key)
+            ).fetchone()
+        if row is not None:
+            view, dispatched = _reconcile(tenant_id, chat, dict(row), auth)
+            return view, False, dispatched
         _create_commander_cards(tenant_id, chat_id, goal, commander,
                                 steps, client_key, auth)
         for assignment, step in zip(plan["assignments"], steps):

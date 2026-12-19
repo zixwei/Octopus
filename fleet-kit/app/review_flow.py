@@ -123,12 +123,18 @@ def action_fingerprint(action, assignee):
     plus target/amount/assignee: a confirmation for one spelling or
     target cannot be replayed onto another."""
     raw_kind = action.get("kind") if isinstance(action, dict) else None
+    amount = action.get("amount")
+    if isinstance(amount, float) and amount.is_integer():
+        amount = int(amount)  # 100 and 100.0 are the same amount
+    target = action.get("target")
     payload = {
         "kind": canonical_kind(raw_kind),
         "raw_kind_sha256": hashlib.sha256(
             str(raw_kind).encode("utf-8", "surrogatepass")).hexdigest(),
-        "target": str(action.get("target") or "").strip(),
-        "amount": action.get("amount"),
+        # Exact target spelling: surrounding whitespace is a different
+        # target string than the one the user confirmed.
+        "target": target if isinstance(target, str) else "",
+        "amount": amount,
         "assignee": str(assignee or "").strip().lower(),
     }
     return hashlib.sha256(json.dumps(
@@ -175,6 +181,9 @@ def guard_action(action, *, assignee, actor):
     if not isinstance(target, str) or not target.strip():
         raise GuardRefusal(f"high-risk action {kind} requires a target")
     confirmation = action.get("confirmation")
+    if isinstance(confirmation, dict) and set(confirmation) - {
+            "confirmed_by", "fingerprint"}:
+        raise GuardRefusal("confirmation has unknown fields")
     if not isinstance(confirmation, dict):
         raise GuardRefusal(
             f"high-risk action {kind} requires R-01 user confirmation "
@@ -214,6 +223,8 @@ def _criteria(value, what, key):
     for item in value:
         if not isinstance(item, dict):
             raise ValueError(f"each {what} entry must be an object")
+        if set(item) - {"text", key}:
+            raise ValueError(f"each {what} entry has unknown fields")
         out.append({"text": _nonblank(item.get("text"), f"{what}.text"),
                     key: _nonblank(item.get(key), f"{what}.{key}")})
     return out
@@ -227,11 +238,23 @@ def validate_commander_card(card):
         raise ValueError(
             "commander assignment requires a six-field task card "
             "(no-card dispatch is invalid)")
+    extra = set(card) - {"instruction", "deliverables",
+                         "acceptance_criteria", "non_goals",
+                         "change_record", "conclusion_binding",
+                         "lease_minutes"}
+    if extra:
+        raise ValueError(f"card has unknown fields {sorted(extra)}")
     instruction = card.get("instruction")
     if not isinstance(instruction, dict):
         raise ValueError("card.instruction must be {text, kind, source}")
-    kind = _nonblank(instruction.get("kind"), "card.instruction.kind")
-    source = _nonblank(instruction.get("source"), "card.instruction.source")
+    if set(instruction) - {"text", "kind", "source"}:
+        raise ValueError("card.instruction has unknown fields")
+    # One normalization for kind/source: case/whitespace variants of
+    # "user"/"owner" are still the user, never a named member source.
+    kind = _nonblank(instruction.get("kind"),
+                     "card.instruction.kind").casefold()
+    source = _nonblank(instruction.get("source"),
+                       "card.instruction.source").casefold()
     if kind not in ("original", "relay"):
         raise ValueError("card.instruction.kind must be original or relay")
     if kind == "original" and source not in ("user", "owner"):
@@ -246,11 +269,15 @@ def validate_commander_card(card):
     change = card.get("change_record")
     if not isinstance(change, dict):
         raise ValueError("card.change_record must be {change, impact}")
+    if set(change) - {"change", "impact"}:
+        raise ValueError("card.change_record has unknown fields")
     binding = card.get("conclusion_binding")
     if not isinstance(binding, dict):
         raise ValueError(
             "card.conclusion_binding must be "
             "{instruction_version, head, invalidation}")
+    if set(binding) - {"instruction_version", "head", "invalidation"}:
+        raise ValueError("card.conclusion_binding has unknown fields")
     version = binding.get("instruction_version")
     if isinstance(version, bool) or not isinstance(version, int) or version < 1:
         raise ValueError(
@@ -400,7 +427,7 @@ def resolve_mention(token, members):
         for m in named])
 
 
-_MENTION_TEXT_RE = re.compile(r"@([^\s@]+(?:\([^()\s]*\))?)")
+_MENTION_TEXT_RE = re.compile(r"@([^\s@()]+(?:\([^()\s]*\))?)")
 
 
 def parse_mentions(text, members):
