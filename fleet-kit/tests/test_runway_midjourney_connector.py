@@ -648,10 +648,17 @@ _COMPOUND_SEGMENTS = frozenset((
     "door", "sim", "cam", "bell", "scan", "com", "fob",
     "sign", "log",
 ))
-# Channel / auth / wireless standards field: messaging
-# platforms and auth / radio standards, a field closed
-# by specification and platform inventory, not a
-# descriptive spelling list.
+# Channel / auth / wireless standards field: auth / radio
+# standards closed by specification (bluetooth / fido /
+# webauthn / nfc / oauth / kerberos class) plus the
+# messaging-platform inventory retained from r24-r26
+# (whatsapp / telegram / line / skype / zoom / slack /
+# webex / facetime class). Retained-inventory disclosure
+# (B4-R27a): this is the one platform-name table kept;
+# its completeness is checked against the named channel
+# families in the r24-r27 matrices, and novel platform
+# coinages bind by the unattested-coinage default, not
+# by adding names here.
 _CHANNEL_STANDARDS = frozenset((
     "whatsapp", "telegram", "discord", "viber", "signal",
     "messenger", "imessage", "bluetooth", "zigbee",
@@ -686,6 +693,35 @@ _DESCRIPTIVE_STANDARDS = frozenset((
     "gpu", "ram", "rom", "io", "ai", "ml", "ar", "vr",
     "ev", "hd", "uhd", "oled", "led", "bios", "uefi",
     "nvme", "sata", "pcie", "dpi", "ppi", "fps",
+    # codec / interface / checksum registries (B4-R27b):
+    # IANA media codec registrations and checksum names,
+    # judged on the unsplit digit-bearing segment.
+    "ac3", "dts", "hdcp", "bcd", "crc32", "crc16",
+    "h264", "h265", "h266", "av1", "av2", "vp8", "vp9",
+    "hevc", "avc", "aac", "mp2", "ogg", "flac", "opus",
+    "alac", "wma", "aiff", "wav", "midi", "webp", "avif",
+    "heic", "heif", "tiff", "bmp", "ico", "utf8", "utf16",
+    "sha1", "sha256", "sha512", "md5",
+))
+# Format / protocol / codec standards stay descriptive
+# across every composition noun (B4-R27b): rgb_seed,
+# http_token, mp3_pin and h264_phrase name a format, not
+# a credential. Computing abbreviations whose credential
+# reading is live (ai / ip / os / db class) exempt only
+# beside code; tv_pin-class ambiguity stays a recorded
+# limitation.
+_FORMAT_STANDARDS = frozenset((
+    "rgb", "cmyk", "isbn", "issn", "sku", "upc", "ean",
+    "gtin", "doi", "url", "uri", "html", "css", "json",
+    "xml", "csv", "pdf", "jpg", "jpeg", "png", "gif",
+    "svg", "mp3", "mp4", "usb", "hdmi", "vga", "dvi",
+    "http", "https", "ftp", "tcp", "udp", "dns",
+    "ac3", "dts", "hdcp", "bcd", "crc32", "crc16",
+    "h264", "h265", "h266", "av1", "av2", "vp8", "vp9",
+    "hevc", "avc", "aac", "mp2", "ogg", "flac", "opus",
+    "alac", "wma", "aiff", "wav", "midi", "webp", "avif",
+    "heic", "heif", "tiff", "bmp", "ico", "utf8", "utf16",
+    "sha1", "sha256", "sha512", "md5",
 ))
 _VALUE_NOUNS = frozenset((
     "value", "hash", "digest", "material", "number",
@@ -702,6 +738,326 @@ _ORDINARY_CREDENTIAL_WORDS = frozenset((
     "trespass", "pinpoint", "pinnacle", "spinner",
     "barcode", "catchphrase", "seedling", "seeded",
     "pinterest", "tokenism", "overpass", "underpass", "mailbox",
+))
+# Closed ordinary-English lexicon (B4-R27a): descriptive
+# exemption requires attested ordinary vocabulary, not
+# pronounceable shape. Core common nouns / adjectives
+# across nature, material, place, object, activity and
+# abstract fields; an unattested coinage bound to a
+# composition noun defaults to bind. Residual, recorded:
+# a rare descriptive word outside this core lexicon
+# false-blocks, and an attested ordinary word used as a
+# platform name stays descriptive unless credential
+# morphology binds it first.
+_DESCRIPTIVE_LEXICON = frozenset((
+    "basalt", "granite", "marble", "quartz", "slate", "shale", "flint", "cinder", "cobalt", "copper",
+    "velvet", "timber", "walnut", "hazel", "ivory", "amber", "coral", "pearl", "ruby", "sapphire",
+    "emerald", "topaz", "opal", "garnet", "jasper", "onyx", "bamboo", "lantern", "saddle", "harbor",
+    "meadow", "compass", "monkey", "donkey", "hockey", "turkey", "whiskey", "turnkey", "mailbox",
+    "dress", "fault", "alarm", "alert", "warning", "uniform", "weather", "country", "language",
+    "currency", "source", "review", "safety", "status", "error", "area", "zip", "search", "catch",
+    "book", "count", "file", "data", "board", "drop", "map", "limit", "economy", "capital", "golf",
+    "stripe", "hat", "opening", "closing", "sesame", "pumpkin", "money", "orbit", "garden", "plant",
+    "packet", "catalog", "sunflower", "hair", "bowling", "postcard", "flashcard",
+    "greetingcard", "scorecard", "wildcard", "businesscard", "screenreader",
+    "proofreader", "bookreader", "newsreader", "apple", "banana", "orange", "lemon", "lime",
+    "grape", "melon", "peach", "pear", "plum", "cherry", "berry", "mango", "kiwi", "fig", "date", "olive",
+    "almond", "peanut", "cashew", "chestnut", "acorn", "pine", "oak", "maple", "birch", "cedar", "elm",
+    "ash", "willow", "poplar", "spruce", "fir", "juniper", "cypress", "redwood", "sequoia", "rattan",
+    "cane", "reed", "grass", "fern", "moss", "lichen", "algae", "kelp", "seaweed", "shell", "sand", "beach",
+    "coast", "shore", "cliff", "dune", "island", "peninsula", "bay", "port", "dock", "pier",
+    "lighthouse", "anchor", "sail", "boat", "ship", "ferry", "canoe", "kayak", "raft", "bridge",
+    "tunnel", "road", "street", "avenue", "lane", "alley", "plaza", "square", "market", "park", "forest",
+    "jungle", "desert", "tundra", "glacier", "volcano", "canyon", "valley", "mountain", "hill",
+    "plain", "plateau", "prairie", "savanna", "wetland", "marsh", "swamp", "bog", "pond", "lake",
+    "river", "stream", "waterfall", "spring", "well", "fountain", "rainbow", "thunder",
+    "lightning", "storm", "cloud", "rain", "snow", "hail", "frost", "fog", "mist", "breeze", "wind",
+    "tornado", "hurricane", "cyclone", "monsoon", "drought", "flood", "tide", "wave", "current",
+    "ocean", "sea", "dog", "cat", "horse", "cow", "pig", "sheep", "goat", "chicken", "duck", "goose", "deer",
+    "bear", "wolf", "fox", "rabbit", "mouse", "rat", "squirrel", "raccoon", "skunk", "otter", "beaver",
+    "moose", "bison", "buffalo", "camel", "llama", "alpaca", "mule", "pony", "lamb", "calf", "kitten",
+    "puppy", "bird", "eagle", "hawk", "owl", "falcon", "crow", "raven", "robin", "sparrow", "finch",
+    "cardinal", "bluebird", "hummingbird", "penguin", "ostrich", "peacock", "flamingo", "swan",
+    "heron", "crane", "stork", "pelican", "seagull", "whale", "dolphin", "shark", "octopus", "squid",
+    "jellyfish", "crab", "lobster", "shrimp", "oyster", "clam", "snail", "butterfly", "bee", "ant",
+    "spider", "beetle", "cricket", "grasshopper", "dragonfly", "firefly", "ladybug", "turtle",
+    "frog", "toad", "snake", "lizard", "gecko", "chameleon", "alligator", "crocodile", "elephant",
+    "giraffe", "zebra", "hippo", "rhino", "lion", "tiger", "leopard", "cheetah", "jaguar", "panther",
+    "gorilla", "chimpanzee", "orangutan", "baboon", "lemur", "kangaroo", "koala", "panda", "sloth",
+    "armadillo", "hedgehog", "porcupine", "red", "blue", "green", "yellow", "purple", "pink", "brown",
+    "black", "white", "gray", "silver", "gold", "bronze", "brass", "iron", "steel", "aluminum",
+    "titanium", "nickel", "zinc", "tin", "lead", "mercury", "sulfur", "carbon", "oxygen", "hydrogen",
+    "nitrogen", "helium", "neon", "argon", "silicon", "phosphorus", "calcium", "sodium",
+    "potassium", "magnesium", "lithium", "boron", "fluorine", "chlorine", "iodine", "bromine",
+    "diamond", "agate", "amethyst", "citrine", "turquoise", "jade", "obsidian", "pumice",
+    "limestone", "sandstone", "chalk", "clay", "ceramic", "porcelain", "glass", "crystal",
+    "plastic", "rubber", "leather", "cotton", "wool", "silk", "linen", "denim", "satin", "canvas",
+    "nylon", "polyester", "rayon", "fleece", "flannel", "tweed", "corduroy", "suede", "fur",
+    "feather", "bone", "horn", "antler", "wood", "cork", "paper", "cardboard", "metal", "stone", "brick",
+    "concrete", "cement", "asphalt", "gravel", "pebble", "boulder", "dust", "smoke", "steam", "vapor",
+    "liquid", "solid", "powder", "gel", "foam", "bubble", "table", "chair", "desk", "sofa", "couch", "bed",
+    "lamp", "mirror", "clock", "watch", "calendar", "picture", "painting", "poster", "curtain", "rug",
+    "carpet", "floor", "ceiling", "wall", "door", "window", "roof", "stairs", "hallway", "kitchen",
+    "bathroom", "bedroom", "living", "dining", "office", "library", "classroom", "hospital",
+    "school", "museum", "theater", "cinema", "concert", "stadium", "arena", "gym", "pool",
+    "playground", "patio", "balcony", "terrace", "porch", "garage", "basement", "attic", "closet",
+    "shelf", "drawer", "cabinet", "wardrobe", "dresser", "nightstand", "bookshelf", "fireplace",
+    "chimney", "furnace", "radiator", "fan", "heater", "cooler", "refrigerator", "freezer", "oven",
+    "stove", "microwave", "dishwasher", "sink", "bathtub", "shower", "toilet", "towel", "soap",
+    "shampoo", "toothbrush", "toothpaste", "comb", "brush", "razor", "scissors", "knife", "fork",
+    "spoon", "plate", "bowl", "cup", "mug", "bottle", "jar", "can", "box", "bag", "basket", "bucket", "broom",
+    "mop", "vacuum", "washer", "dryer", "sewing", "needle", "thread", "button", "zipper", "pocket",
+    "collar", "sleeve", "cap", "glove", "scarf", "coat", "jacket", "sweater", "shirt", "skirt", "pants",
+    "shorts", "jeans", "shoes", "boots", "sneakers", "sandals", "socks", "underwear", "pajamas",
+    "suit", "tie", "belt", "glasses", "sunglasses", "umbrella", "backpack", "purse", "wallet",
+    "necklace", "bracelet", "earring", "ring", "pendant", "crown", "medal", "trophy", "ribbon",
+    "flag", "banner", "sign", "sticker", "stamp", "bill", "license", "certificate", "diploma",
+    "award", "prize", "gift", "toy", "doll", "ball", "kite", "balloon", "puzzle", "game", "chess", "cards",
+    "dice", "dominoes", "guitar", "piano", "violin", "trumpet", "flute", "drum", "harmonica", "banjo",
+    "cello", "harp", "clarinet", "saxophone", "oboe", "bassoon", "tuba", "trombone", "accordion",
+    "bread", "butter", "cheese", "milk", "cream", "yogurt", "egg", "bacon", "sausage", "ham", "beef",
+    "pork", "fish", "mussel", "scallop", "tuna", "salmon", "trout", "cod", "halibut", "sardine",
+    "anchovy", "rice", "pasta", "noodle", "pizza", "burger", "sandwich", "taco", "burrito", "sushi",
+    "ramen", "soup", "salad", "stew", "curry", "chili", "barbecue", "steak", "roast", "grill", "fry",
+    "bake", "boil", "simmer", "saute", "season", "spice", "salt", "pepper", "sugar", "honey", "jam",
+    "jelly", "syrup", "vinegar", "oil", "sauce", "ketchup", "mustard", "mayonnaise", "pickle",
+    "onion", "garlic", "ginger", "basil", "mint", "parsley", "cilantro", "oregano", "thyme",
+    "rosemary", "cinnamon", "nutmeg", "vanilla", "cocoa", "coffee", "tea", "juice", "soda",
+    "lemonade", "smoothie", "milkshake", "beer", "wine", "champagne", "cocktail", "vodka", "gin",
+    "rum", "tequila", "brandy", "cider", "ale", "lager", "stout", "porter", "morning", "evening",
+    "night", "noon", "midnight", "dawn", "dusk", "twilight", "sunrise", "sunset", "today", "tomorrow",
+    "yesterday", "week", "month", "year", "summer", "autumn", "winter", "january", "february",
+    "march", "april", "may", "june", "july", "august", "september", "october", "november", "december",
+    "monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday", "holiday",
+    "birthday", "anniversary", "wedding", "funeral", "graduation", "vacation", "trip",
+    "journey", "voyage", "tour", "adventure", "expedition", "safari", "cruise", "flight", "train",
+    "bus", "taxi", "bicycle", "motorcycle", "scooter", "skateboard", "rollerblade",
+    "wheelchair", "stroller", "carriage", "wagon", "cart", "sled", "ski", "snowboard", "surfboard",
+    "paddleboard", "sailboat", "yacht", "airplane", "helicopter", "satellite", "telescope",
+    "microscope", "camera", "binoculars", "globe", "atlas", "dictionary", "encyclopedia",
+    "novel", "poem", "story", "essay", "letter", "message", "note", "memo", "report", "article",
+    "journal", "magazine", "newspaper", "blog", "website", "podcast", "video", "movie", "film",
+    "photograph", "sculpture", "drawing", "sketch", "cartoon", "comic", "animation", "opera",
+    "ballet", "symphony", "orchestra", "choir", "band", "singer", "dancer", "actor", "artist",
+    "writer", "poet", "painter", "sculptor", "architect", "engineer", "doctor", "nurse", "teacher",
+    "student", "professor", "lawyer", "judge", "police", "officer", "firefighter", "paramedic",
+    "soldier", "sailor", "pilot", "captain", "farmer", "baker", "chef", "waiter", "musician",
+    "athlete", "coach", "referee", "player", "team", "league", "tournament", "championship",
+    "olympics", "marathon", "sprint", "relay", "hurdles", "javelin", "discus", "shotput",
+    "wrestling", "boxing", "fencing", "archery", "shooting", "swimming", "diving", "rowing",
+    "sailing", "surfing", "skiing", "skating", "soccer", "basketball", "baseball", "football",
+    "tennis", "billiards", "darts", "poker", "happy", "sad", "angry", "afraid", "surprised",
+    "excited", "tired", "hungry", "thirsty", "sick", "healthy", "strong", "weak", "fast", "slow", "hot",
+    "cold", "warm", "cool", "wet", "dry", "hard", "soft", "rough", "smooth", "sharp", "dull", "bright", "dark",
+    "loud", "quiet", "sweet", "sour", "bitter", "salty", "spicy", "fresh", "stale", "clean", "dirty",
+    "neat", "messy", "tidy", "empty", "full", "open", "closed", "locked", "unlocked", "safe",
+    "dangerous", "careful", "brave", "kind", "gentle", "polite", "rude", "funny", "serious", "silly",
+    "smart", "clever", "wise", "foolish", "coward", "honest", "loyal", "faithful", "patient",
+    "impatient", "generous", "selfish", "humble", "proud", "modest", "shy", "bold", "calm", "nervous",
+    "relaxed", "stressed", "worried", "anxious", "peaceful", "joyful", "cheerful", "gloomy",
+    "hopeful", "hopeless", "grateful", "thankful", "sorry", "ashamed", "guilty", "innocent",
+    "responsible", "reliable", "trustworthy", "creative", "artistic", "musical", "athletic",
+    "academic", "scientific", "technical", "practical", "theoretical", "abstract", "literal",
+    "figurative", "formal", "informal", "casual", "elegant", "fancy", "simple", "complex", "easy",
+    "difficult", "light", "heavy", "thick", "thin", "wide", "narrow", "deep", "shallow", "high", "low",
+    "tall", "short", "long", "brief", "ancient", "modern", "old", "new", "young", "elderly", "antique",
+    "vintage", "classic", "contemporary", "traditional", "exotic", "familiar", "strange",
+    "ordinary", "special", "regular", "normal", "typical", "unusual", "rare", "common", "popular",
+    "famous", "unknown", "known", "public", "private", "personal", "social", "political",
+    "economic", "cultural", "historical", "natural", "artificial", "organic", "synthetic",
+    "digital", "analog", "manual", "automatic", "electric", "electronic", "mechanical",
+    "hydraulic", "pneumatic", "solar", "lunar", "stellar", "cosmic", "atomic", "molecular",
+    "cellular", "genetic", "biological", "chemical", "physical", "mathematical",
+    "geometrical", "algebraic", "statistical", "logical", "philosophical", "religious",
+    "spiritual", "moral", "ethical", "legal", "illegal", "lawful", "criminal", "civil", "military",
+    "naval", "aerial", "terrestrial", "aquatic", "marine", "coastal", "rural", "urban", "suburban",
+    "metropolitan", "downtown", "uptown", "village", "town", "city", "county", "state", "nation",
+    "continent", "hemisphere", "equator", "tropics", "arctic", "antarctic", "north", "south",
+    "east", "west", "central", "upper", "lower", "inner", "outer", "front", "back", "left", "right", "top",
+    "bottom", "side", "corner", "edge", "center", "middle", "beginning", "end", "start", "finish",
+    "entrance", "exit", "arrival", "departure", "return", "travel", "quest", "mission", "task", "job",
+    "work", "career", "profession", "occupation", "trade", "craft", "skill", "art", "science", "math",
+    "history", "geography", "biology", "chemistry", "physics", "astronomy", "geology",
+    "ecology", "psychology", "sociology", "philosophy", "literature", "grammar",
+    "vocabulary", "spelling", "reading", "writing", "speaking", "listening", "singing",
+    "dancing", "cooking", "baking", "gardening", "fishing", "hunting", "camping", "hiking",
+    "climbing", "running", "jogging", "walking", "cycling", "driving", "flying", "snorkeling",
+    "flower", "rose", "tulip", "daisy", "lily", "orchid", "iris", "violet", "lavender", "jasmine",
+    "lilac", "magnolia", "azalea", "camellia", "gardenia", "hydrangea", "peony", "dahlia",
+    "chrysanthemum", "marigold", "petunia", "pansy", "geranium", "begonia", "impatiens",
+    "zinnia", "cosmos", "aster", "calendula", "poppy", "anemone", "ranunculus", "freesia",
+    "hyacinth", "daffodil", "crocus", "snowdrop", "bluebell", "foxglove", "delphinium",
+    "lupine", "hollyhock", "sage", "dill", "fennel", "chive", "tarragon", "laurel", "vegetable",
+    "carrot", "potato", "tomato", "cucumber", "lettuce", "spinach", "kale", "cabbage", "broccoli",
+    "cauliflower", "zucchini", "squash", "eggplant", "corn", "pea", "bean", "lentil", "chickpea",
+    "soybean", "pecan", "pistachio", "hazelnut", "mushroom", "truffle", "turmeric", "clove",
+    "cardamom", "cumin", "coriander", "paprika", "saffron", "animal", "habitat", "nest", "burrow",
+    "den", "cave", "hive", "web", "scale", "fin", "wing", "paw", "hoof", "tusk", "beak", "claw", "tail", "mane",
+    "trunk", "pouch", "gill", "lung", "heart", "brain", "muscle", "skin", "blood", "nerve", "vein",
+    "artery", "joint", "tendon", "ligament", "cartilage", "body", "head", "face", "eye", "ear", "nose",
+    "mouth", "tooth", "tongue", "lip", "chin", "cheek", "forehead", "eyebrow", "eyelash", "neck",
+    "shoulder", "arm", "elbow", "wrist", "hand", "finger", "thumb", "nail", "chest", "waist", "hip", "leg",
+    "knee", "ankle", "foot", "toe", "heel", "sole", "palm", "fist", "liver", "kidney", "stomach",
+    "intestine", "bladder", "spleen", "pancreas", "gallbladder", "thyroid", "gland", "color",
+    "shade", "tint", "hue", "tone", "pigment", "dye", "paint", "ink", "crayon", "marker", "pencil", "pen",
+    "palette", "easel", "pottery", "ceramics", "weaving", "knitting", "crochet", "embroidery",
+    "quilting", "carpentry", "woodworking", "metalworking", "jewelry", "glassblowing",
+    "photography", "filmmaking", "illustration", "design", "architecture", "landscaping",
+    "farming", "trapping", "mining", "drilling", "logging", "construction", "manufacturing",
+    "transportation", "communication", "education", "healthcare", "finance", "banking",
+    "insurance", "realestate", "retail", "wholesale", "marketing", "advertising", "sales",
+    "customer", "service", "hospitality", "tourism", "entertainment", "recreation", "sports",
+    "fitness", "wellness", "beauty", "fashion", "cosmetics", "fragrance", "skincare",
+    "haircare", "nailcare", "massage", "therapy", "yoga", "meditation", "mindfulness",
+    "breathing", "stretching", "exercise", "workout", "training", "coaching", "mentoring",
+    "tutoring", "counseling", "rehabilitation", "nutrition", "diet", "recipe", "grilling",
+    "frying", "roasting", "steaming", "boiling", "simmering", "sauteing", "seasoning",
+    "marinating", "fermenting", "pickling", "canning", "freezing", "drying", "smoking",
+    "curing", "college", "university", "academy", "institute", "seminar", "workshop",
+    "conference", "lecture", "tutorial", "lesson", "course", "curriculum", "syllabus",
+    "textbook", "homework", "assignment", "exam", "quiz", "test", "grade", "score", "degree",
+    "scholarship", "tuition", "campus", "dormitory", "cafeteria", "laboratory", "gymnasium",
+    "auditorium", "locker", "restroom", "counselor", "principal", "tutor", "mentor",
+    "librarian", "janitor", "secretary", "administrator", "superintendent", "council",
+    "committee", "department", "division", "bureau", "agency", "commission", "authority",
+    "district", "region", "zone", "sector", "territory", "province", "neighborhood",
+    "community", "society", "culture", "tradition", "custom", "ritual", "ceremony", "festival",
+    "parade", "carnival", "fair", "bazaar", "mall", "shop", "store", "boutique", "bakery", "butcher",
+    "grocery", "pharmacy", "bookstore", "hardware", "electronics", "furniture", "clothing",
+    "shoe", "sporting", "goods", "pet", "supply", "nursery", "greenhouse", "farm", "ranch", "orchard",
+    "vineyard", "winery", "brewery", "distillery", "factory", "warehouse", "depot", "terminal",
+    "station", "airport", "seaport", "marina", "wharf", "beacon", "buoy", "channel", "canal", "dam",
+    "reservoir", "aqueduct", "pipeline", "viaduct", "overpass", "underpass", "intersection",
+    "crosswalk", "sidewalk", "curb", "gutter", "drain", "sewer", "manhole", "hydrant", "lamppost",
+    "traffic", "signal", "billboard", "advertisement", "pennant", "streamer", "confetti",
+    "fireworks", "float", "marching", "cheerleader", "mascot", "costume", "mask", "makeup", "wig",
+    "prop", "scenery", "backdrop", "stage", "spotlight", "microphone", "speaker", "amplifier",
+    "mixer", "turntable", "projector", "screen", "tripod", "lens", "filter", "flash", "battery",
+    "charger", "cable", "adapter", "plug", "socket", "switch", "outlet", "breaker", "fuse",
+    "generator", "motor", "engine", "turbine", "pump", "compressor", "valve", "pipe", "hose", "tank",
+    "barrel", "container", "crate", "pallet", "forklift", "bulldozer", "excavator", "tractor",
+    "trailer", "truck", "van", "pickup", "sedan", "coupe", "convertible", "hatchback", "minivan",
+    "tram", "subway", "locomotive", "freight", "passenger", "cargo", "luggage", "baggage",
+    "suitcase", "duffel", "tote", "satchel", "briefcase", "handbag", "clutch", "messenger",
+    "laundry", "deck", "yard", "lawn", "driveway", "highway", "freeway", "parkway", "boulevard",
+    "court", "place", "circle", "building", "tower", "skyscraper", "apartment", "condominium",
+    "townhouse", "duplex", "cottage", "cabin", "lodge", "villa", "mansion", "palace", "castle",
+    "fortress", "temple", "church", "mosque", "synagogue", "chapel", "cathedral", "monastery",
+    "abbey", "shrine", "monument", "memorial", "statue", "mural", "mosaic", "fresco", "tapestry",
+    "drape", "blind", "shutter", "awning", "canopy", "tent", "parasol", "hammock", "swing", "slide",
+    "seesaw", "carousel", "ferris", "wheel", "roller", "coaster", "bumper", "cars", "arcade",
+    "billiard", "hall", "dartboard", "ping", "pong", "foosball", "air", "pinball", "console",
+    "controller", "joystick", "headset", "keyboard", "monitor", "printer", "copier", "fax",
+    "telephone", "smartphone", "tablet", "laptop", "desktop", "server", "router", "modem", "hub",
+    "wifi", "ethernet", "bluetooth", "usb", "hdmi", "vga", "dvi", "displayport", "thunderbolt",
+    "microusb", "miniusb", "turn", "tag", "chip", "notepad", "launchpad", "mousepad", "issue", "dial",
+    "calling",
+    "path", "owner", "commit", "demo", "round", "match", "length", "cushion", "timing", "post", "title",
+    "name", "label", "type", "kind", "class", "category", "group", "level", "stage", "phase", "step",
+    "part", "section", "chapter", "page", "word", "sentence", "paragraph", "story", "poem", "song",
+    "music", "dance", "art", "craft", "design", "style", "pattern", "shape", "size", "color", "weight",
+    "height", "width", "depth", "speed", "rate", "ratio", "percent", "total", "amount", "price", "cost",
+    "budget", "revenue", "profit", "loss", "growth", "decline", "trend", "cycle", "period",
+    "interval", "duration", "frequency", "volume", "capacity", "density", "pressure",
+    "temperature", "humidity", "altitude", "latitude", "longitude", "distance", "direction",
+    "position", "location", "region", "zone", "district", "sector", "segment", "portion",
+    "fraction", "proportion", "average", "median", "maximum", "minimum", "threshold",
+    "boundary", "margin", "edge", "corner", "center", "surface", "interior", "exterior",
+    "foreground", "background", "horizon", "skyline", "landscape", "seascape", "cityscape",
+    "portrait", "abstract", "modern", "classic", "vintage", "antique", "rustic", "elegant",
+    "formal", "casual", "sporty", "festive", "holiday", "seasonal", "daily", "weekly", "monthly",
+    "annual", "hourly", "minute", "second", "moment", "instant", "era", "age", "century", "decade",
+    "generation", "lifetime", "childhood", "youth", "adulthood", "senior", "junior", "beginner",
+    "advanced", "expert", "professional", "amateur", "hobby", "leisure", "recreation",
+    "entertainment", "culture", "heritage", "tradition", "custom", "ritual", "ceremony",
+    "celebration", "festival", "parade", "carnival", "concert", "theater", "cinema", "museum",
+    "gallery", "library", "archive", "studio", "workshop", "factory", "office", "school",
+    "hospital", "clinic", "pharmacy", "bakery", "grocery", "market", "shop", "store", "mall", "plaza",
+    "square", "park", "garden", "forest", "beach", "mountain", "river", "lake", "ocean", "island",
+    "desert", "valley", "canyon", "cliff", "cave", "waterfall", "glacier", "volcano", "meadow",
+    "prairie", "savanna", "tundra", "wetland", "marsh", "swamp", "jungle", "rainforest",
+    "woodland", "grove", "orchard", "vineyard", "farm", "ranch", "pasture", "barn", "stable", "coop",
+    "kennel", "aquarium", "terrarium", "greenhouse", "conservatory", "observatory",
+    "laboratory", "planetarium", "auditorium", "gymnasium", "stadium", "arena",
+    "amphitheater", "pavilion", "gazebo", "pergola", "terrace", "balcony", "patio", "deck",
+    "porch", "veranda", "courtyard", "atrium", "lobby", "foyer", "hallway", "corridor",
+    "staircase", "elevator", "escalator", "ramp", "bridge", "tunnel", "overpass", "underpass",
+    "intersection", "roundabout", "crosswalk", "sidewalk", "driveway", "parking", "garage",
+    "warehouse", "depot", "terminal", "station", "airport", "seaport", "marina", "harbor", "dock",
+    "pier", "wharf", "lighthouse", "beacon", "buoy", "channel", "canal", "dam", "reservoir",
+    "aqueduct", "pipeline", "search", "catch", "opening", "closing", "calling", "warning",
+    "bowling", "gardening", "fishing", "hunting", "camping", "hiking", "climbing", "swimming",
+    "running", "jogging", "walking", "cycling", "driving", "flying", "sailing", "rowing", "skiing",
+    "skating", "surfing", "diving", "reading", "writing", "speaking", "listening", "singing",
+    "dancing", "drawing", "painting", "cooking", "baking", "sewing", "knitting", "weaving",
+    "pottery", "carpentry", "photography", "filmmaking", "happy", "sad", "angry", "afraid",
+    "surprised", "excited", "tired", "hungry", "thirsty", "healthy", "strong", "weak", "fast", "slow",
+    "hot", "cold", "warm", "cool", "wet", "dry", "hard", "soft", "rough", "smooth", "sharp", "dull", "bright",
+    "dark", "loud", "quiet", "sweet", "sour", "bitter", "salty", "spicy", "fresh", "stale", "clean",
+    "dirty", "neat", "messy", "tidy", "empty", "full", "open", "closed", "safe", "dangerous", "careful",
+    "brave", "kind", "gentle", "polite", "rude", "funny", "serious", "silly", "smart", "clever", "wise",
+    "foolish", "honest", "loyal", "patient", "generous", "humble", "proud", "modest", "shy", "bold",
+    "calm", "nervous", "relaxed", "worried", "peaceful", "joyful", "cheerful", "hopeful",
+    "grateful", "sorry", "innocent", "responsible", "reliable", "creative", "artistic",
+    "musical", "athletic", "academic", "scientific", "technical", "practical", "theoretical",
+    "concrete", "informal", "fancy", "plain", "simple", "complex", "easy", "difficult", "light",
+    "heavy", "thick", "thin", "wide", "narrow", "deep", "shallow", "high", "low", "tall", "short", "long",
+    "brief", "ancient", "young", "contemporary", "traditional", "exotic", "familiar", "strange",
+    "ordinary", "special", "regular", "normal", "typical", "unusual", "rare", "common", "popular",
+    "famous", "unknown", "public", "private", "personal", "social", "political", "economic",
+    "cultural", "historical", "natural", "artificial", "organic", "synthetic", "digital",
+    "analog", "manual", "automatic", "electric", "electronic", "mechanical", "hydraulic",
+    "pneumatic", "solar", "lunar", "stellar", "cosmic", "atomic", "molecular", "cellular",
+    "genetic", "biological", "chemical", "physical", "mathematical", "geometrical",
+    "algebraic", "statistical", "logical", "philosophical", "religious", "spiritual",
+    "moral", "ethical", "legal", "civil", "military", "naval", "aerial", "terrestrial", "aquatic",
+    "marine", "coastal", "rural", "urban", "suburban", "metropolitan", "downtown", "uptown",
+    "tutorial", "length", "cushion", "timing",
+    "symbol", "icon", "logo", "image", "photo", "picture", "video", "audio", "media", "document",
+    "record", "entry", "item", "object", "material", "substance", "product", "service", "feature",
+    "function", "method", "process", "system", "platform", "framework", "library", "module",
+    "component", "unit", "tool", "utility", "application", "program", "software", "database",
+    "server", "client", "website", "webpage", "homepage", "dashboard", "profile", "settings",
+    "preferences", "options", "config", "configuration", "parameter", "variable", "constant",
+    "property", "attribute", "field", "column", "row", "table", "index", "query", "filter", "sort",
+    "order", "page", "list", "grid", "chart", "graph", "diagram", "timeline", "schedule", "calendar",
+    "event", "meeting", "appointment", "task", "project", "group", "member", "role", "permission",
+    "policy", "rule", "guideline", "standard", "specification", "protocol", "format", "schema",
+    "template", "layout", "theme", "style", "design", "pattern", "structure", "architecture",
+    "infrastructure", "environment", "deployment", "release", "version", "build", "package",
+    "bundle", "archive", "snapshot", "checkpoint", "milestone", "deadline", "priority",
+    "severity", "urgency", "impact", "effort", "estimate", "forecast", "budget", "revenue",
+    "expense", "income", "profit", "loss", "balance", "invoice", "receipt", "payment", "billing",
+    "pricing", "discount", "promotion", "campaign", "advertisement", "marketing", "sales",
+    "customer", "vendor", "supplier", "partner", "competitor", "market", "industry", "sector",
+    "segment", "audience", "demographic", "geographic", "behavioral", "status", "series",
+    "analysis", "basis", "crisis", "thesis", "hypothesis", "diagnosis", "prognosis",
+    "ledger", "journal", "statement", "audit", "tax", "payroll", "salary", "wage", "bonus",
+    "commission", "dividend", "interest", "principal", "loan", "mortgage", "credit", "debit",
+    "asset", "liability", "equity", "stock", "bond", "fund", "portfolio", "investment", "trading",
+    "exchange", "commodity", "futures", "option", "derivative", "hedge", "arbitrage",
+    "liquidity", "volatility", "yield", "maturity", "duration", "convexity", "beta", "alpha",
+    "gamma", "delta", "theta", "vega", "rho", "sigma", "omega", "lambda", "epsilon", "zeta", "eta", "iota",
+    "kappa", "tau", "phi", "chi", "psi",
+    "locale", "coverage", "beryllium", "boysenberry", "chromium", "cobblestone", "cranberry",
+    "dewberry", "elderberry", "hafnium", "harpsichord", "huckleberry", "iridium",
+    "kaleidoscope", "loganberry", "mahogany", "manganese", "marionberry", "molybdenum",
+    "niobium", "osmium", "palladium", "promethium", "quinoa", "raspberry", "rhenium", "rhodium",
+    "ruthenium", "strawberry", "tantalum", "tayberry", "technetium", "thimbleberry",
+    "tungsten", "vanadium", "zirconium", "compound", "dream", "friend", "hello", "home", "human",
+    "planet", "rapid", "valid", "world", "beyond", "send", "pyramid", "hybrid", "braid", "acid", "amid",
+    "junk", "mega", "super", "hydrogen", "helium", "lithium", "boron", "carbon", "nitrogen", "oxygen",
+    "fluorine", "neon", "sodium", "magnesium", "aluminum", "silicon", "phosphorus", "sulfur",
+    "chlorine", "argon", "potassium", "calcium", "scandium", "titanium", "vanadium", "chromium",
+    "manganese", "iron", "cobalt", "nickel", "copper", "zinc", "gallium", "germanium", "arsenic",
+    "selenium", "bromine", "krypton", "rubidium", "strontium", "yttrium", "zirconium",
+    "niobium", "molybdenum", "technetium", "ruthenium", "rhodium", "palladium", "silver",
+    "cadmium", "indium", "tin", "antimony", "tellurium", "iodine", "xenon", "cesium", "barium",
+    "lanthanum", "cerium", "praseodymium", "neodymium", "promethium", "samarium", "europium",
+    "gadolinium", "terbium", "dysprosium", "holmium", "erbium", "thulium", "ytterbium",
+    "lutetium", "hafnium", "tantalum", "tungsten", "rhenium", "osmium", "iridium", "platinum",
+    "gold", "mercury", "thallium", "lead", "bismuth", "polonium", "astatine", "radon", "francium",
+    "radium", "actinium", "thorium", "protactinium", "uranium", "neptunium", "plutonium",
 ))
 # Glued binding suffixes: mjapi / mjkey / midjourneyapi name
 # the brand bound to a binding noun, with or without a
@@ -1311,29 +1667,57 @@ def _abbreviation_modifier(prefix):
     )
 
 
+@functools.lru_cache(maxsize=8192)
+def _descriptive_compound(other):
+    """Attested descriptive compound (B4-R27a): full cover
+    by >= 2 lexicon morphemes (riverstone, pinewood,
+    snowfield, notebook), judged by segmentation over the
+    closed lexicon, never by pronounceable shape."""
+    if len(other) < 6 or not other.isalpha():
+        return False
+    states = {0: {0}}
+    for i in range(len(other)):
+        if i not in states:
+            continue
+        for j in range(i + 3, len(other) + 1):
+            if other[i:j] in _DESCRIPTIVE_LEXICON:
+                states.setdefault(j, set()).update(
+                    count + 1 for count in states[i]
+                )
+    return any(
+        count >= 2 for count in states.get(len(other), ())
+    )
+
+
+@functools.lru_cache(maxsize=8192)
 def _descriptive_modifier(other):
-    """Descriptive exemption (B4-R26b), the only allow path
+    """Descriptive exemption (B4-R27a), the only allow path
     beside value nouns: spec-closed descriptive standards,
     ordinary lexicalized words (monkey / compass / mailbox
     judged as whole segments, never substring roots), a
-    version/classifier alnum shape (v2 / x1 / a1), or an
-    ordinary pronounceable word shape (basalt / harbor /
-    velvet / dress / fault). Coinages and abbreviation
-    shapes are not descriptive and default to bind."""
+    version/classifier alnum shape (v2 / x1 / a1), or
+    attested ordinary vocabulary in the closed lexicon,
+    exact or as a lexicon compound. Pronounceable shape
+    alone never exempts an explicitly bound subject: an
+    unattested coinage (imo / zangi / wiro class) defaults
+    to bind."""
     if other in _DESCRIPTIVE_STANDARDS:
         return True
     if other in _ORDINARY_CREDENTIAL_WORDS:
         return True
     if re.fullmatch(r"[a-z][0-9]|[a-z]{2}[0-9]", other):
         return True
-    return (
-        other.isalpha()
-        and len(other) >= 3
-        and any(ch in "aeiouy" for ch in other)
-        and not re.search(r"[^aeiouy]{5,}", other)
-    )
+    # Key segmentation plural-folds (status -> statu), so
+    # the lexicon judgment tries the unfolded spellings.
+    if any(
+        form in _DESCRIPTIVE_LEXICON
+        for form in (other, other + "s", other + "es")
+    ):
+        return True
+    return _descriptive_compound(other)
 
 
+@functools.lru_cache(maxsize=8192)
 def _compound_segmentation(other):
     """Multi-segment compound segmentation over field roots
     and compound segments (B4-R26a): simcard = sim+card,
@@ -1363,24 +1747,134 @@ def _compound_segmentation(other):
     )
 
 
+# Credential lifecycle derivation (B4-R27a): re- / de-
+# derivation over credential roots binds by morphology
+# (reauth = re+auth, reissue, regenerate, rekeying,
+# reenroll, deauth), and the bare lifecycle roots
+# replace / rotate bind with derivational suffixes
+# (replacement, rotation, rotated). Bare issue stays
+# descriptive (issue_code); only its re- derivation
+# binds. No lifecycle wordlist is consulted.
+_LIFECYCLE_DERIVED_ROOTS = (
+    "auth", "issu", "generat", "key", "rotat", "replac",
+    "enroll", "provision", "activat", "authenticat",
+)
+_LIFECYCLE_BARE_ROOTS = ("replac", "rotat")
+
+
+@functools.lru_cache(maxsize=8192)
+def _lifecycle_binds(other):
+    for prefix in ("re", "de"):
+        if other.startswith(prefix) and len(other) > len(prefix) + 2:
+            stem = other[len(prefix):]
+            for root in _LIFECYCLE_DERIVED_ROOTS:
+                if (
+                    stem.startswith(root)
+                    and stem[len(root):] in _ACTION_SUFFIXES
+                ):
+                    return True
+    for root in _LIFECYCLE_BARE_ROOTS:
+        if (
+            other.startswith(root)
+            and other[len(root):] in _ACTION_SUFFIXES
+        ):
+            return True
+    return False
+
+
+# Apparatus compound heads (B4-R27a): reader / scanner /
+# pad / lock / gate / card / stripe / badge / tag / chip /
+# cam / scan / stile are a closed combining-form class.
+# A compound binds when its prefix is credential-class,
+# field, apparatus, channel or unattested (gatecam,
+# lockpad, badgescan, voicegate, retinascanner,
+# palmreader, cardreader, tagreader, magstripe, chipcard,
+# proxcard, doorlock, turnstile, dialpad, ringcentral);
+# an attested descriptive compound stays legal whole
+# (postcard, flashcard, screenreader, notepad) and a
+# descriptive prefix with a generic head stays legal
+# (librarycard, mousepad). Exact apparatus nouns badge /
+# gate / lock / reader / scanner / turnstile bind alone;
+# tag / chip / stripe alone stay descriptive.
+_APPARATUS_HEADS = (
+    "reader", "scanner", "stile", "stripe", "badge",
+    "lock", "gate", "card", "chip", "scan", "pad", "tag",
+    "cam", "bell", "fob",
+)
+_APPARATUS_EXACT = frozenset((
+    "badge", "gate", "lock", "reader", "scanner",
+    "turnstile",
+))
+_CHANNEL_COMPOUND_PREFIXES = frozenset((
+    "ring", "dial", "call", "voice", "video", "chat",
+    "message",
+))
+_CHANNEL_COMPOUND_TAILS = (
+    "central", "pad", "hub", "line", "link", "connect",
+    "meet", "talk", "chat", "call",
+)
+
+
+@functools.lru_cache(maxsize=8192)
+def _apparatus_compound_binds(other):
+    if other in _DESCRIPTIVE_LEXICON or (
+        other in _ORDINARY_CREDENTIAL_WORDS
+    ):
+        return False
+    for tail in _CHANNEL_COMPOUND_TAILS:
+        if other.endswith(tail) and len(other) > len(tail):
+            if other[:-len(tail)] in _CHANNEL_COMPOUND_PREFIXES:
+                return True
+    for head in _APPARATUS_HEADS:
+        if not other.endswith(head) or len(other) <= len(head):
+            continue
+        prefix = other[:-len(head)]
+        if head in ("reader", "scanner", "stile"):
+            return True
+        if (
+            prefix in _CREDENTIAL_KEYS
+            or prefix in _FIELD_ROOTS
+            or prefix in _APPARATUS_EXACT
+            or prefix in _CHANNEL_COMPOUND_PREFIXES
+            or prefix in _CHANNEL_STANDARDS
+        ):
+            return True
+        if not _descriptive_modifier(prefix):
+            return True
+        return False
+    return False
+
+
+@functools.lru_cache(maxsize=8192)
 def _composition_binds(other, noun=None):
-    """Composition judgment (B4-R26a/R26b, ruling A):
+    """Composition judgment (B4-R27a/R27b, ruling A):
     unknown modifier + credential noun bound to a strong
     value defaults to bind; the descriptive exemption is
-    the only allow path. Positive credential class first
-    (canonical component, word beside a composition noun,
-    channel/auth standards field, field root, action root
-    with derivational generation incl. re-/de- prefixes,
-    compound segmentation, abbreviation shape outside the
-    descriptive standards field), then descriptive
-    exemption, then default bind. Segment-boundary only:
-    key/pass/mail inside monkey/compass/mailbox never
-    bind by substring."""
+    the only allow path and requires positive evidence
+    (spec-closed standards, attested lexicon vocabulary),
+    never pronounceable shape alone. Positive credential
+    class first (canonical component, word beside a
+    composition noun, channel/auth standards field, field
+    root, apparatus exact/compound morphology, lifecycle
+    derivation, action root with derivational generation
+    incl. re-/de- prefixes, compound segmentation,
+    abbreviation shape outside the descriptive standards
+    field), then descriptive exemption, then default bind.
+    Segment-boundary only: key/pass/mail inside monkey /
+    compass / mailbox never bind by substring."""
     if other is None or other in _VALUE_NOUNS:
         return False
     if other.isdigit():
         return False
-    if noun == "code" and other in _DESCRIPTIVE_STANDARDS:
+    if other in _DESCRIPTIVE_COMPONENTS - {"text", "message"}:
+        return False
+    # Plural-folded standards (bios -> bio) judge unfolded.
+    forms = (other, other + "s", other + "es")
+    if any(form in _FORMAT_STANDARDS for form in forms):
+        return False
+    if noun == "code" and any(
+        form in _DESCRIPTIVE_STANDARDS for form in forms
+    ):
         return False
     if noun == "code" and re.fullmatch(
         r"[a-z][0-9]|[a-z]{2}[0-9]", other
@@ -1403,6 +1897,12 @@ def _composition_binds(other, noun=None):
         return True
     if other in _FIELD_ROOTS:
         return True
+    if other in _APPARATUS_EXACT:
+        return True
+    if _lifecycle_binds(other):
+        return True
+    if _apparatus_compound_binds(other):
+        return True
     stems = [other]
     for prefix in ("re", "de"):
         if other.startswith(prefix) and len(other) > len(prefix) + 3:
@@ -1414,6 +1914,26 @@ def _composition_binds(other, noun=None):
                 and stem[len(root):] in _ACTION_SUFFIXES
             ):
                 return True
+    # Descriptive apparatus compound (librarycard,
+    # mousepad) stays legal before field segmentation
+    # can bind its generic head.
+    if any(
+        other.endswith(head)
+        and len(other) > len(head)
+        and head in (
+            "card", "pad", "gate", "lock", "tag",
+            "stripe", "badge", "bell", "fob",
+        )
+        and other[:-len(head)]
+        not in ("chip", "tag", "stripe", "badge")
+        and _descriptive_modifier(other[:-len(head)])
+        and other[:-len(head)] not in _FIELD_ROOTS
+        and other[:-len(head)]
+        not in _CHANNEL_COMPOUND_PREFIXES
+        and other[:-len(head)] != "smart"
+        for head in _APPARATUS_HEADS
+    ):
+        return False
     if _compound_segmentation(other):
         return True
     if any(
@@ -1458,6 +1978,26 @@ def _glued_component_binds(component):
     yubikey, appsecret)."""
     if component in _ORDINARY_CREDENTIAL_WORDS:
         return False
+    # A descriptive segmentation wins over an unattested
+    # alternative segmentation (pinewoodpin = pinewood+pin,
+    # not pin+ewoodpin).
+    for noun in _COMPOSITION_NOUNS:
+        if component.endswith(noun) and len(component) > len(noun):
+            prefix = component[:-len(noun)]
+            if (
+                len(prefix) >= 2
+                and _descriptive_modifier(prefix)
+                and not _composition_binds(prefix, noun)
+            ):
+                return False
+        if component.startswith(noun) and len(component) > len(noun):
+            rest = component[len(noun):]
+            if (
+                len(rest) >= 2
+                and _descriptive_modifier(rest)
+                and not _composition_binds(rest, noun)
+            ):
+                return False
     for noun in _COMPOSITION_NOUNS:
         if component.startswith(noun) and len(component) > len(noun):
             rest = component[len(noun):]
@@ -1494,17 +2034,35 @@ def _credential_key(components):
     basalt_code, mailbox_pin, tv_code) stay legal.
     Glued forms judge per component with segment
     boundaries, never across components."""
-    if (
-        len(components) >= 3
-        and len(components[0]) == 1
-        and components[0].isalpha()
-        and components[1].isdigit()
-        and all(
-            c in _COMPOSITION_NOUNS or c in _VALUE_NOUNS
-            for c in components[2:]
-        )
-    ):
-        components = [components[0] + components[1]] + components[2:]
+    # Digit-bearing standards judge on the unsplit segment
+    # (B4-R27b): mp3 / mp4 / crc32 / h264 / av1 / vp9 /
+    # ac3 / utf8 segment as one standard, never as an
+    # abbreviation plus a digit. A credential alpha part
+    # (key123, otp2) never merges and keeps binding.
+    merged = []
+    i = 0
+    while i < len(components):
+        if (
+            i + 1 < len(components)
+            and components[i].isalpha()
+            and components[i + 1].isdigit()
+            and components[i] not in _CREDENTIAL_KEYS
+            and components[i] not in _FIELD_ROOTS
+            and (
+                components[i] + components[i + 1]
+                in _DESCRIPTIVE_STANDARDS
+                or re.fullmatch(
+                    r"[a-z][0-9]",
+                    components[i] + components[i + 1],
+                )
+            )
+        ):
+            merged.append(components[i] + components[i + 1])
+            i += 2
+        else:
+            merged.append(components[i])
+            i += 1
+    components = merged
     if set(components) & _PRESENCE_CREDENTIAL_KEYS:
         return True
     for component in components:
@@ -4205,6 +4763,125 @@ def test_variant_matrix_mutations_blocked_legal_passes():
             tick = time.monotonic()
             expect_legal("image.json", many)
             assert time.monotonic() - tick < 5, (label, count)
+    # r27 matrix (review 6420703764): B4-R27a bound-subject
+    # escapes (reauth derivation, novel platform coinages,
+    # apparatus artifacts, lifecycle actions) x code/pin,
+    # component / reversed / glued / camel, three-component
+    # and bare/nested/array/exported shapes; B4-R27b legal
+    # digit standards, format standards across nouns, codec
+    # abbreviations; author novel hold-outs both directions.
+    # B-TEST-R27: failures are asserted after this matrix
+    # (see the assert below the ordinary-word sweep), so
+    # every matrix in this test is enforced.
+    for modifier in (
+        "reauth", "imo", "botim", "zangi", "wiro", "voxer",
+        "ringcentral", "dialpad", "gatecam", "lockpad",
+        "badgescan", "turnstile", "voicegate",
+        "retinascanner", "palmreader", "fingerreader",
+        "cardreader", "tagreader", "magstripe", "chipcard",
+        "proxcard", "doorlock", "gatelock", "badge", "gate",
+        "lock", "reissue", "reissued", "reissuance",
+        "replacement", "regenerate", "regenerated",
+        "rekeying", "rotation", "rotated",
+        # author novel credential hold-outs, same morphology
+        "deauth", "reenroll", "reprovision", "irisreader",
+        "veinreader", "gatepad", "lockcam", "badgereader",
+        "doorpad", "voicepad", "ringpad", "dialcentral",
+    ):
+        for noun in ("code", "pin"):
+            for key in (
+                f"{modifier}_{noun}",
+                f"{noun}_{modifier}",
+                f"{modifier}{noun}",
+                f"{noun}{modifier}",
+                f"{modifier}{noun.capitalize()}",
+                f"{noun}{modifier.capitalize()}",
+            ):
+                expect_blocked(
+                    f"r27-cred:{key}",
+                    lambda k=key: _assert_no_mj_template(
+                        "image.json",
+                        f'{{"{k}": "{hex32}"}}'.encode(),
+                    ),
+                )
+    for modifier in ("reissue", "rotation", "reauth"):
+        expect_blocked(
+            f"r27-lifecycle-token:{modifier}",
+            lambda md=modifier: _assert_no_mj_template(
+                "image.json",
+                f'{{"{md}_token": "{hex32}"}}'.encode(),
+            ),
+        )
+    for key in (
+        "imo_code_value", "code_imo_value",
+        "gatecam_pin_number", "reauth_code_value",
+    ):
+        expect_blocked(
+            f"r27-3comp:{key}",
+            lambda k=key: _assert_no_mj_template(
+                "image.json",
+                f'{{"{k}": "{hex32}"}}'.encode(),
+            ),
+        )
+    for raw in (
+        f'{{"a": {{"reauth_code": "{hex32}"}}}}'.encode(),
+        f'{{"imo_code": ["{hex32}"]}}'.encode(),
+        f'{{"x": {{"code": "{hex32}"}}, '
+        f'"reauth_pin": "{hex32}"}}'.encode(),
+        f'"reauth_code {hex32}"'.encode(),
+        f'export const imo_code = "{hex32}";'.encode(),
+        f'{{"gatecam_pin": {{"value": "{hex32}"}}}}'.encode(),
+    ):
+        expect_blocked(
+            f"r27-shape:{raw[:28]!r}",
+            lambda r=raw: _assert_no_mj_template(
+                "image.json", r
+            ),
+        )
+    for key in (
+        "mp3_code", "mp4_code", "ac3_code", "dts_code",
+        "hdcp_code", "bcd_code", "crc32_code", "h264_code",
+        "h265_code", "av1_code", "vp9_code",
+        # author novel descriptive abbreviations, same
+        # codec / format registries
+        "webp_code", "avif_code", "heic_code", "flac_code",
+        "opus_code", "wav_code", "midi_code", "tiff_code",
+        "vp8_code", "h266_code", "utf8_code", "sha256_code",
+    ):
+        for value in (sha40_legal, hex32):
+            expect_legal(
+                "image.json",
+                f'{{"{key}": "{value}"}}'.encode(),
+            )
+    expect_legal(
+        "image.json",
+        f'{{"a": {{"mp3_code": "{sha40_legal}"}}}}'.encode(),
+    )
+    for standard in ("rgb", "http", "mp3", "h264", "isbn"):
+        for noun in ("seed", "phrase", "pin", "token"):
+            expect_legal(
+                "image.json",
+                f'{{"{standard}_{noun}": '
+                f'"{sha40_legal}"}}'.encode(),
+            )
+    for modifier in (
+        # author novel descriptive hold-outs: attested
+        # ordinary vocabulary and lexicon compounds
+        "cedar", "maple", "birch", "willow", "juniper",
+        "lavender", "marigold", "riverstone", "pinewood",
+        "snowfield", "postcard", "flashcard", "notepad",
+        "mousepad", "librarycard", "issue", "central",
+        "dial", "ring", "tag", "chip", "stripe",
+    ):
+        for noun in ("code", "seed", "phrase", "pin"):
+            for key in (
+                f"{modifier}_{noun}",
+                f"{noun}_{modifier}",
+            ):
+                expect_legal(
+                    "image.json",
+                    f'{{"{key}": "{sha40_legal}"}}'.encode(),
+                )
     # Generative descriptive sibling sweep: ordinary, junk,
     # coinage, combining, tech and bound-root stems with
     # -id/-oid/-aid tails before journey, spaced / glued /
@@ -4249,6 +4926,10 @@ def test_variant_matrix_mutations_blocked_legal_passes():
                 "image-gen.json", f"{a} {b}".encode()
             )
     assert legal >= 600, legal
+    # B-TEST-R27: every expect_blocked matrix above,
+    # including the r26/r27 matrices appended after the
+    # first assert, is enforced here.
+    assert not failures, f"mutations not blocked: {failures}"
     # Performance regression guard (B4-PERF): long single
     # tokens and long encoded payloads scan in linear time,
     # not the quadratic binding/host backtracking of the
