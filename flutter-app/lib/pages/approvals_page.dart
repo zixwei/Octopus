@@ -40,7 +40,9 @@ class _ApprovalsPageState extends ConsumerState<ApprovalsPage> {
   FleetBoard _fleet = FleetBoard.empty;
   bool _loading = true;
   String? _error;
-  _ApprovalFilter _filter = _ApprovalFilter.all;
+  // 点「权限」导航默认进待批准 (用户 2026-12-19 定); 页面每次进入
+  // 重建 state, 默认 pending 即每次都落在待处理 tab。
+  _ApprovalFilter _filter = _ApprovalFilter.pending;
   String? _expandedId;
   // 正在批准/拒绝的审批 id: 按钮禁用+转圈, 防重复点, 也让用户
   // 看见请求在路上 (Hub 经 Funnel 慢时确认后曾长时间无反应)。
