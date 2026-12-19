@@ -1232,3 +1232,151 @@ def test_b7r7_iterable_container_shapes_resolve():
     assert rf.parse_mentions("hi @g2", tuple(members)) == ["g2"]
     token = rf.mention_token(_B7R7_VALID, iter(members))
     assert rf.resolve_mention(token, members) == "g1"
+
+
+# --- attempt #8 hostile-method / raising-repr dimension -----------------
+# B7-R8: a str subclass whose __str__ returns self must not survive
+# the snapshot in ANY of agent_id/name/channel; B8-R8: the malformed-
+# member error must not repr the caller's object. Generated: hostile
+# field x three public entries, asserting resolve-or-ValueError,
+# never a non-ValueError leak.
+
+
+class _B7R8EvilStr(str):
+    """__str__ returns self; eq/casefold/startswith all raise."""
+
+    def __str__(self):
+        return self
+
+    def __eq__(self, other):
+        raise RuntimeError("evil eq")
+
+    def casefold(self):
+        raise RuntimeError("evil casefold")
+
+    def startswith(self, *args, **kwargs):
+        raise RuntimeError("evil startswith")
+
+
+class _B7R8BoolStr(str):
+    """Sibling: truthiness itself is hostile."""
+
+    def __str__(self):
+        return self
+
+    def __bool__(self):
+        raise RuntimeError("evil bool")
+
+    def __len__(self):
+        raise RuntimeError("evil len")
+
+
+def _b7r8_member(field, value):
+    member = dict(_B7R7_VALID)
+    member[field] = value
+    return member
+
+
+def test_b7r8_evil_str_each_field_all_entries():
+    # Reviewer's probe family (7866758601): EvilStr in each field.
+    for field, plain in (("agent_id", "g1"), ("name", "muse"),
+                         ("channel", "hub")):
+        member = _b7r8_member(field, _B7R8EvilStr(plain))
+        members = [member]
+        resolved = rf.resolve_mention("@g1", members)
+        assert resolved == "g1" and type(resolved) is str
+        assert rf.resolve_mention("@muse", members) == "g1"
+        assert rf.parse_mentions("hi @g1", members) == ["g1"]
+        token = rf.mention_token(member, members)
+        assert token == "@muse(hub#g1)"
+        assert rf.resolve_mention(token, members) == "g1"
+        assert rf.parse_mentions(f"hi {token}", members) == ["g1"]
+
+
+def test_b7r8_evil_str_peer_and_ambiguity():
+    # Evil peer fields must not break ambiguity clarification.
+    for field, plain in (("agent_id", "g2"), ("name", "muse"),
+                         ("channel", "hub")):
+        peer = dict(_B7R7_PEER)
+        peer[field] = _B7R8EvilStr(plain)
+        members = [_B7R7_VALID, peer]
+        with pytest.raises(rf.AmbiguousMention) as exc:
+            rf.resolve_mention("@muse", members)
+        assert {c["agent_id"] for c in exc.value.candidates} == \
+            {"g1", "g2"}
+        for cand in exc.value.candidates:
+            assert rf.resolve_mention(cand["token"], members) == \
+                cand["agent_id"]
+        token = rf.mention_token(peer, members)
+        assert rf.resolve_mention(token, members) == "g2"
+
+
+def test_b7r8_hostile_bool_len_and_empty_variants():
+    for field, plain in (("agent_id", "g1"), ("name", "muse"),
+                         ("channel", "hub")):
+        member = _b7r8_member(field, _B7R8BoolStr(plain))
+        assert rf.resolve_mention("@g1", [member]) == "g1"
+        assert rf.parse_mentions("hi @g1", [member]) == ["g1"]
+        assert rf.mention_token(member, [member]) == "@muse(hub#g1)"
+    # Empty evil name/channel fall back; empty evil id is unusable.
+    member = _b7r8_member("name", _B7R8EvilStr(""))
+    assert rf.mention_token(member, []) == "@g1(hub#g1)"
+    member = _b7r8_member("channel", _B7R8EvilStr(""))
+    assert rf.mention_token(member, []) == "@muse(hub#g1)"
+    member = _b7r8_member("agent_id", _B7R8EvilStr(""))
+    with pytest.raises(ValueError):
+        rf.resolve_mention("@g1", [member])
+    with pytest.raises(ValueError):
+        rf.parse_mentions("hi @g1", [member])
+    with pytest.raises(ValueError):
+        rf.mention_token(member, [])
+
+
+def test_b7r8_coerced_name_returning_evil_str():
+    # Sibling: non-str name whose __str__ returns a hostile subclass
+    # instance -- the coercion result is exactified too.
+    class _NameObj:
+        def __str__(self):
+            return _B7R8EvilStr("muse")
+
+    member = _b7r8_member("name", _NameObj())
+    assert rf.resolve_mention("@muse", [member]) == "g1"
+    assert rf.mention_token(member, [member]) == "@muse(hub#g1)"
+
+
+class _B8R8ReprDict(dict):
+    def __repr__(self):
+        raise RuntimeError("evil repr")
+
+
+class _B8R8KeyReprDict(dict):
+    def __repr__(self):
+        raise KeyError("evil repr")
+
+
+class _B8R8ReprObj:
+    def __repr__(self):
+        raise RuntimeError("evil repr")
+
+
+def test_b8r8_raising_repr_member_fails_closed():
+    # Reviewer's list (7866758601): dict subclass repr raising
+    # RuntimeError / KeyError, non-dict object repr raising.
+    bad_members = [
+        _B8R8ReprDict(), _B8R8ReprDict(agent_id=123),
+        _B8R8KeyReprDict(), _B8R8KeyReprDict(name="x"),
+        _B8R8ReprObj(),
+    ]
+    for bad in bad_members:
+        with pytest.raises(ValueError) as exc:
+            rf.mention_token(bad, [])
+        assert type(bad).__name__ in str(exc.value)
+        with pytest.raises(ValueError):
+            rf.mention_token(bad, [_B7R7_VALID])
+        # As a peer entry it is dropped; the valid member resolves
+        # and its token generates without touching the repr.
+        members = [bad, _B7R7_VALID]
+        assert rf.resolve_mention("@g1", members) == "g1"
+        assert rf.parse_mentions("hi @g1", members) == ["g1"]
+        assert rf.mention_token(_B7R7_VALID, members) == \
+            "@muse(hub#g1)"

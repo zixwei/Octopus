@@ -457,30 +457,69 @@ def _decode_token_part(raw):
                                   errors="replace")
 
 
+def _exact_str(value):
+    """Snapshot a value as an exact ``str`` (type is str), B7-R8.
+
+    ``str(x)`` is not a snapshot for a str subclass whose
+    ``__str__`` returns self: the subclass survives and its hostile
+    ``__eq__``/``casefold``/``startswith`` leak non-ValueError
+    errors downstream. ``str.__str__`` bypasses the override and
+    returns an exact str; a non-str value keeps the old ``str()``
+    coercion, with its result exactified the same way (a hostile
+    ``__str__`` may return a subclass instance). Anything that
+    still is not exact raises, and the caller drops the member."""
+    if type(value) is str:
+        return value
+    if isinstance(value, str):
+        snapshot = str.__str__(value)
+    else:
+        snapshot = str(value)
+        if type(snapshot) is not str:
+            snapshot = str.__str__(snapshot)
+    if type(snapshot) is not str:
+        raise TypeError("snapshot is not an exact str")
+    return snapshot
+
+
 def _normalize_member(member):
     """One member shape -> plain {agent_id, name, channel} snapshot,
     or None when unusable (B7-R7). Usable means a dict carrying a
     non-empty string agent_id; name/channel coerce to plain strings
     once here (missing/empty name falls back to the id, channel to
-    "hub", as before). Snapshotting at this single layer means no
-    later code touches the caller's objects, so degraded shapes --
-    non-dict entries, missing/non-string agent_id, a dict subclass
-    whose accessors raise -- can never crash resolution with
-    KeyError/TypeError/AttributeError."""
+    "hub", as before). All three fields snapshot as exact str
+    (B7-R8), and no truthiness test ever runs on a caller str
+    subclass (hostile ``__bool__``/``__len__``): isinstance first,
+    exactify, then judge emptiness on the exact value. Snapshotting
+    at this single layer means no later code touches the caller's
+    objects, so degraded shapes -- non-dict entries, missing/
+    non-string agent_id, a dict subclass whose accessors raise,
+    a str subclass with hostile methods -- can never crash
+    resolution with a non-ValueError leak."""
     try:
         if not isinstance(member, dict):
             return None
-        agent_id = member.get("agent_id")
-        if not isinstance(agent_id, str) or not agent_id:
+        raw_id = member.get("agent_id")
+        if not isinstance(raw_id, str):
             return None
-        agent_id = str(agent_id)
-        name = member.get("name")
-        channel = member.get("channel")
-        return {
-            "agent_id": agent_id,
-            "name": str(name) if name else agent_id,
-            "channel": str(channel) if channel else "hub",
-        }
+        agent_id = _exact_str(raw_id)
+        if not agent_id:
+            return None
+        raw_name = member.get("name")
+        if isinstance(raw_name, str):
+            name = _exact_str(raw_name) or agent_id
+        elif raw_name:
+            name = _exact_str(raw_name)
+        else:
+            name = agent_id
+        raw_channel = member.get("channel")
+        if isinstance(raw_channel, str):
+            channel = _exact_str(raw_channel) or "hub"
+        elif raw_channel:
+            channel = _exact_str(raw_channel)
+        else:
+            channel = "hub"
+        return {"agent_id": agent_id, "name": name,
+                "channel": channel}
     except Exception:
         return None
 
@@ -518,7 +557,11 @@ def mention_token(member, members=None):
     (B7-R7)."""
     normalized = _normalize_member(member)
     if normalized is None:
-        raise ValueError(f"malformed member {member!r}")
+        # Type name only (B8-R8): repr-ing the caller's object lets
+        # a raising __repr__ leak a non-ValueError from the error
+        # path itself, breaking fail-closed where it matters most.
+        raise ValueError(
+            f"malformed member, got {type(member).__name__}")
     name = normalized["name"]
     channel = normalized["channel"]
     agent_id = normalized["agent_id"]
