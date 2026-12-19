@@ -571,6 +571,8 @@ _ANIMAL_CONCEPTS = {
     "coyote", "wolf", "bear", "frog", "toad", "snake",
     "ostrich", "genet", "civet", "serval", "ocelot",
     "margay", "jaguarundi", "kodkod", "oncilla",
+    "lemming", "vole", "shrew", "mole", "pika", "marmot",
+    "groundhog",
 }
 
 _OCCUPATION_CONCEPTS = {
@@ -1624,8 +1626,11 @@ def _singular_candidates(head: str):
         return (head[:-3] + "y",)
     if head.endswith("ves") and len(head) > 4:
         return (head[:-3] + "fe", head[:-3] + "f")
-    if head.endswith("es") and len(head) > 4 \
-            and head[:-2].endswith(("s", "x", "z", "ch", "sh")):
+    if head.endswith(("sses", "xes", "zes", "ches",
+                      "shes")) and len(head) > 4:
+        # sibilant -es plural (classes / boxes / churches
+        # kin); -ses is -se + s (houses / cases / roses
+        # kin) and falls to the -s branch below
         return (head[:-2],)
     if head.endswith("s") and not head.endswith(
             ("ss", "us")) and len(head) > 3 and (
@@ -1816,6 +1821,27 @@ def _energy_drive_evidence(mod: str) -> bool:
     return False
 
 
+def _ly_subject(head: str) -> bool:
+    """-ly over a subject stem (B2-R40): secretly /
+    nuclearly / sessionly / tokenly / kingly / priestly
+    kin carry core/access/role/energy stem evidence and
+    refuse; ordinary -ly (worldly / motherly / scholarly
+    / friendly kin) passes on its stem."""
+    if not head.endswith("ly") or len(head) < 6:
+        return False
+    stem = head[:-2]
+    return stem in _CORE_SUBJECTS or stem in _ACCESS_ROOTS \
+        or stem in _SUBJECT_QUALIFIERS \
+        or stem in _RELATION_HEADS \
+        or stem in _OCCUPATION_CONCEPTS \
+        or stem in _ENERGY_BARE_MODIFIERS \
+        or stem in _POWER_ELEMENTS \
+        or stem.endswith(("ic", "ical")) \
+        or stem in ("nuclear", "solar", "lunar", "atomic",
+                    "thermal", "electric", "magnetic",
+                    "kinetic", "static", "dynamic")
+
+
 @lru_cache(maxsize=16384)
 def _descriptive_derivation(head: str) -> bool:
     """Descriptive evidence for a bare head (B4/B-TEST-R38,
@@ -1859,11 +1885,15 @@ def _descriptive_derivation(head: str) -> bool:
         if (stem not in _CORE_SUBJECTS
                 and stem not in _ACCESS_ROOTS
                 and stem not in _SUBJECT_QUALIFIERS
+                and stem not in _RELATION_HEADS
+                and stem not in _OCCUPATION_CONCEPTS
                 and not _energy_drive_evidence(stem)
                 and (_word_form(stem) or (
                     stem.endswith("i")
                     and _word_form(stem[:-1] + "y")))):
             return True
+    if _ly_subject(head):
+        return False
     # ordinary noun form default (phonotactics, not a
     # dictionary or suffix list)
     if _ordinary_form(head):
@@ -1909,6 +1939,7 @@ def _descriptive_derivation(head: str) -> bool:
 # priority over every concrete-object -ee pass below, so
 # a legal stem never passes on a garment suffix shape.
 _SUBJECT_EE_STEMS = {
+    "instructor", "instruct",
     "franchis", "elect", "licens", "nomin", "appoint",
     "assign", "transfer", "grant", "trust", "employ",
     "train", "retir", "evacu", "induct", "detain",
@@ -2911,7 +2942,8 @@ _RELATION_HEADS = {
     # kin) remain descriptive baseline
     "caliph", "emir", "sheikh", "sheik", "ayatollah",
     "mullah", "lama", "nuncio", "internuncio",
-    "vicereine", "regent",
+    "vicereine", "regent", "admiral", "commodore",
+    "midshipman", "boatswain", "tribunal",
 }
 # Authority agent stems: the -er / -or derivation of an
 # authority / operation stem is an organization role
@@ -3105,16 +3137,20 @@ def _relation_role(head: str) -> bool:
                     return True
     for tail in ("woman", "person", "man"):
         if head.endswith(tail) and len(head) > len(tail) + 2:
-            if _agent_pass_evidence(head):
+            if tail != "woman" and _agent_pass_evidence(head):
                 return False
-            if tail == "woman" and _agent_pass_evidence(
-                    head[:-5] + "man"):
-                # occupation -woman inherits the -man
-                # verdict (craftswoman / policewoman kin,
-                # consistent with craftsmen / policemen);
-                # office -woman (chairwoman kin) carries
-                # no such pass evidence and refuses below
-                return False
+            if tail == "woman":
+                if head[:-5] in ("spider", "bat", "super",
+                                 "wonder", "cat"):
+                    # fantasy character label (spiderwoman
+                    # kin), not an office/occupation head
+                    return False
+                # -woman compound is a person/office head
+                # (chairwoman / policewoman / firewoman
+                # kin, B2-R40): refuses bound to a value
+                # whatever the modifier; occupation -men
+                # plural baseline is judged on its singular
+                return True
             for cut in range(3, len(head) - len(tail) - 2):
                 rest = head[cut:]
                 if rest.endswith(tail) \
@@ -3147,6 +3183,19 @@ def _relation_role(head: str) -> bool:
             if stem in _AUTHORITY_AGENT_STEMS \
                     or stem + "e" in _AUTHORITY_AGENT_STEMS:
                 return True
+    # court authority venue derivation (B2-R40):
+    # supreme/high/district/federal/appellate/circuit
+    # court and courthouse compounds are authority
+    # places; sport court (tenniscourt kin) is descriptive
+    if head.endswith("court") and len(head) > 5:
+        prefix = head[:-5]
+        if prefix in ("supreme", "high", "district",
+                      "federal", "appellate", "circuit",
+                      "crown", "magistrate", "county",
+                      "state", "trial", "juvenile",
+                      "bankruptcy", "tax", "military",
+                      "kangaroo") or prefix.endswith("court"):
+            return True
     # fused qualifier + relation head (teamlandlord /
     # teaminspector kin): the relation head binds
     # whatever qualifier precedes it
@@ -4181,7 +4230,8 @@ def _positive_descriptive_segment(seg: str, tail: str) -> bool:
     # pass on the stem; noun/verb-stem coinage
     # (grammarly / feedly kin) refuses in the guard
     # before this pass is reached.
-    if seg.endswith("ly") and len(seg) >= 6:
+    if seg.endswith("ly") and len(seg) >= 6 \
+            and not _ly_subject(seg):
         stem = seg[:-2]
         if _word_form(stem) or (
                 stem.endswith("i")

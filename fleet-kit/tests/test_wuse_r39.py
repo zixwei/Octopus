@@ -69,7 +69,16 @@ _OFFICE = (
     "assemblywoman assemblywomen businesswoman "
     "businesswomen stateswoman stateswomen juryman "
     "jurymen assemblymen sponsoree beneficiary "
-    "beneficiaries dignitary dignitaries"
+    "beneficiaries dignitary dignitaries admiral admirals "
+    "commodore commodores viceadmiral rearadmiral "
+    "fleetadmiral midshipman boatswain lieutenant "
+    "firewomen policewomen mailwomen saleswomen "
+    "sportswomen craftswomen fisherwomen huntswomen "
+    "ombudswomen instructoree courthouses supremecourt "
+    "highcourt districtcourt federalcourt appellatecourt "
+    "tribunal tribunals secretly nuclearly sessionly "
+    "tokenly passwordly adminly rootly masterly kingly "
+    "queenly princely priestly saintly soldierly captainly"
 ).split()
 
 # Powered device derivation: immersion/hand/stick blender
@@ -129,7 +138,8 @@ _LEGAL = (
     "particleboard fiberboard drywall cellophane membrane "
     "doorknob doorstep doorframe doormat challah "
     "tabbouleh policemen craftsmen fishermen firemen "
-    "policewoman craftswoman fisherwoman firewoman "
+    "lemming lemmings vole shrew mole worldly friendly "
+    "lovely lonely quickly "
     "ironcutter polyethylenecutter polypropylenecutter "
     "polyurethanecutter polystyrenecutter vacation "
     "education information population "

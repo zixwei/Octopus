@@ -3076,7 +3076,8 @@ def test_decision_a_round19_keeper_device_numbered_matrix():
         "daily weekly monthly friendly lovely lonely "
         "lively costly deadly timely orderly scholarly "
         "motherly fatherly earthly worldly heavenly "
-        "kingly saintly beastly peculiarly circularly "
+        "beastly peculiarly circularly "  # kingly/saintly to subject baseline R40
+        
         "singularly popularly familiarly linearly box fox "
         "wax flax index complex relax climax appendix "
         "phoenix onyx lynx matrix globex necklace "
@@ -3451,7 +3452,8 @@ def test_decision_a_round21_venue_relation_activity_matrix():
         "cyclist boxer wrestler fencer archer skater "
         "skier surfer camper hiker fisher captain "
         "attorney detective guard sentry soldier marine "
-        "veteran colonel general admiral deputy "
+        "veteran colonel general deputy "  # admiral moved to authority baseline R40
+        
         "ranger trooper professor "
         "clerk teller coach trainer "
         "advisor counselor hammer ladder mirror curtain "
