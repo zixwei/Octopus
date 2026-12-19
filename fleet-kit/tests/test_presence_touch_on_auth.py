@@ -203,8 +203,11 @@ def test_long_poll_loop_renews_presence_after_25s(monkeypatch):
     touches = []
     watch_calls = {"n": 0}
 
-    async def fake_sleep(_seconds):
+    def fake_event_wait(tenant_id, agent_id, gen, timeout):
+        # Event wake replaced the 0.2s sleep-poll (2026-12-19);
+        # simulate the fallback recheck firing 26s later.
         clock["now"] += 26.0
+        return False
 
     def fake_watch(tenant_id, agent_id, since, limit):
         watch_calls["n"] += 1
@@ -217,8 +220,8 @@ def test_long_poll_loop_renews_presence_after_25s(monkeypatch):
 
     monkeypatch.setattr(main_module, "time",
                         SimpleNamespace(monotonic=lambda: clock["now"]))
-    monkeypatch.setattr(main_module, "asyncio",
-                        SimpleNamespace(sleep=fake_sleep))
+    monkeypatch.setattr(main_module.delivery_wake, "wait",
+                        fake_event_wait)
     monkeypatch.setattr(main_module.identity, "touch_presence",
                         lambda t, a: touches.append((t, a)))
     monkeypatch.setattr(main_module.db, "watch_deliveries", fake_watch)

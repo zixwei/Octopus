@@ -224,6 +224,53 @@ _CONFIG = _Config()
 # threadpool) never share a mutable stack.
 _held = contextvars.ContextVar("ai_fleet_db_held", default=())
 
+# Route label for borrow hold-time attribution, set by the HTTP
+# middleware (main.py) per request. Borrows outside a request
+# (background loops, CLI) record under "".
+_route = contextvars.ContextVar("ai_fleet_db_route", default="")
+
+
+def set_route(label):
+    """Tag borrows in this context with a route label for hold-time
+    stats. Returns a token for reset_route()."""
+    return _route.set(label or "")
+
+
+def reset_route(token):
+    try:
+        _route.reset(token)
+    except (ValueError, LookupError):
+        pass
+
+
+_hold_lock = threading.Lock()
+_hold_stats = {}  # route -> [count, total_ms, max_ms, over_1s]
+
+
+def _record_hold(route, held_ms):
+    with _hold_lock:
+        row = _hold_stats.setdefault(route, [0, 0.0, 0.0, 0])
+        row[0] += 1
+        row[1] += held_ms
+        row[2] = max(row[2], held_ms)
+        if held_ms >= 1000.0:
+            row[3] += 1
+
+
+def hold_stats():
+    """Borrow hold time by route: who keeps connections longest.
+    Sorted by total hold descending, top 20."""
+    with _hold_lock:
+        rows = [
+            {"route": route or "(background)", "borrows": count,
+             "total_hold_ms": round(total, 1),
+             "avg_hold_ms": round(total / count, 2) if count else 0.0,
+             "max_hold_ms": round(max_ms, 1), "over_1s": over}
+            for route, (count, total, max_ms, over)
+            in _hold_stats.items()]
+    rows.sort(key=lambda r: r["total_hold_ms"], reverse=True)
+    return rows[:20]
+
 _MAX_POOLS = 4
 _MAX_AGE_SECONDS = 30 * 60
 _MAX_IDLE_SECONDS = 5 * 60
@@ -679,6 +726,10 @@ class PooledConnection:
         self._destroy_on_release = False
         self._cursors = []
         self._held_token = None
+        self._on_commit = []
+        self._rollback_only = False
+        self._borrowed_at = time.monotonic()
+        self._route = _route.get()
 
     # -- lifecycle ---------------------------------------------------
     def __enter__(self):
@@ -689,7 +740,7 @@ class PooledConnection:
         if self._returned:
             return False
         try:
-            if exc_type is None:
+            if exc_type is None and not self._rollback_only:
                 self.commit()
             else:
                 self.rollback()
@@ -712,10 +763,28 @@ class PooledConnection:
             self._destroy_on_release = True
         self._release(rollback_on_return=rollback)
 
+    def on_commit(self, callback):
+        """Run callback after this borrow's transaction commits.
+        Discarded on rollback/close-without-commit. Used to wake
+        long-poll waiters only once a delivery row is visible."""
+        self._check()
+        self._on_commit.append(callback)
+
+    def _run_on_commit(self):
+        callbacks, self._on_commit = self._on_commit, []
+        for callback in callbacks:
+            try:
+                callback()
+            except Exception:
+                log.warning("on_commit callback failed", exc_info=True)
+
     def _release(self, rollback_on_return=False):
         if self._returned:
             return
         self._returned = True
+        self._on_commit = []
+        _record_hold(self._route,
+                     (time.monotonic() - self._borrowed_at) * 1000.0)
         for ref in self._cursors:
             cur = ref()
             if cur is not None:
@@ -730,9 +799,8 @@ class PooledConnection:
                 # from the current context's stack if present.
                 stack = _held.get()
                 key = self._pool.key if self._pool else None
-                if key in stack:
-                    lst = list(stack)
-                    lst.remove(key)
+                lst = [e for e in stack if e[0] != key]
+                if len(lst) != len(stack):
                     _held.set(tuple(lst))
             self._held_token = None
         if self._pooled and self._pool is not None:
@@ -827,6 +895,7 @@ class PooledConnection:
         conn = self._check()
         try:
             conn.commit()
+            self._run_on_commit()
         except sqlite3.OperationalError as exc:
             self._note_error(exc)
             self._destroy_on_release = True
@@ -837,6 +906,7 @@ class PooledConnection:
 
     def rollback(self):
         conn = self._check()
+        self._on_commit = []
         try:
             conn.rollback()
         except Exception:
@@ -902,11 +972,59 @@ class PooledConnection:
         raise PoolApiForbidden("create_collation is forbidden on pooled connections")
 
 
+class _ReentrantHandle:
+    """Nested borrow in the same context: shares the outer borrow's
+    single pooled connection instead of taking a second one (one
+    request, one connection). Inner commit is deferred to the outer
+    exit; inner rollback marks the whole borrow rollback-only.
+    Attribute access delegates to the outer PooledConnection."""
+
+    def __init__(self, wrapper, token):
+        object.__setattr__(self, "_wrapper", wrapper)
+        object.__setattr__(self, "_token", token)
+        object.__setattr__(self, "_closed", False)
+
+    def __getattr__(self, name):
+        return getattr(object.__getattribute__(self, "_wrapper"), name)
+
+    def __setattr__(self, name, value):
+        setattr(object.__getattribute__(self, "_wrapper"), name, value)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc, tb):
+        if exc_type is not None:
+            object.__getattribute__(self, "_wrapper")._rollback_only = True
+        self.close()
+        return False
+
+    def commit(self):
+        # Deferred: the outermost borrow commits everything at once.
+        return None
+
+    def rollback(self):
+        object.__getattribute__(self, "_wrapper")._rollback_only = True
+
+    def close(self):
+        if object.__getattribute__(self, "_closed"):
+            return
+        object.__setattr__(self, "_closed", True)
+        try:
+            _held.reset(object.__getattribute__(self, "_token"))
+        except (ValueError, LookupError):
+            pass
+
+
 def connect(path):
-    """Borrow a connection for ``path`` (pooled unless disabled)."""
+    """Borrow a connection for ``path`` (pooled unless disabled).
+
+    Reentrant: a nested borrow for the same database in the same
+    execution context shares the outer connection (see
+    _ReentrantHandle) instead of draining a second pool slot."""
     key = _canonical(path)
     stack = _held.get()
-    depth = stack.count(key)
+    depth = sum(1 for entry_key, _ in stack if entry_key == key)
     if _CONFIG.enabled and depth >= _CONFIG.nested_max:
         pool = _get_pool(path)
         with pool.cond:
@@ -917,7 +1035,12 @@ def connect(path):
             depth + 1, key, _CONFIG.nested_max)
         raise NestedPoolExhausted(
             f"nested borrow depth exceeds {_CONFIG.nested_max}")
-    token = _held.set(stack + (key,))
+    if _CONFIG.enabled and depth >= 1:
+        outer = next(wrapper for entry_key, wrapper in stack
+                     if entry_key == key and wrapper is not None)
+        token = _held.set(stack + ((key, outer),))
+        return _ReentrantHandle(outer, token)
+    token = _held.set(stack + ((key, None),))
     try:
         if not _CONFIG.enabled:
             pool = _Pool(key, str(path), _CONFIG)
@@ -930,6 +1053,9 @@ def connect(path):
     except Exception:
         _held.reset(token)
         raise
+    # Publish the wrapper so nested borrows can share it. The token
+    # still resets to the pre-borrow stack on release.
+    _held.set(stack + ((key, wrapper),))
     wrapper._held_token = token
     return wrapper
 
@@ -945,6 +1071,7 @@ def pool_stats():
         "queue_max": _CONFIG.queue_max,
         "busy_timeout_ms": _CONFIG.busy_timeout_ms,
         "pools": [p.snapshot() for p in pools],
+        "hold_by_route": hold_stats(),
     }
 
 
