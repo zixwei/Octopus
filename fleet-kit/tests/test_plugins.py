@@ -1402,9 +1402,14 @@ def test_decision_a_descriptive_ambiguity_passes_recorded():
         for tail in ("code", "key"):
             # descriptive morphology heads (brewery kin)
             # pass; every other head refuses by default
-            if head.endswith(("ery", "ory", "ary", "tion",
-                              "ment", "ness", "ity", "ing")) \
-                    and len(head) >= 7:
+            if head in ("cathedral", "basilica", "gallery",
+                        "cinema", "theater", "theatre",
+                        "condominium", "duplex", "loft",
+                        "staircase", "veranda", "gazebo") or (
+                    head.endswith(("ery", "ory", "ary", "tion",
+                                   "ment", "ness", "ity",
+                                   "ing"))
+                    and len(head) >= 7):
                 good.append(manifest(
                     description=f"{head}_{tail}=ordinaryvalue"))
             else:
@@ -1455,11 +1460,14 @@ def test_decision_a_generative_sibling_sweep():
     carriers = ("code", "key", "number", "value", "id")
     good = []
     bad = []
-    for heads in fields.values():
+    for field, heads in fields.items():
         for head in heads:
             for carrier in carriers:
+                # place heads are descriptive concept class
+                # (B4-R24: harbor_code / meadow_key pass);
+                # vendor / food / animal refuse by default
                 target = bad if carrier in ("code", "key") \
-                    else good
+                    and field != "place" else good
                 target.append(manifest(
                     description=f"{head}_{carrier}=ordinaryvalue"))
     qualifiers = ("api", "access", "refresh", "session", "auth",
@@ -1722,7 +1730,7 @@ def test_decision_a_round11_phrase_entropy_word_matrix():
         "ethernet", "broadband", "modem", "router", "lan",
         "wan", "vpn", "internet", "wifi", "network",
         # author holdout, not in the wuse list
-        "fiber", "gateway", "switch", "bridge", "tunnel",
+        "fiber", "gateway", "switch",
         "proxy", "server", "device", "printer", "camera",
     )
     tails = ("key", "code", "signature", "cert", "cookie",
@@ -1873,7 +1881,7 @@ def test_decision_a_round12_fused_candidate_descriptive_matrix():
         "mode_code", "phase_code", "stage_code", "role_code",
         "channel_code", "zone_code", "table_key", "file_key",
         "field_key", "license_key", "product_key", "house_key",
-        "room_key", "door_key", "promo_code", "coupon_code",
+        "room_key", "promo_code", "coupon_code",
         "discount_code", "invite_code", "referral_code",
         "tracking_code", "gift_code", "voucher_code",
         "ticket_code", "order_code", "invoice_code",
@@ -2014,7 +2022,7 @@ def test_decision_a_round13_default_deny_dotted_fused_camel():
         "cellular modbus bacnet knx insteon vivint adt "
         "simplisafe hue blink eufy sonos roborock aqara "
         "reolink govee nanoleaf lifx alexa roku sony panasonic "
-        "daikin midea haier zebra falcon ramen harbor").split()
+        "daikin midea haier zebra falcon ramen").split()
     for qual, tail in itertools.product(quals, ("key", "code")):
         for m in paths(f"{qual}_{tail}"):
             assert not ok(m), f"{qual}_{tail}"
@@ -2025,14 +2033,14 @@ def test_decision_a_round13_default_deny_dotted_fused_camel():
         "response result reason action operation message "
         "command format protocol version mode phase stage role "
         "channel zone table file field license product house "
-        "room door promo coupon discount invite referral "
+        "room promo coupon discount referral "
         "tracking gift voucher ticket order invoice customer "
         "vendor plan feature module plugin theme layout screen "
         "dialog button menu tab window page primary foreign "
         "sort cache partition composite unique index lookup "
         "group row column country currency area zip shipment "
         "booking training inventory membership appointment "
-        "enrollment documentation registration presentation "
+        "documentation presentation harbor "
         "notification configuration subscription playlist "
         "warehouse username filename catalog directory "
         "history summary library delivery recovery2").split()
@@ -2121,6 +2129,173 @@ def test_decision_a_round13_default_deny_dotted_fused_camel():
                      for i in legal)
     assert legal_pass >= 0.95 * len(legal), (
         legal_pass, len(legal))
+    cons = "bcdfghjklmnpqrstvwxz"
+    escapes = total = 0
+    for _ in range(1000):
+        parts = []
+        for _ in range(rng.choice([3, 4])):
+            seg = "".join(rng.choice(cons) + rng.choice("aeiou")
+                          for _ in range(rng.randint(2, 3)))
+            if rng.random() < 0.5:
+                seg += rng.choice(cons)
+            parts.append(seg)
+        ident = (parts[0] + str(rng.randint(0, 99))
+                 + "".join(p.capitalize() for p in parts[1:])
+                 + rng.choice(["", "2026"]))
+        if len(ident) >= 24:
+            total += 1
+            escapes += ok(manifest(
+                description=f"see {ident} here"))
+    assert escapes <= max(4, total // 12), (escapes, total)
+    start = time.time()
+    assert ok(manifest(futureField="A" * 60000))
+    assert time.time() - start < 0.5
+
+
+def test_decision_a_round14_credential_guard_dotted_camel():
+    # wuse FAIL 6419898095 / list 7856745648, B2/B3/B4-R24:
+    # credential concept guard before descriptive morphology,
+    # tail-segment subject in multi-segment names, descriptive
+    # place/object/activity/media concept classes, dotted
+    # segment length 2 with no joined ceiling, long-string
+    # chunk entropy, camel known-segment calibration.
+    import itertools
+    import random
+    import string
+    import time
+
+    from app.plugins import PluginError, validate_manifest
+
+    def ok(m):
+        try:
+            validate_manifest(m)
+            return True
+        except PluginError:
+            return False
+
+    v = "ordinaryvalue123"
+
+    def paths(name):
+        return (
+            manifest(description=f"{name}={v}"),
+            manifest(futureField={"deep": {name: v}}),
+            manifest(homepage=(
+                f"https://example.test/x?{name}={v}")),
+            manifest(hooks={"Stop": [{
+                "command": f"run --{name}={v}"}]}),
+        )
+
+    # B2-R24 five families refuse, four paths each
+    bad_names = (
+        "hikvision_key hikvision_code sungrow_key sungrow_code "
+        "hydrow_key hydrow_code form_key "
+        "provisioning_key pairing_code activation_code "
+        "registration_code enrollment_key commissioning_key "
+        "onboarding_code decryption_key binding_key "
+        "coupling_code linking_code syncing_key mounting_key "
+        "joining_code connecting_key unlocking_code "
+        "disarming_code triggering_key entry_code invite_key "
+        "door_code motion_code "
+        "primary_thermostat_key shipment_cisco_key "
+        "inventory_doorbell_code catalog_zigbee_key "
+        "warehouse_ring_key playlist_spotify_code "
+        "username_thermostat_key primary_router_key "
+        "shipment_router_code table_thermostat_key "
+        "file_cisco_code status_ring_key mode_doorbell_code "
+        "codename_key codename_code lockhouse_key "
+        "gatehouse_code keyhouse_code safehouse_key "
+        "watchhouse_code guardhouse_key storehouse_key "
+        "nfckey mackey wpskey doorcode entrycode").split()
+    for name in bad_names:
+        for m in paths(name):
+            assert not ok(m), name
+    # author holdout siblings of the same families
+    for name in ("provisioning_code", "pairing_key",
+                 "activation_key", "enrollment_code",
+                 "decryption_code", "binding_code",
+                 "connecting_code", "unlocking_key",
+                 "door_key", "entry_key", "motion_key",
+                 "catalog_router_key", "primary_doorbell_code",
+                 "status_thermostat_key", "alarmhouse_key",
+                 "vpnkey", "routerkey", "gatewaycode"):
+        assert not ok(manifest(description=f"{name}={v}")), name
+    assert ok(manifest(description=f"invite_code={v}"))
+    assert ok(manifest(description=f"form_code={v}"))
+
+    # B4-R24 descriptive families pass both weak tails
+    descriptive = (
+        "shelf drawer saddle harbor meadow candle velvet "
+        "orchard book garden kitchen school hospital bridge "
+        "tunnel castle museum theater stadium pantry attic "
+        "balcony terrace plaza village island mountain valley "
+        "forest beach river lake park gallery cinema hotel "
+        "bakery clinic piano violin guitar marble cotton "
+        "yoga tennis soccer golf chess poker bingo lotto "
+        "raffle football baseball basketball rugby bowling "
+        "contest league season episode chapter volume novel "
+        "poem story movie concert opera ballet drama").split()
+    for head, tail in itertools.product(
+            descriptive, ("key", "code")):
+        assert ok(manifest(
+            description=f"{head}_{tail}={v}")), f"{head}_{tail}"
+    for head in ("gaming hiking baking flying rowing skiing "
+                 "diving boxing swimming running cycling "
+                 "jogging skating surfing sailing camping "
+                 "fishing hunting cooking painting dancing "
+                 "singing reading writing climbing").split():
+        for tail in ("key", "code"):
+            assert ok(manifest(
+                description=f"{head}_{tail}={v}")), head
+    # fused legal baseline still passes
+    for name in ("jockey", "lackey", "unicode", "houskey",
+                 "pseudocode", "microcode", "monkey", "donkey",
+                 "hockey", "turkey", "whiskey", "turnkey",
+                 "barcode", "primarykey", "housekey",
+                 "promocode", "shipmentcode", "playlistcode"):
+        assert ok(manifest(description=f"{name}={v}")), name
+
+    # B3-R24 dotted segment length x count, joined >= 24
+    # refuses with no ceiling; legal dotted baseline passes
+    rng = random.Random(32224)
+    alphabet = string.ascii_letters + string.digits
+    for seg_len, seg_count in itertools.product(
+            (2, 3, 6, 8, 10, 12), (2, 4, 6, 8, 12)):
+        if seg_len * seg_count < 24:
+            continue
+        for _ in range(15):
+            token = ".".join(
+                "".join(rng.choice(alphabet)
+                        for _ in range(seg_len))
+                for _ in range(seg_count))
+            assert not ok(manifest(
+                description=f"note {token} end")), token
+    for length in (73, 80, 96, 128):
+        for _ in range(15):
+            token = "".join(rng.choice(alphabet)
+                            for _ in range(length))
+            assert not ok(manifest(
+                description=f"note {token} end")), token
+    for text in ("version 1.2.3 released",
+                 "see example.com here",
+                 "see www.example.com here",
+                 "see my-service.example.internal here",
+                 "file octopus-plugin-host-linux-x64.tar.gz",
+                 "see archive.tar.gz here",
+                 "host 192.168.100.200 up",
+                 "release 1.2.3-beta.1 notes",
+                 "see src/components/UserProfileSettingsPanel"):
+        assert ok(manifest(description=text)), text
+
+    # B4-R24 camel dictionary-segment identifiers pass;
+    # syllable-random camel escape rate stays bounded
+    for verb in ("compute", "optimize", "archive",
+                 "photograph", "convert", "process",
+                 "analyze", "generate", "validate"):
+        for noun in ("Catalog", "Archive", "Library",
+                     "Bundle", "Market", "Store", "Registry"):
+            ident = f"{verb}Plugin{noun}2026"
+            assert ok(manifest(
+                description=f"see {ident} here")), ident
     cons = "bcdfghjklmnpqrstvwxz"
     escapes = total = 0
     for _ in range(1000):
