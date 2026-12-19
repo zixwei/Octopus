@@ -42,7 +42,17 @@ def fresh_db(tmp_path, monkeypatch):
     import app.config as config
     config.DATABASE_PATH = str(db_path)
     storage.init_db()
+    gc._list_cache.clear()
+    gc._list_cache_gen.clear()
     yield db_path
+
+
+def _list_fresh(tenant_id, agent_id=None):
+    # Direct-SQL seeding bypasses storage write hooks; drop the list
+    # cache so each assertion reads the seeded state (production
+    # writes invalidate via hooks, covered in test_group_list_cache).
+    gc._invalidate_list_cache(tenant_id)
+    return gc.list_chats(tenant_id, agent_id)
 
 
 def _conn():
@@ -208,10 +218,10 @@ def test_list_chats_batch_matches_chat_view(fresh_db):
 
     views = [gc.chat_view(c) for c in storage.list_group_chats("tenant-a")]
     expected = _expected_order(views)
-    actual = gc.list_chats("tenant-a")
+    actual = _list_fresh("tenant-a")
     assert actual == expected
 
-    filtered = gc.list_chats("tenant-a", agent_id="g2")
+    filtered = _list_fresh("tenant-a", agent_id="g2")
     assert {v["chat_id"] for v in filtered} == {"c1", "c2"}
 
 
@@ -241,7 +251,7 @@ def test_list_chats_query_count_bounded(fresh_db, monkeypatch):
     for name in ("list_group_chat_members", "get_agent", "get_task", "list_group_messages"):
         monkeypatch.setattr(storage, name, boom, raising=False)
 
-    assert len(gc.list_chats("tenant-a")) == 12
+    assert len(_list_fresh("tenant-a")) == 12
 
 
 def test_list_tasks_limit_recent_asc(fresh_db):
@@ -350,7 +360,7 @@ def test_tie_mapping_order_permutations():
                                   "user", "reply", {"text": f"reply {i}"}, _ts(30))
                 _commit_close(conn)
 
-                rows = gc.list_chats("tenant-a")
+                rows = _list_fresh("tenant-a")
                 entry = _r2_find(rows, cid)
                 chat_rows = storage.list_group_chats("tenant-a")
                 row = _r2_find(chat_rows, cid)
@@ -376,7 +386,7 @@ def test_tie_mapping_order_permutations():
                     _seed_chat_task(conn, cid, tids[i], agents[i], kind="task", at=_ts(10))
                 _commit_close(conn)
 
-                rows = gc.list_chats("tenant-a")
+                rows = _list_fresh("tenant-a")
                 entry = _r2_find(rows, cid)
                 chat_rows = storage.list_group_chats("tenant-a")
                 row = _r2_find(chat_rows, cid)
@@ -445,7 +455,7 @@ def test_payload_shape_matrix():
         )
         _commit_close(conn)
 
-    rows = gc.list_chats("tenant-a")
+    rows = _list_fresh("tenant-a")
     chat_rows = storage.list_group_chats("tenant-a")
     for cid in chat_ids:
         entry = _r2_find(rows, cid)
