@@ -257,6 +257,141 @@ def chat_view(chat, timeline=None):
     }
 
 
+def _chat_views_batch(chats):
+    """chat_view for many chats with O(1) queries. Output dicts
+    identical to [chat_view(c) for c in chats]."""
+    if not chats:
+        return []
+
+    chat_ids = [c["chat_id"] for c in chats]
+
+    members_by_chat = {}
+    for row in db.list_group_chat_members_for(chat_ids):
+        members_by_chat.setdefault(row["chat_id"], []).append(row)
+    mappings_by_chat = {}
+    for row in db.list_group_chat_tasks_for(chat_ids):
+        mappings_by_chat.setdefault(row["chat_id"], []).append(row)
+    entries_by_chat = db.last_group_entries_for(chat_ids)
+
+    # Collect every agent id we will need: member rows + preview entries.
+    agent_ids = set()
+    for rows in members_by_chat.values():
+        for row in rows:
+            aid = row.get("agent_id")
+            if aid is not None:
+                agent_ids.add(aid)
+    for chat_id in chat_ids:
+        entry = entries_by_chat.get(chat_id)
+        if entry:
+            kind = entry.get("kind")
+            if kind == "message":
+                sid = entry.get("sender_agent_id")
+                if sid is not None:
+                    agent_ids.add(sid)
+            elif kind in ("reply", "system"):
+                aid = entry.get("agent_id")
+                if aid is not None:
+                    agent_ids.add(aid)
+
+    agents = db.get_agents_for(list(agent_ids)) if agent_ids else {}
+
+    # Collect every task id referenced by a mapping.
+    task_ids = set()
+    for mappings in mappings_by_chat.values():
+        for m in mappings:
+            tid = m.get("task_id")
+            if tid is not None:
+                task_ids.add(tid)
+
+    tasks = db.get_tasks_for(list(task_ids)) if task_ids else {}
+
+    views = []
+    for chat in chats:
+        chat_id = chat["chat_id"]
+        member_rows = members_by_chat.get(chat_id, [])
+        mappings = mappings_by_chat.get(chat_id, [])
+        entry = entries_by_chat.get(chat_id)
+
+        members = []
+        removed_members = []
+        for row in member_rows:
+            agent = agents.get(row.get("agent_id"))
+            view = _member_view(row, agent or {"name": row.get("agent_id"),
+                                              "product": "", "status": None})
+            if row.get("status") == "member":
+                members.append(view)
+            else:
+                removed_members.append(view)
+
+        chat_task_ids = []
+        open_count = 0
+        for m in mappings:
+            tid = m.get("task_id")
+            chat_task_ids.append(tid)
+            task = tasks.get(tid)
+            if task is not None and task.get("status") in OPEN_STATUSES:
+                open_count += 1
+
+        last_activity_at = chat["created_at"]
+        preview = None
+        if entry:
+            kind = entry.get("kind")
+            if kind == "message":
+                sender = entry.get("sender_agent_id")
+                sender_agent = agents.get(sender) if sender else None
+                sender_name = (
+                    _display_name(sender, sender_agent)
+                    if sender_agent else sender
+                )
+                preview = _preview({
+                    "kind": "message",
+                    "sender_name": sender_name,
+                    "text": entry.get("text") or "",
+                    "created_at": entry.get("created_at"),
+                })
+            elif kind == "reply":
+                aid = entry.get("agent_id")
+                agent = agents.get(aid)
+                agent_name = _display_name(aid, agent) if agent else aid
+                preview = _preview({
+                    "kind": "reply",
+                    "agent_name": agent_name,
+                    "text": _message_text(entry.get("payload")),
+                    "created_at": entry.get("created_at"),
+                })
+            elif kind == "system":
+                aid = entry.get("agent_id")
+                agent = agents.get(aid)
+                agent_name = _display_name(aid, agent) if agent else aid
+                preview = _preview({
+                    "kind": "system",
+                    "agent_name": agent_name,
+                    "status": entry.get("status"),
+                    "created_at": entry.get("created_at"),
+                })
+            entry_created = entry.get("created_at")
+            if entry_created and entry_created > last_activity_at:
+                last_activity_at = entry_created
+
+        views.append({
+            "chat_id": chat["chat_id"],
+            "name": chat["name"],
+            "status": chat["status"],
+            "pinned_at": chat["pinned_at"],
+            "created_by": chat["created_by"],
+            "created_at": chat["created_at"],
+            "updated_at": chat["updated_at"],
+            "members": members,
+            "removed_members": removed_members,
+            "task_ids": chat_task_ids,
+            "open_task_count": open_count,
+            "last_activity_at": last_activity_at,
+            "last_message_preview": preview,
+        })
+
+    return views
+
+
 def _preview(entry):
     if entry["kind"] == "message":
         who = entry.get("sender_name") or "我"
@@ -297,8 +432,12 @@ def list_chats(tenant_id, agent_id=None):
     agent is a current member of."""
     chats = db.list_group_chats(tenant_id)
     if agent_id is not None:
-        chats = [c for c in chats if agent_id in _current_member_ids(c["chat_id"])]
-    views = [chat_view(c) for c in chats]
+        member_rows = db.list_group_chat_members_for(
+            [c["chat_id"] for c in chats])
+        mine = {r["chat_id"] for r in member_rows
+                if r["agent_id"] == agent_id and r["status"] == "member"}
+        chats = [c for c in chats if c["chat_id"] in mine]
+    views = _chat_views_batch(chats)
     pinned = sorted((v for v in views if v["pinned_at"]),
                     key=lambda v: v["pinned_at"], reverse=True)
     rest = sorted((v for v in views if not v["pinned_at"]),

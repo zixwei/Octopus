@@ -862,6 +862,7 @@ def _call_tool(name: str, args: dict, auth: dict, policy_ctx: dict | None = None
                 for t in db.list_tasks(
                     tenant_id=tenant_id,
                     participant_agent_id=caller_agent,
+                    limit=None,
                 )
             ]
             if not task_ids:
