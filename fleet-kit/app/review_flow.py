@@ -699,15 +699,23 @@ def parse_mentions(text, members):
     non-iterable members argument fails closed with ValueError
     instead of crashing mid-parse."""
     members = _normalize_members(members)
+    # Exactify the text once, before any use (B8-R10): isinstance
+    # alone lets a __class__-spoofing non-str through to the regex
+    # (TypeError), and a str subclass with hostile __bool__/__len__
+    # leaks from the truthiness test inside strip_non_mention_spans.
+    # str.__str__ snapshots a real subclass bypassing its overrides
+    # and raises TypeError on a spoof; either failure is the same
+    # fail-closed shape as a non-str text. Only the exact snapshot
+    # is ever judged or passed on, so no caller method runs again.
     try:
-        text_is_str = isinstance(text, str)
+        if not isinstance(text, str):
+            return []
+        snapshot = str.__str__(text)
     except Exception:
-        # Raising __class__ on the text argument (B8-R9 sibling):
-        # same fail-closed shape as a non-str text.
-        text_is_str = False
-    if not text_is_str:
         return []
-    cleaned = mention_service.strip_non_mention_spans(text)
+    if type(snapshot) is not str:
+        return []
+    cleaned = mention_service.strip_non_mention_spans(snapshot)
     out = []
     for match in _MENTION_TEXT_RE.finditer(cleaned):
         token = match.group(1).rstrip(".,;:!?，。；：！？")

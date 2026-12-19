@@ -1513,3 +1513,114 @@ def test_b8r9_legitimate_labels_unchanged():
     # Raising-__class__ text argument: same fail-closed shape as
     # non-str text, no leak.
     assert rf.parse_mentions(_B8R9RaiseClass(), [_B7R7_VALID]) == []
+
+
+# --- B8-R10 / B-TEST-R10: parse_mentions text dimension ----------
+# The text guard exactifies once at the parse_mentions entry: a
+# __class__-spoofing non-str, and str subclasses with hostile
+# __bool__/__len__, must fail closed ([] or resolve) and never leak
+# a non-ValueError from truthiness/regex over the caller's object.
+
+class _B8R10SpoofStr:
+    @property
+    def __class__(self):
+        return str
+
+
+class _B8R10BoolStr(str):
+    def __bool__(self):
+        raise RuntimeError("text bool boom")
+
+
+class _B8R10LenStr(str):
+    def __len__(self):
+        raise RuntimeError("text len boom")
+
+
+class _B8R10SpoofBool:
+    @property
+    def __class__(self):
+        return str
+
+    def __bool__(self):
+        raise RuntimeError("spoof bool boom")
+
+
+def test_b8r10_text_guard_named_shapes():
+    # Reviewer's named family (7867519110), exact outcomes: spoofs
+    # are not text -> []; real subclasses snapshot and resolve.
+    assert rf.parse_mentions(_B8R10SpoofStr(), [_B7R7_VALID]) == []
+    assert rf.parse_mentions(
+        _B8R10BoolStr("hi @g1"), [_B7R7_VALID]) == ["g1"]
+    assert rf.parse_mentions(
+        _B8R10LenStr("hi @g1"), [_B7R7_VALID]) == ["g1"]
+    assert rf.parse_mentions(_B8R10SpoofBool(), [_B7R7_VALID]) == []
+
+
+def test_b8r10_text_guard_sibling_shapes():
+    # Generated siblings of the same dimension: hostile-method str
+    # subclasses resolve from the exact snapshot; non-str shapes
+    # (incl. bytes spoofing str) return []; nothing leaks.
+    class _PlainSub(str):
+        pass
+
+    class _EvilSub(str):
+        def __str__(self):
+            raise RuntimeError("str boom")
+
+        def __eq__(self, other):
+            raise RuntimeError("eq boom")
+
+        def __hash__(self):
+            raise RuntimeError("hash boom")
+
+        def __format__(self, spec=""):
+            raise RuntimeError("format boom")
+
+    class _BytesSpoof(bytes):
+        @property
+        def __class__(self):
+            return str
+
+    class _ClassIntSub(str):
+        @property
+        def __class__(self):
+            return int
+
+    class _RaiseClassSub(str):
+        @property
+        def __class__(self):
+            raise RuntimeError("class boom")
+
+    resolves = [
+        _PlainSub("hi @g1"), _EvilSub("hi @g1"),
+        _ClassIntSub("hi @g1"), _RaiseClassSub("hi @g1"),
+        _B8R10BoolStr("hi @muse"), _B8R10LenStr("hi @muse"),
+    ]
+    for text in resolves:
+        assert rf.parse_mentions(text, [_B7R7_VALID]) == ["g1"]
+    empties = [
+        _BytesSpoof(b"hi @g1"), _B8R10BoolStr(""),
+        _B8R10LenStr(""), None, 42, b"hi @g1",
+        bytearray(b"hi @g1"), ["hi @g1"], {"text": "hi @g1"},
+    ]
+    for text in empties:
+        assert rf.parse_mentions(text, [_B7R7_VALID]) == []
+    # Code-span discipline unchanged for subclass text.
+    assert rf.parse_mentions(
+        _PlainSub("`@g1` hi"), [_B7R7_VALID]) == []
+
+
+def test_b8r10_text_positive_controls():
+    # Well-formed input unchanged: plain str subclass text resolves,
+    # non-str text returns [], malformed members still fail closed
+    # with ValueError (normalization order preserved).
+    class _PlainSub(str):
+        pass
+
+    assert rf.parse_mentions(
+        _PlainSub("hi @muse please"), [_B7R7_VALID]) == ["g1"]
+    assert rf.parse_mentions("hi @muse", [_B7R7_VALID]) == ["g1"]
+    assert rf.parse_mentions(None, [_B7R7_VALID]) == []
+    with pytest.raises(ValueError):
+        rf.parse_mentions(None, None)
