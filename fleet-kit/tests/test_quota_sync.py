@@ -1103,3 +1103,75 @@ def test_pr303_r22_family_escape_rates_bounded():
                    if not quota_sync._alpha_value_shaped(v)]
         assert len(escaped) / len(values) <= bounds[name], (
             name, len(escaped), escaped[:5])
+
+
+_R22_LEN4_BROAD = (
+    "able acid acre aged aide airy ajar akin "
+    "ally aloe also alto alum amid amok amor "
+    "anew apex apse arch area army atom aunt "
+    "aura auto avid awry axis axle baby back "
+    "bail bait bake bald bale balk ball balm "
+    "band bane bang bank barb bard bare bark "
+    "barn base bash bask bass bath bats bawl "
+    "beam bean bear beat beau beck beep beer "
+    "beet bell belt bend bent berg berm best "
+    "beta bias bibs bide bier bike bile bilk "
+    "bill bind bird bite bits blab blew blip "
+    "blob bloc blog blot blow blue blur boar "
+    "boat body boil bold bole bolt bomb bond "
+    "bone bong bonk bony book boom boon boor "
+    "boot bore born boss both bout bowl brag "
+    "brat bray brig brim brow buck buff bulb "
+    "bulk bull bump bunk bunt buoy burg burn "
+    "burr bury bush busk bust busy buzz byte "
+    "cage cagy cake calf call calm came camp "
+    "cane cant cape card care carp cart case "
+    "cash cask cast cave cede ceil cell cent "
+    "cert cess chap char chat chef chew chin "
+    "chip chit chop chug chum cine cite city "
+    "clan clap claw clay clip clog cloy club "
+    "clue coal coat coax coca cock coda code "
+    "coed coil coin coke cola cold cole colt "
+    "coma comb come comp cone conk cook cool "
+    "coop cope copy cord core cork corn corp "
+    "cosh cost cosy cote cove cowl cozy crab "
+    "crag cram crap cray crew crib crop crux "
+    "cube cuff culm cult curb curd cure curl "
+    "curt cusp cuss cute cyst czar dace dada "
+    "dado daft dais dale dame damn damp dank "
+    "dare dark darn dart dash data date daub "
+    "dawn daze dead deaf deal dean dear deck "
+    "deed deem deep deer defi defy deme deny "
+    "deus dewy each earl earn ears ease east "
+    "easy eats ebbs echo eddy edge edgy edit "
+    "eels eggs egos elan elem elks else emir "
+    "emit ends eons epic epos ergo ergs eric "
+    "erie erin eris erne erns face fact fade "
+    "fado fads faff fags fail fain fair fake "
+    "fall fame fang fans fare farm faro fart "
+    "fast fate fats fawn faze fear feat feck "
+    "feds feed feel feet feld fell felt feme "
+    "fend fens fere ferm fern fess fest feta "
+    "fete feud fews fiat fibs fice fico fics "
+    "fide fids fief fiel fife fift figs fila "
+    "file fill film fils filt find fine fing "
+    "fini gabs gads gaff gaga gage gist glib "
+    "gush gust jigs jowl jugs kiln kiwi loaf "
+    "mews mope mown muff mugs naan odes ogle "
+    "ooze orgs oust pews plod puny rims roes "
+    "roil scab sewn sift skew skim snip snub "
+    "snug spar swab swag thud toff tofu trod "
+    "tuft tugs tusk veal veer viol waft wept "
+    "whir xray yens yeps yogi yoke yolk yowl "
+    "yule zany zaps zebu zeds zest zeta "
+).split()
+
+
+def test_pr303_r22_len4_broad_baseline_zero_false_blocks():
+    """B3-R22 broad calibration: 463 real 4-letter words (incl.
+    the 70 named) pass in colon form; no false blocks."""
+    assert len(_R22_LEN4_BROAD) >= 450
+    assert set(_R22_LEN4_WORDS) <= set(_R22_LEN4_BROAD)
+    blocked = [w for w in _R22_LEN4_BROAD
+               if quota_sync._secret_shaped_value(f"password: {w}")]
+    assert blocked == [], blocked[:10]

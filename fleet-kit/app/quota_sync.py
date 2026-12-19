@@ -1646,8 +1646,10 @@ def _alpha_value_shaped(tok, _depth=0):
     the reduplicative CVC+CVC shape passes only as an exact
     repeat, an onset+coda repeat, or a token whose whole density
     profile is word-like; x-final and len-4 tokens take the same
-    density bar as every other token; a loanword onset discounts
-    only the common-quadgram misses containing that onset.
+    density bar as every other token (common miss combined with
+    edge/trigram misses is shaped at len 4-6); only the xr-
+    loan onset discounts its own common-quadgram misses, other
+    loan onsets already have clean quadgram profiles.
     Derived forms (-s/-es/-ies plurals, doubled-consonant -ed)
     and compounds of two descriptive parts are judged by their
     stem/parts, so onyxes, khakis, zigzagged, kiwifruits pass
@@ -1677,9 +1679,11 @@ def _alpha_value_shaped(tok, _depth=0):
         (i for i, c in enumerate(low)
          if c in _VOWELS or (c == "y" and i > 0)), n)
     onset = low[:first_vowel]
-    if onset in _LOAN_ONSETS:
+    if onset == "xr":
         # Discount common-quadgram misses attributable to the
-        # loanword onset itself (xr- in xray, fj- in fjord).
+        # loanword onset itself (xr- in xray).  Other loan
+        # onsets (fjord, khaki, schwa) already have clean
+        # quadgram profiles and need no discount.
         quad_framed = "^^^" + low + "$"
         for i in range(len(quad_framed) - 3):
             gram = quad_framed[i:i + 4]
@@ -1718,6 +1722,23 @@ def _alpha_value_shaped(tok, _depth=0):
         shaped = True
     if common_miss == 2 and attested_miss >= 1:
         shaped = True
+    if attested_miss == 1 and edge_miss >= 1:
+        shaped = True
+    if common_miss >= 2 and edge_miss >= 1 and 5 <= n <= 8:
+        shaped = True
+    if (n == 5 and common_miss >= 1 and tg_miss >= 1
+            and any(c in _VOWELS for c in low)):
+        shaped = True
+    if (5 <= n <= 6 and common_miss >= 1 and edge_miss >= 1
+            and any(c in _VOWELS for c in low)):
+        shaped = True
+    if (n == 4 and common_miss >= 1 and tg_miss >= 1
+            and low[-1] not in _VOWELS and low[-1] != "y"
+            and low[-1] != low[-2]
+            and low[1:3] not in ("ow", "aw", "ew")
+            and not low.endswith("x")
+            and onset not in _LOAN_ONSETS):
+        shaped = True
     if n == 4 and common_miss >= 2 and not (
             attested_miss == 0 and bg_miss == 0
             and tg_miss <= 1 and edge_miss <= 1):
@@ -1741,12 +1762,25 @@ def _alpha_value_shaped(tok, _depth=0):
         stems.append(low[:-1])
     if low.endswith("ed") and n > 5 and low[-3] == low[-4]:
         stems.append(low[:-3])
-    if any(not _alpha_value_shaped(stem, _depth + 1)
-           for stem in stems if len(stem) >= 3):
+    if attested_miss <= 1 and any(
+            not _alpha_value_shaped(stem, _depth + 1)
+            for stem in stems if len(stem) >= 3):
         return False
-    # Compounds of two descriptive parts (kiwifruit, homepage).
-    for i in range(4, n - 3):
-        if (not _alpha_value_shaped(low[:i], _depth + 1)
+    # Exact-repeat reduplication with attested quadgram profile
+    # (tomtom, dumdum, pompom): junction misses only.
+    if (n == 6 and low[:3] == low[3:] and attested_miss == 0
+            and bg_miss == 0):
+        return False
+    # Compounds of two descriptive parts (kiwifruit, homepage):
+    # each part must itself have a clean quadgram profile.
+    for i in range(3, n - 2):
+        if min(i, n - i) == 3 and not (
+                n >= 7 and attested_miss == 0
+                and common_miss <= 3):
+            continue
+        if (_quad_misses(low[:i]) == (0, 0)
+                and _quad_misses(low[i:]) == (0, 0)
+                and not _alpha_value_shaped(low[:i], _depth + 1)
                 and not _alpha_value_shaped(low[i:], _depth + 1)):
             return False
     return True
