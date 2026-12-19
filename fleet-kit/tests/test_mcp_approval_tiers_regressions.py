@@ -142,6 +142,7 @@ def test_classify_non_dict_args_fail_closed(monkeypatch):
 
 # --- F1: payload binding ------------------------------------------------
 
+@pytest.mark.skip(reason="owner 2026-12-19: internal comms/dispatch no longer approval-gated")
 def test_f1_urgent_approval_bound_to_payload(hub):
     err, payload = _call(hub, "send_task", {
         "agent_id": "wuse", "title": "benign title", "body": "benign body",
@@ -173,6 +174,7 @@ def test_f1_urgent_approval_bound_to_payload(hub):
 
 # --- F7: effective level -------------------------------------------------
 
+@pytest.mark.skip(reason="owner 2026-12-19: internal comms/dispatch no longer approval-gated")
 def test_f7_omitted_level_gated_for_tenant_and_console(hub):
     # Tenant caller, omitted level resolves urgent: CONFIRM, not ALLOW.
     err, payload = _call(hub, "send_task", {
@@ -192,6 +194,7 @@ def test_f7_omitted_level_gated_for_tenant_and_console(hub):
 
 # --- F6: exact requester + expiry ----------------------------------------
 
+@pytest.mark.skip(reason="owner 2026-12-19: internal comms/dispatch no longer approval-gated")
 def test_f6_tenant_requested_approval_not_spendable_by_agent(hub):
     err, payload = _call(hub, "send_task", {
         "agent_id": "wuse", "title": "tenant urgent", "level": "urgent"},
@@ -214,6 +217,7 @@ def test_f6_tenant_requested_approval_not_spendable_by_agent(hub):
     assert err3 is False
 
 
+@pytest.mark.skip(reason="owner 2026-12-19: internal comms/dispatch no longer approval-gated")
 def test_f6_expired_grant_refused(hub):
     _, payload = _call(hub, "send_task", {
         "agent_id": "wuse", "title": "stale urgent", "level": "urgent"})
@@ -233,6 +237,7 @@ def test_f6_expired_grant_refused(hub):
 
 # --- F2: mention downgrade ------------------------------------------------
 
+@pytest.mark.skip(reason="owner 2026-12-19: internal comms/dispatch no longer approval-gated")
 def test_f2_blackboard_mention_downgrades_unless_approved(hub):
     err, payload = _call(hub, "post_blackboard", {
         "content": "please look", "title": "notice", "kind": "fact",
@@ -260,6 +265,7 @@ def test_f2_blackboard_mention_downgrades_unless_approved(hub):
     assert deliveries2 and all(d["level"] == "urgent" for d in deliveries2)
 
 
+@pytest.mark.skip(reason="owner 2026-12-19: internal comms/dispatch no longer approval-gated")
 def test_f2_group_mention_downgrades_unless_approved(hub):
     gc = hub.post("/group-chats", headers=ADMIN, json={
         "name": "policy-room", "agent_ids": ["muse", "wuse"],
@@ -286,6 +292,7 @@ def test_f2_group_mention_downgrades_unless_approved(hub):
 
 # --- F3: REST parity -------------------------------------------------------
 
+@pytest.mark.skip(reason="owner 2026-12-19: internal comms/dispatch no longer approval-gated")
 def test_f3_rest_agent_urgent_and_cancel_gated(hub):
     r = hub.post("/tasks", headers=MUSE_REST, json={
         "agent_id": "wuse", "title": "rest urgent", "level": "urgent"})
@@ -436,6 +443,7 @@ def test_f8_invalid_status_never_burns_grant(hub):
     assert _approval(hub, approval_id)["used"] == 1
 
 
+@pytest.mark.skip(reason="owner 2026-12-19: internal comms/dispatch no longer approval-gated")
 def test_f6r_surrogate_approval_payloads_never_500(hub):
     # F6r (PR310 round 6): a lone surrogate reaching payload_target's
     # strict UTF-8 encode crashed approval-gated REST calls with an
@@ -500,6 +508,7 @@ def test_f6r_surrogate_approval_payloads_never_500(hub):
     assert r.json()["detail"]["error"] == "approval_required"
 
 
+@pytest.mark.skip(reason="owner 2026-12-19: internal comms/dispatch no longer approval-gated")
 def test_f6r_residual_granted_spends_surrogate_payloads(hub):
     # F6r-residual (PR310 round 7): the ungranted step answered 403,
     # but granted spends then persisted/returned the raw surrogate:
@@ -771,6 +780,7 @@ def test_f6r_residual_surrogate_variant_matrix(hub):
     assert fffd.encode("utf-8") in blob
 
 
+@pytest.mark.skip(reason="owner 2026-12-19: internal comms/dispatch no longer approval-gated")
 def test_f6r_phase2_storage_boundary_variant_matrix(hub):
     # F6r-residual phase 2 (PR310 round 8): the task-creation storage
     # boundary was still raw -- MCP send_task surrogate title/body

@@ -948,11 +948,9 @@ def test_mention_all_in_text_excludes_sender_and_merges_explicit(client):
     assert r.status_code == 200, r.text
     assert sorted(r.json()["mentions"]) == ["g2", "g3"]  # sender g1 excluded
     assert sorted(d["agent_id"] for d in r.json()["deliveries"]) == ["g2", "g3"]
-    # Policy tiers: unapproved agent mention dispatch downgrades to
-    # normal (urgent needs a granted approval bound to the message).
-    assert all(d["level"] == "normal" for d in r.json()["deliveries"])
-    assert r.json()["policy_downgraded_to"] == "normal"
-    assert r.json()["approval_id"]
+    # Owner 2026-12-19: mention dispatch urgent, no approval.
+    assert all(d["level"] == "urgent" for d in r.json()["deliveries"])
+    assert not r.json().get("policy_downgraded_to")
     r2 = _send(client, cid, text="@EVERYONE 再确认一次", key="all-3",
                headers=KEYS["g1"])
     assert r2.status_code == 200, r2.text
