@@ -1323,6 +1323,7 @@ class _MainShellState extends ConsumerState<MainShell> {
   }
 
   void _onEvent(HubEvent event) {
+    ref.read(apiClientProvider).invalidateGetCache();
     if (event.type.startsWith('approval.') || event.type == 'resync') {
       _approvalDebounce?.cancel();
       _approvalDebounce = Timer(const Duration(milliseconds: 300), () {
