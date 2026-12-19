@@ -286,6 +286,7 @@ _SUBJECT_QUALIFIERS = {
     "domain", "realm", "principal", "identity",
     "bluetooth", "cellular", "lorawan", "modbus", "bacnet",
     "insteon", "zigbee", "zwave", "matter", "thread",
+    "wimax", "sigfox",
     # core credential-document / vault subjects (B2-R26)
     "certificate", "root", "vault", "safe", "wake",
     "kernel", "consent", "group", "role", "edge",
@@ -898,6 +899,86 @@ _ACCESS_DOMAIN_STEMS = {
     "extend", "confirm", "access", "session", "token",
     "credential", "auth",
 }
+# Powered-process stems (B2-R29): a verb whose primary
+# sense is a machine performing a physical process on a
+# load (heat / cool / freeze / wash / blend kin), as
+# opposed to a human-action verb (draw / dress / plant /
+# recline kin) or a vessel noun (boiler, recorded pass).
+# The -er / -or instrument derivation and compound
+# suffixes are generated from the class, never listed
+# per surface form: heater, dishwasher, airfryer,
+# compressor and condenser refuse by the same rule,
+# drawer / dresser / planter / recliner pass.
+_DEVICE_PROCESS_STEMS = (
+    "freez", "freeze", "heat", "cool", "chill", "warm",
+    "defrost", "condens", "condense", "compress",
+    "process", "wash", "dry", "blend", "toast", "roast",
+    "cook", "fry", "steam", "grind", "juic", "juice",
+    "mix", "thaw", "extract", "project", "detect",
+    "reflect", "connect", "select", "conduct", "induct",
+    "resist", "transist", "thermist", "varist", "sens",
+    "humidifi", "dehumidifi", "purifi", "steriliz",
+    "nebuliz", "vaporiz", "atomiz", "ioniz", "ozoniz",
+    "deodoriz", "disinfect", "suppress", "tract",
+    "aircondition",
+)
+# Bare powered-appliance head nouns (B2-R29): the head
+# itself names the appliance, exact or as a compound
+# suffix (oven / toasteroven, stove / woodstove,
+# fridge / minifridge, microwave kin). Manual household
+# objects (mitt, potholder, stapler kin) are not here.
+_APPLIANCE_HEADS = ("oven", "stove", "fridge",
+                    "microwave", "motor")
+_DEVICE_FORMS = tuple(
+    stem + suffix
+    for stem in _DEVICE_PROCESS_STEMS
+    for suffix in ("er", "or", "r"))
+# Subject gerund stems (B2-R29): securing, credential
+# transform/manufacture, network operation and abstract
+# operation verb classes. An ordinary activity gerund
+# passes by default (weaving / braiding / knotting
+# kin); only a stem in one of these closed operation
+# classes, an access compound, or a coined gerund
+# shape refuses. Reversal prefixes inherit the base
+# verdict (unclamping refuses, untying passes).
+_SUBJECT_GERUND_STEMS = {
+    # securing / fastening
+    "fasten", "anchor", "tether", "chain", "shackl",
+    "shackle", "padlock", "fortifi", "fortify", "armor",
+    "safeguard", "clamp", "rivet", "screw", "stapl",
+    "staple", "weld", "solder", "barricad", "blockad",
+    # credential transform / manufacture
+    "permut", "permute", "transpos", "transpose",
+    "substitut", "substitute", "shuffl", "shuffle",
+    "randomiz", "randomize", "pepper", "stretch",
+    "deriv", "derive", "generat", "generate",
+    "encipher", "decipher", "watermark", "notariz",
+    "notarize", "signet", "redact",
+    # network operation
+    "rout", "route", "switch", "bridg", "bridge",
+    "trunk", "tag", "tunnel", "forward", "relay",
+    "proxi", "proxy",
+    # abstract operation
+    "engineer", "manufactur", "manufacture", "licens",
+    "license", "offboard",
+}
+# Numbered-instance subject bases (B2/B4-R29): a digit
+# suffix names an instance; the base class decides.
+# Network-mediation, identity/role, classification and
+# display/device bases refuse (bridge2 / customer2 /
+# primary2 / screen2 kin); a concrete artifact/place
+# base is an inventory label and passes (table2 /
+# silo2 / villa2 kin), whatever concept list it sits
+# in. Subject-qualifier / core / key-only / access
+# bases refuse through their own tables.
+_NUMBERED_SUBJECT_BASES = {
+    "bridge", "screen", "platform", "customer",
+    "developer", "vendor", "partner", "merchant",
+    "user", "member", "directory", "primary",
+    "secondary", "tertiary", "quaternary",
+}
+
+
 def _word_form(seg: str) -> bool:
     """Ordinary English word shape (B4-R25): pronounceable
     alpha segment, vowel ratio and consonant clusters in
@@ -907,7 +988,7 @@ def _word_form(seg: str) -> bool:
     if not seg.isalpha() or not 3 <= len(seg) <= 24:
         return False
     vowels = sum(c in "aeiouy" for c in seg)
-    if not 0.18 * len(seg) <= vowels <= 0.75 * len(seg):
+    if not 0.16 * len(seg) <= vowels <= 0.85 * len(seg):
         return False
     if any(len(c) > 4 for c in re.findall(r"[^aeiouy]+", seg)):
         return False
@@ -977,115 +1058,142 @@ def _ops_derivation(head: str) -> bool:
     return False
 
 
-def _activity_ing(head: str) -> bool:
-    """Descriptive activity gerund shape (B4-R26),
-    generated on both sides: an activity stem, a short
-    ordinary gerund with no operation evidence (dining /
-    sewing / knitting kin), a Latinate activity stem
-    (meditating / celebrating kin), or a compound
-    activity -- word-form prefix + gerund tail
-    (breadmaking, glassblowing, storytelling,
-    daydreaming, morrisdancing, butterflying kin) or
-    noun + -ing (mushrooming kin). An operation segment
-    anywhere (coinminting, catalog_minting kin) is not
-    activity evidence."""
-    if not head.endswith("ing") or len(head) < 6:
-        return False
-    if _ops_derivation(head):
-        return False
-    stem = head[:-3]
-    if _gerund_stems(head) & _ACTIVITY_STEMS \
-            or head in _DESCRIPTIVE_CONCEPTS:
+def _subject_gerund(head: str) -> bool:
+    """Subject gerund evidence (B2-R29): an operation
+    stem class (securing / credential transform /
+    network / abstract operation), an access compound
+    (lockpicking / safecracking / credentialstuffing
+    kin), an evasion compound (fencejumping /
+    gatecrashing kin), or the off/onboarding compound.
+    Ordinary activity gerunds carry none of it."""
+    if head in ("offboarding", "onboarding"):
         return True
-    if head in _DESCRIPTIVE_QUALIFIERS:
+    stems = _gerund_stems(head)
+    if stems & _SUBJECT_GERUND_STEMS:
         return True
-    # compound activity: descriptive prefix + gerund
-    # tail (stargazing / beekeeping kin); a credential,
-    # access, or operation prefix is a subject compound
-    # (lockpicking / credentialstuffing kin), never
-    # activity, and a short non-descriptive prefix
-    # (offboarding kin) carries no descriptive evidence
-    for cut in range(3, len(head) - 4):
+    # compound stem ending in an access stem
+    # (waxsealing, padlocking kin)
+    if any(stem.endswith(root) and len(stem) > len(root)
+           for stem in stems
+           for root in ("seal", "lock", "cipher", "vault")):
+        return True
+    for prefix in ("counter", "dis", "de", "re", "un"):
+        if head.startswith(prefix) \
+                and len(head) > len(prefix) + 5:
+            rest = head[len(prefix):]
+            if rest.endswith("ing") and len(rest) >= 6 \
+                    and not _ops_derivation(rest) \
+                    and not _subject_gerund(rest) \
+                    and _ordinary_form(rest):
+                # unspinning is un- + spinning, not a
+                # compound uns- + pinning; deriving
+                # judges on its own stem above, never
+                # as de- + riving
+                return False
+    # access / evasion compound: subject prefix fused
+    # to a gerund tail (lockpicking, fencejumping kin);
+    # a descriptive prefix is a compound activity
+    # (beekeeping, storytelling kin)
+    for cut in range(3, len(head) - 5):
         prefix, tail = head[:cut], head[cut:]
-        if tail.endswith("ing") and len(tail) >= 6 \
-                and _word_form(prefix) and _word_form(tail) \
-                and (not _ops_derivation(tail)
-                     or prefix in _DESCRIPTIVE_CONCEPTS) \
-                and prefix not in _SUBJECT_QUALIFIERS \
-                and prefix not in _CORE_SUBJECTS \
-                and prefix not in _ACCESS_ROOTS \
-                and prefix not in _ACCESS_DOMAIN_STEMS \
-                and (len(prefix) >= 4
-                     or prefix in _DESCRIPTIVE_CONCEPTS
-                     or prefix in _DESCRIPTIVE_QUALIFIERS) \
-                and _gerund_stems(tail) & _ACTIVITY_STEMS:
+        if not tail.endswith("ing") or len(tail) < 6:
+            continue
+        if prefix in _ACCESS_ROOTS \
+                or prefix in _SECURITY_COMPOUND_PREFIXES \
+                or prefix in _CORE_SUBJECTS \
+                or prefix in _SUBJECT_QUALIFIERS \
+                or prefix == "hash":
             return True
-    # noun + -ing compound stem (mushroom + ing kin):
-    # the stem itself splits into word-form parts
-    if len(head) >= 10 and _word_form(head):
-        for cut in range(3, len(stem) - 2):
-            if _word_form(stem[:cut]) \
-                    and _word_form(stem[cut:]) \
-                    and stem[:cut] not in (
-                        "counter", "un", "re", "de", "dis") \
-                    and (stem[:cut] in _DESCRIPTIVE_CONCEPTS
-                         or stem[:cut]
-                         in _DESCRIPTIVE_QUALIFIERS) \
-                    and (stem[cut:] in _DESCRIPTIVE_CONCEPTS
-                         or stem[cut:]
-                         in _DESCRIPTIVE_QUALIFIERS):
-                return True
+        if prefix in ("fence", "wall") and tail in (
+                "jumping", "climbing", "crashing"):
+            return True
+        if _gerund_stems(tail) & _ACCESS_DOMAIN_STEMS \
+                and _ordinary_form(prefix):
+            # waxsealing kin; an arbitrary cut inside a
+            # longer stem is not a compound (unspinning
+            # is un- + spinning, not uns- + pinning)
+            return True
     return False
 
 
+def _activity_ing(head: str) -> bool:
+    """Descriptive activity gerund (B4-R29), generative:
+    an ordinary-form gerund with no operation or
+    subject-stem evidence passes (weaving / braiding /
+    knotting / folding / stitching / spinning /
+    felting / tatting / tying / dyeing kin), reversal
+    forms inherit the base verdict (untying / retying
+    kin), and a compound activity (breadmaking,
+    glassblowing, storytelling, beekeeping kin) passes
+    on its ordinary compound shape. No activity stem
+    list decides: the enumerated stems are demoted to
+    non-deciding evidence."""
+    if not head.endswith("ing") or len(head) < 6:
+        return False
+    if _ops_derivation(head) or _subject_gerund(head):
+        return False
+    for prefix in ("counter", "dis", "de", "re", "un"):
+        if head.startswith(prefix) \
+                and len(head) > len(prefix) + 5:
+            rest = head[len(prefix):]
+            if rest.endswith("ing") and len(rest) >= 6 \
+                    and (_ops_derivation(rest)
+                         or _subject_gerund(rest)):
+                return False
+    for prefix in ("counter", "dis", "de", "re", "un"):
+        if head.startswith(prefix) \
+                and len(head) > len(prefix) + 5:
+            rest = head[len(prefix):]
+            if rest.endswith("ing") and len(rest) >= 6 \
+                    and _activity_ing(rest):
+                return True
+    if _ordinary_form(head):
+        return True
+    # compound ordinary shape: word-form parts
+    # (breadmaking, mushrooming, nightstand kin)
+    for cut in range(3, len(head) - 2):
+        if _ordinary_form(head[:cut]) \
+                and _ordinary_form(head[cut:]):
+            return True
+    return head in _DESCRIPTIVE_CONCEPTS \
+        or head in _DESCRIPTIVE_QUALIFIERS \
+        or bool(_gerund_stems(head) & _ACTIVITY_STEMS)
+
+
 def _ops_ing(head: str) -> bool:
-    """Weak tail + operation gerund/participle subject
-    refuses (B2-R26); descriptive activity shape passes.
-    A long gerund with neither operation nor activity
-    evidence is an operation subject, not a label."""
+    """Weak tail + operation gerund subject refuses
+    (B2-R29); an ordinary activity gerund passes by
+    default. Refusal needs positive evidence: a
+    credential-operation derivation, a subject gerund
+    stem/compound, a reversed form of either
+    (unclamping / reoffboarding kin), or a coined
+    gerund shape with illegal phonotactics. A reversed
+    activity gerund inherits the activity pass
+    (unknitting / untying kin)."""
     if head in _DESCRIPTIVE_CONCEPTS \
             or head in _DESCRIPTIVE_QUALIFIERS:
         return False
-    if _ops_derivation(head):
+    if not head.endswith("ing") or len(head) < 6:
+        return False
+    if _ops_derivation(head) or _subject_gerund(head):
         return True
-    # gerund default (B2-R27): an -ing head with no
-    # activity evidence is an operation subject
-    # (riveting / clamping / routing kin), symmetric
-    # with the descriptive -ed adjective pass; short
-    # noun shapes (king / ring / spring kin) and
-    # descriptive concepts are not gerunds here
-    if head.endswith(("eer", "ster")):
-        return False
-    if _gerund_stems(head) & _ACTIVITY_STEMS \
-            or head in _DESCRIPTIVE_CONCEPTS \
-            or head in _DESCRIPTIVE_QUALIFIERS:
-        return False
-    # reversal normalization (B2-R28): strip un- / re- /
-    # de- / dis- / counter- before the gerund judgment
-    # so a reversed form inherits the base verdict
-    # generatively (unoffboarding / reoffboarding judge
-    # as offboarding; unknitting judges as knitting).
     for prefix in ("counter", "dis", "de", "re", "un"):
-        if head.startswith(prefix) and len(head) > len(prefix) + 5:
+        if head.startswith(prefix) \
+                and len(head) > len(prefix) + 5:
             rest = head[len(prefix):]
-            if rest.endswith("ing") and len(rest) >= 6:
-                if _activity_ing(rest):
-                    return False
-                if len(rest) >= 7 and \
-                        rest not in _DESCRIPTIVE_CONCEPTS:
-                    return True
+            if rest.endswith("ing") and len(rest) >= 6 \
+                    and (_ops_derivation(rest)
+                         or _subject_gerund(rest)):
+                return True
     if _activity_ing(head):
         return False
     # noun compound head -spring is not a gerund
-    # (hotspring kin, B4-R28); a subject prefix
-    # (lockspring kin) still refuses in the guard.
+    # (hotspring kin); a subject prefix still refuses
+    # in the guard.
     if head.endswith("spring") and len(head) > 6 \
             and _word_form(head[:-6]):
         return False
-    return head.endswith("ing") and len(head) >= 7 \
-        and head not in _DESCRIPTIVE_CONCEPTS \
-        and head not in _DESCRIPTIVE_QUALIFIERS \
-        and not _activity_ing(head)
+    return True
 
 
 def _credential_head(head: str, tail: str) -> bool:
@@ -1094,30 +1202,43 @@ def _credential_head(head: str, tail: str) -> bool:
     operation-lifecycle stems, access roots, ops gerunds,
     device-tech shape, and security compounds refuse
     before descriptive word shape can exempt them."""
+    if re.search(r"[a-z][0-9][a-z]", head):
+        # digit-medial coinage (i3international kin);
+        # trailing-digit instances judge below
+        return True
     if head in _ACCESS_ROOTS:
         return True
     if head in ("bound",):
         # irregular credential participle (bind kin)
         return True
-    if head.endswith("tory") and len(head) >= 7 \
-            and head not in _DESCRIPTIVE_CONCEPTS:
-        # identity/classification abstract (directory
-        # kin); -tery/-ery object forms pass (battery kin)
+    if head == "directory" or (
+            head.endswith("directory") and len(head) > 9
+            and _word_form(head[:-9])):
+        # identity directory subject; ordinary -tory
+        # nouns pass (victory / territory / history kin,
+        # B4-R29)
         return True
-    # numbered instance subject (B2-R27/R28): a
-    # classification / identity / coined qualifier
-    # carrying a trailing digit names an instance of a
-    # subject (primary2 / customer2 / screen2 kin); a
-    # concrete descriptive object with a digit is an
-    # inventory label (kettle2 kin), not a subject.
+    # numbered instance (B2/B4-R29): the base class
+    # decides, not concept-list membership. A
+    # network-mediation / identity / classification /
+    # device base, a subject-table base, or a base
+    # with its own subject evidence names an instance
+    # of a subject (bridge2 / primary2 / customer2 /
+    # screen2 / gatekeeper2 / heater2 kin); a concrete
+    # artifact/place base is an inventory label
+    # (table2 / drawer2 / harbor2 / silo2 / villa2
+    # kin) and passes.
     if len(head) >= 3 and head[-1].isdigit() \
             and any(c.isalpha() for c in head):
         base = head.rstrip("0123456789")
-        if base not in _DESCRIPTIVE_CONCEPTS \
-                or base in _DESCRIPTIVE_COMPOUND_HEADS \
-                or base.endswith(("er", "or", "ist", "ian",
-                                  "ent", "ant")):
+        if base in _NUMBERED_SUBJECT_BASES \
+                or base in _SUBJECT_QUALIFIERS \
+                or base in _CORE_SUBJECTS \
+                or base in _CORE_TAIL_NOUNS \
+                or base in _KEY_ONLY_SUBJECT_QUALIFIERS \
+                or base in _ACCESS_ROOTS:
             return True
+        return _credential_head(base, tail)
     if head.endswith("signature") and len(head) > 9:
         return True
     # abstract process noun default (B2-R27):
@@ -1132,15 +1253,12 @@ def _credential_head(head: str, tail: str) -> bool:
                  "ity", "ship", "ism",
                  "approval", "consent")):
         return True
-    if head.endswith("al") and len(head) >= 7 \
-            and head not in _DESCRIPTIVE_CONCEPTS \
-            and head not in _DESCRIPTIVE_QUALIFIERS \
-            and not head.endswith(
-                ("ival", "oval", "osal", "usal", "issal",
-                 "eal", "rmal", "nel", "mel", "rel",
-                 "ital", "stal", "etal", "dal", "cal",
-                 "tral", "neal", "lary")):
-        return True
+    # no -al abstract rule (B4-R29): ordinary -al
+    # adjectives and concrete compounds pass
+    # (material / natural / sundial kin); approval
+    # refuses on the abstract rule above, disposal on
+    # the device rule below, credential / principal
+    # on their subject tables.
     # access agent compound grammar (B2-R27):
     # keymaster / locksmith / doorman kin; an exact
     # descriptive concept with a non-access prefix
@@ -1157,6 +1275,45 @@ def _credential_head(head: str, tail: str) -> bool:
                     or prefix in _ACCESS_ROOTS \
                     or prefix in _SECURITY_COMPOUND_PREFIXES \
                     or prefix in _CORE_SUBJECTS:
+                return True
+    # agent derivation grammar (B2-R29): a -keeper
+    # compound is an agent subject whatever its stem
+    # (gatekeeper / bookkeeper / housekeeper /
+    # beekeeper / lighthousekeeper kin), generated by
+    # the derivation, never by naming the compounds.
+    if head.endswith("keeper") and len(head) >= 9 \
+            and head[:-6].isalpha():
+        return True
+    # powered-device derivation (B2-R29): a powered-
+    # process stem under the -er / -or instrument
+    # derivation, exact or as a compound suffix
+    # (heater / cooler / freezer / dishwasher /
+    # airfryer / compressor / condenser / humidifier
+    # kin), and a bare appliance head exact or as a
+    # compound suffix (oven / toasteroven, stove /
+    # woodstove, fridge, microwave kin). A human-
+    # action -er noun (drawer / dresser / planter /
+    # recliner kin) and a vessel noun (boiler,
+    # recorded pass) carry no process stem and pass.
+    if head.endswith(_DEVICE_FORMS):
+        for form in _DEVICE_FORMS:
+            if head == form:
+                return True
+            if head.endswith(form) \
+                    and len(head) > len(form) + 2 \
+                    and _word_form(head[:-len(form)]):
+                # compound suffix, but a person compound
+                # prefix is an occupation (contractor kin
+                # behind the tract stem)
+                if head[:-len(form)] not in ("con",):
+                    return True
+    if head.endswith(_APPLIANCE_HEADS):
+        for appliance in _APPLIANCE_HEADS:
+            if head == appliance:
+                return True
+            if head.endswith(appliance) \
+                    and len(head) > len(appliance) + 2 \
+                    and _word_form(head[:-len(appliance)]):
                 return True
     # device compound grammar (B2-R27): artificial
     # -light devices (spotlight / floodlight kin;
@@ -1179,11 +1336,23 @@ def _credential_head(head: str, tail: str) -> bool:
     if head.endswith(("panel", "kettle", "disposal")) \
             and len(head) > 7:
         return True
-    # installed-device derivation (elevator / furnace
-    # kin); ordinary -ator / -ace concepts exempt
-    if head not in _DESCRIPTIVE_CONCEPTS and (
-            head.endswith("ator") and len(head) >= 7
-            or head.endswith("ace") and len(head) >= 7):
+    # installed-device derivation (elevator kin);
+    # ordinary -ator concepts exempt. The -ace shape
+    # alone is an ordinary noun ending (necklace /
+    # shoelace / palace kin, B4-R29): only the furnace
+    # appliance head refuses, exact or compounded.
+    if head not in _DESCRIPTIVE_CONCEPTS and \
+            head.endswith("ator") and len(head) >= 7:
+        return True
+    if head == "furnace" or (
+            head.endswith("furnace") and len(head) > 7
+            and _word_form(head[:-7])):
+        return True
+    if head == "garage" or (
+            head.endswith("garage") and len(head) > 6
+            and _word_form(head[:-6])):
+        # vehicle-access place subject; ordinary -age
+        # nouns pass (image / usage / voyage kin)
         return True
     if tail == "key" and head in _KEY_ONLY_ACCESS_ROOTS:
         return True
@@ -1208,20 +1377,33 @@ def _credential_head(head: str, tail: str) -> bool:
         return True
     if head != "station" and head.endswith(
             _DEVICE_TECH_SUFFIXES) and \
-            head not in _DESCRIPTIVE_CONCEPTS:
-        if head.endswith(("vision", "tron", "matic",
-                          "sense", "cam", "hub", "lock",
-                          "guard", "watch", "station",
-                          "bot", "tech", "link", "sync",
-                          "connect")):
-            return True
+            head not in _DESCRIPTIVE_CONCEPTS \
+            and head not in _DESCRIPTIVE_QUALIFIERS:
+        for suffix in ("vision", "tron", "matic",
+                       "sense", "cam", "hub", "lock",
+                       "guard", "watch", "station",
+                       "bot", "tech", "link", "sync",
+                       "connect"):
+            if head.endswith(suffix) \
+                    and len(head) > len(suffix) + 1:
+                return True
     # network compound grammar (B2-R26): a technical
     # final element (net / link / haul / point / wan /
     # bus) behind any prefix is a network subject
     # (subnet, uplink, backhaul, endpoint, sdwan,
     # modbus kin), never a descriptive compound
-    if head.endswith(("link", "haul", "point",
-                      "wan", "bus")) and len(head) > 5:
+    if head.endswith("link") and len(head) > 5 \
+            and head[:-4] != "cuff":
+        # a one-letter prefix is an ordinary word, not
+        # a network compound (blink / clink kin);
+        # cufflink is an ordinary object
+        return True
+    if head.endswith(("haul", "point", "wan")) \
+            and len(head) > 6:
+        return True
+    if head.endswith("bus") and 5 < len(head) <= 6:
+        # short-prefix bus protocol (modbus / canbus
+        # kin); syllabus / omnibus kin pass
         return True
     if head.endswith("net") and (
             len(head) <= 6 or head[:-3] in (
@@ -1252,54 +1434,69 @@ def _credential_head(head: str, tail: str) -> bool:
                     "safe", "watch", "guard", "name", "pad",
                     "bell"):
             return True
-    # coined service shape (B2-R26/R28): coinage
-    # derivation is subject evidence, ordinary word
-    # form is not. -ify / -ly coinage (spotify /
-    # grammarly kin; -fly compounds pass), x/q/zw/kw
-    # coinage onsets and x-final, short vowel-final
-    # coinage (cisco / roku / sony kin), -age service
-    # shape on a short stem (garage kin), -ee coinage
-    # on a non-word stem. Ordinary words used as brand
-    # names carry no coinage evidence and pass under
-    # decision A descriptive ambiguity.
+    # coined service shape (B2-R26/R28, narrowed
+    # B4-R29): refusal needs positive non-word
+    # evidence -- illegal phonotactics or a non-lexical
+    # derivation -- never shape match alone. Ordinary
+    # dictionary forms pass whatever their ending:
+    # short vowel-final (tango / haiku / video /
+    # radio / bayou kin), -ee (toffee / banshee /
+    # teepee kin), -age (image / usage kin), -ac
+    # (cognac kin), x-final (box / fox / wax kin) and
+    # -tory / -ace nouns above. Lexical-shaped vendor
+    # coinage on those endings is decision A
+    # descriptive ambiguity, recorded in the tests.
     if head not in _DESCRIPTIVE_CONCEPTS \
             and head not in _DESCRIPTIVE_QUALIFIERS:
         if head.endswith(("ify", "efy")) and len(head) >= 5:
             return True
+        if head.endswith("flix") and len(head) >= 6:
+            return True
+        if head.endswith("ac") and head[:-2].endswith(
+                ("gener", "refriger", "therm", "clim",
+                 "ventil", "circul")):
+            # truncated process stem + -ac coinage
+            # (generac kin); dictionary -ac nouns pass
+            # (cognac / cardiac / zodiac kin)
+            return True
         if head.endswith("ly") and not head.endswith("fly") \
-                and len(head) >= 6 and head[:-2].endswith(
-                    ("ar", "ed", "el", "ck")):
-            # -ly coinage on a noun/verb stem (grammarly /
-            # feedly / shelly / lockly kin); adjective -ly
-            # (curly / lovely / friendly kin) passes
-            return True
-        if head.startswith("x") or head.endswith("x"):
-            return True
-        if re.search(r"q(?![u])", head):
-            return True
-        if head.startswith(("zw", "kw")):
-            return True
-        if len(head) <= 6 and head.endswith(("o", "u")) \
-                and head not in _FUSED_PREFIXES:
-            return True
-        if len(head) <= 4 and head.endswith("ony"):
-            return True
-        if len(head) == 3 and head[1] in "aeiou" \
-                and head[2] in "aeiou":
-            return True
-        if head.endswith("age") and len(head) <= 6:
-            return True
-        if head.endswith("ee") and len(head) >= 5:
-            return True
-        if head.endswith("ac") and len(head) >= 6:
-            return True
+                and len(head) >= 6:
+            stem = head[:-2]
+            # adjective -arly derivation passes (clearly /
+            # nearly / dearly / similarly / regularly
+            # kin: adjective stem in -ear / -ilar / -ular)
+            # and time-noun -ly passes (yearly kin); a
+            # noun/verb stem under -ly is coinage
+            # (grammarly / feedly / shelly / lockly kin).
+            # Adjective -ickly passes (quickly / thickly
+            # kin); access -ockly refuses (lockly kin).
+            if stem.endswith(("ear", "ilar", "ular",
+                                     "liar", "olar")) \
+                    or stem in ("year",):
+                pass
+            elif stem.endswith("ar"):
+                return True
+            elif stem.endswith("ed") and len(stem) <= 5:
+                return True
+            elif stem.endswith("el") and len(stem) <= 5:
+                return True
+            elif stem.endswith("ock"):
+                return True
+    if head.startswith("x") and len(head) >= 3 \
+            and head[1] not in "aeiouy":
+        return True
+    if re.search(r"q(?![u])", head) \
+            and head not in _DESCRIPTIVE_CONCEPTS:
+        return True
+    if head.startswith(("zw", "kw")):
+        return True
+    if head not in _DESCRIPTIVE_CONCEPTS \
+            and head not in _DESCRIPTIVE_QUALIFIERS:
         if head.endswith("corp") and len(head) > 4:
             return True
-        if head.endswith(("safe", "off")) and len(head) > 6:
+        if head.endswith("safe") and len(head) > 6:
             return True
         if head.startswith("nano") and len(head) > 6:
-            return True
-        if head.endswith("fy") and len(head) <= 5:
             return True
     return False
 
@@ -1311,7 +1508,7 @@ _ONSETS = {
     "kr", "pl", "pr", "sc", "sk", "sl", "sm", "sn", "sp",
     "st", "sw", "tr", "tw", "thr", "shr", "spr", "str",
     "scr", "squ", "chr", "ph", "sh", "ch", "th", "wh",
-    "qu", "gn", "kn", "wr", "ps", "sch", "scl", "spl",
+    "qu", "gn", "kn", "wr", "ps", "sch", "scl", "spl", "rh", "sq", "gh",
     "fj", "bj", "dj", "gj", "hj", "kj", "lj", "mj", "nj",
     "pj", "rj", "sj", "tj", "vj", "zj", "hl", "thl",
 }
@@ -1325,7 +1522,7 @@ _CODAS = {
     "ff", "zz", "bb", "dd", "gg", "mm", "nn", "pp", "rr",
     "tt", "cc", "sh", "ch", "th", "ph", "gh", "que",
     "nce", "nse", "rse", "lse", "mse", "nge", "rge",
-    "lve", "rve", "nce", "dth", "rth", "lth", "ght", "w", "lls", "ds",
+    "lve", "rve", "nce", "dth", "rth", "lth", "ght", "w", "lls", "ds", "thm", "mn",
     "bs", "gs", "ms", "ns", "ps", "sth", "rfs", "lfs",
     "xth", "sps", "sts", "sks", "fts", "lts", "rts",
     "nts", "nds", "mps", "nks", "ngs", "rds", "rks",
@@ -1380,13 +1577,14 @@ def _positive_descriptive_segment(seg: str, tail: str) -> bool:
         return True
     if len(seg) >= 6 and seg.endswith(_DESCRIPTIVE_SUFFIXES):
         if seg.endswith("tion") and len(seg) < 9:
-            return False
-        if seg.endswith("station") and seg != "station":
-            return False
-        if seg.endswith(("ology", "graphy", "metry")) and \
-                len(seg) < 10:
-            return False
-        return True
+            pass  # nation kin: ordinary default below
+        elif seg.endswith("station") and seg != "station":
+            pass  # guard judges station compounds
+        elif seg.endswith(("ology", "graphy", "metry")) \
+                and len(seg) < 10:
+            pass  # biology kin: ordinary default below
+        else:
+            return True
     if seg in _DESCRIPTIVE_COMPOUND_HEADS:
         return True
     # -ed adjective derivation (B4-R27): weathered /
@@ -1492,6 +1690,17 @@ def _positive_descriptive_segment(seg: str, tail: str) -> bool:
     # (nightstand / coffeepot / hotspring kin); a
     # numbered concrete object judges on its base
     # (kettle2 kin).
+    # -ly adverb/adjective derivation (B4-R29):
+    # quickly / scholarly / worldly / peculiarly kin
+    # pass on the stem; noun/verb-stem coinage
+    # (grammarly / feedly kin) refuses in the guard
+    # before this pass is reached.
+    if seg.endswith("ly") and len(seg) >= 6:
+        stem = seg[:-2]
+        if _word_form(stem) or (
+                stem.endswith("i")
+                and _word_form(stem[:-1] + "y")):
+            return True
     base = seg.rstrip("0123456789") if seg[-1:].isdigit() \
         else seg
     for prefix in ("counter", "dis", "de", "re", "un"):
@@ -1504,6 +1713,10 @@ def _positive_descriptive_segment(seg: str, tail: str) -> bool:
                 if not _ops_ing(base):
                     return True
     if _ordinary_form(base):
+        return True
+    if base != seg and _word_form(base):
+        # numbered concrete object whose base carries a
+        # loanword cluster (mosque2 kin)
         return True
     if len(base) >= 6:
         for cut in range(3, len(base) - 2):

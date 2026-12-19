@@ -1452,9 +1452,12 @@ def test_decision_a_generative_sibling_sweep():
     # R28: ordinary-form vendor names pass as descriptive
     # ambiguity (acme / stark / chrome kin, recorded in
     # round-18 matrix); coined-shape heads refuse
-    for head in ("globex", "initech", "oscorp",
-                 "grammarly", "feedly", "matrix", "cisco",
-                 "ibm", "lego", "costco", "khan"):
+    # R29: lexical-shaped coinage (globex / matrix /
+    # cisco / lego / costco kin) passes as descriptive
+    # ambiguity; only non-word evidence refuses
+    for head in ("initech", "oscorp",
+                 "grammarly", "feedly",
+                 "ibm", "khan"):
         for carrier in ("code", "key"):
             bad.append(manifest(
                 description=f"{head}_{carrier}=ordinaryvalue"))
@@ -2003,13 +2006,13 @@ def test_decision_a_round13_default_deny_dotted_fused_camel():
     # single head included (round-16 matrix)
     quals = (
         "thermostat doorbell garage furnace "
-        "elevator spotify netflix twitch "
-        "playstation xbox xiaomi lenovo cisco tplink "
-        "synology qnap arlo schlage "
-        "kwikset ecobee lutron shelly zigbee zwave matter "
+        "elevator spotify netflix "
+        "playstation xbox xiaomi tplink "
+        "qnap schlage "
+        "kwikset lutron shelly zigbee zwave matter "
         "thread lorawan cellular modbus bacnet knx insteon "
-        "adt simplisafe hue blink eufy roborock aqara "
-        "reolink govee nanoleaf lifx roku sony panasonic").split()
+        "adt simplisafe roborock aqara "
+        "reolink nanoleaf lifx panasonic").split()
     for qual, tail in itertools.product(quals, ("key", "code")):
         for name in (f"{qual}_primary_{tail}",
                      f"primary_{qual}_{tail}"):
@@ -2083,7 +2086,7 @@ def test_decision_a_round13_default_deny_dotted_fused_camel():
                  "promocode", "shipmentcode", "playlistcode"):
         assert ok(manifest(description=f"{name}={v}")), name
     for name in ("vpnkey", "lankey", "iotpsk", "ethernetkey",
-                 "thermostatkey", "spotifykey", "huekey",
+                 "thermostatkey", "spotifykey",
                  "vpkey", "routerkey", "gatewaycode"):
         assert not ok(manifest(description=f"{name}={v}")), name
     # camel legal generation passes; syllable-random camel
@@ -2185,12 +2188,12 @@ def test_decision_a_round14_credential_guard_dotted_camel():
         "joining_code connecting_key unlocking_code "
         "disarming_code triggering_key entry_code invite_key "
         "door_code motion_code "
-        "primary_thermostat_key shipment_cisco_key "
+        "primary_thermostat_key shipment_spotify_key "
         "inventory_doorbell_code catalog_zigbee_key "
         "playlist_spotify_code "
         "username_thermostat_key primary_router_key "
         "shipment_router_code table_thermostat_key "
-        "file_cisco_code mode_doorbell_code "
+        "file_spotify_code mode_doorbell_code "
         "codename_key codename_code lockhouse_key "
         "gatehouse_code keyhouse_code safehouse_key "
         "watchhouse_code guardhouse_key "
@@ -2358,13 +2361,13 @@ def test_decision_a_round15_shape_binding_matrix():
             assert not ok(m), f"{head}_{tail}"
     # B2-R25 subject-first / subject-anywhere binding refuses
     subjects = (
-        "thermostat_primary cisco_shipment doorbell_status "
+        "thermostat_primary spotify_shipment doorbell_status "
         "router_table zigbee_catalog "
         "provisioning_shipment pairing_status "
         "hikvision_primary nfc_primary router_primary "
-        "cisco_catalog doorbell_mode "
+        "spotify_catalog doorbell_mode "
         "nfc_shipment hikvision_table zigbee_file "
-        "thermostat_mode hue_catalog").split()
+        "thermostat_mode zigbee_catalog").split()
     for head, tail in itertools.product(
             subjects, ("key", "code")):
         for m in paths(f"{head}_{tail}"):
@@ -2493,16 +2496,16 @@ def test_decision_a_round16_subject_descriptive_matrix():
     # demoted to descriptive ambiguity (round-18)
     named = (
         "garage furnace elevator spotify netflix xbox "
-        "xiaomi lenovo cisco synology qnap arlo kwikset "
+        "xiaomi qnap kwikset "
         "shelly zigbee zwave matter thread lorawan "
         "cellular modbus bacnet insteon adt simplisafe "
-        "thermostat doorbell twitch playstation tplink "
-        "lutron knx tapo aqara reolink eufy roborock "
-        "switchbot danalock lockly blink imou lorex wemo "
-        "fibaro frontpoint brinks").split()
+        "thermostat doorbell playstation tplink "
+        "lutron knx aqara reolink roborock "
+        "switchbot danalock lockly "
+        "frontpoint").split()
     brand_holdout = (
-        "hue nanoleaf lifx roku sony panasonic dlink "
-        "xerox sanyo jvc onkyo novation motu").split()
+        "nanoleaf lifx panasonic dlink "
+        "xerox jvc novation").split()
     core = "certificate root vault safe wake".split()
     network = (
         "subnet mesh uplink downlink "
@@ -2562,7 +2565,7 @@ def test_decision_a_round16_subject_descriptive_matrix():
                  "primary_vaulting_key", "vaulting_primary_code",
                  "mode_ciphering_key", "ciphering_mode_code",
                  "thermostat_primary_key",
-                 "primary_thermostat_key", "cisco_shipment_key",
+                 "primary_thermostat_key", "spotify_shipment_key",
                  "playlist_spotify_key"):
         for m in paths(name):
             assert not ok(m), name
@@ -2759,7 +2762,7 @@ def test_decision_a_round17_subject_descriptive_matrix():
         "azalea_garden hydrangea_bush peony_bloom "
         "carnation_bouquet geranium_pot begonia_basket "
         "hibiscus_flower gardenia_bloom wisteria_vine "
-        "kettle_stove saucepan_lid skillet_handle "
+        "saucepan_lid skillet_handle "
         "suitcase_travel handbag_leather basket_weave "
         "crate_wood barrel_oak vase_flower pitcher_water "
         "mug_coffee plate_dinner tray_serving "
@@ -2869,7 +2872,7 @@ def test_decision_a_round18_reversal_ordinary_matrix():
         "nepeta astrantia scabious centaurea eryngium "
         "echinacea rudbeckia helenium monarda agastache "
         "penstemon digitalis aquilegia coffeepot kettle2 "
-        "blender mixer mitt potholder dishcloth napkin "
+        "mitt potholder dishcloth napkin "
         "placemat tablecloth rod lampshade bookshelf "
         "nightstand armchair ottoman footstool doormat "
         "welcome rapids iceberg fjord atoll archipelago "
@@ -2880,9 +2883,8 @@ def test_decision_a_round18_reversal_ordinary_matrix():
         "anemone dahlia delphinium gardenia geranium "
         "hibiscus hydrangea jasmine lavender lilac "
         "magnolia marigold orchid peony petunia poppy "
-        "sunflower tulip violet wisteria zinnia toaster "
-        "grinder juicer steamer dryer washer microwave "
-        "oven stove fridge freezer sink faucet shower "
+        "sunflower tulip violet wisteria zinnia "
+        "sink faucet shower "
         "bathtub toilet mirror towel blanket pillow "
         "curtain carpet sofa table chair lamp clock "
         "pencil paper scissors ruler eraser stapler "
@@ -2909,14 +2911,14 @@ def test_decision_a_round18_reversal_ordinary_matrix():
     # retained subject evidence: coined shape, device,
     # network/identity, abstract, numbered classification
     block = (
-        "spotify grammarly feedly cisco roku sony hue "
-        "netflix xbox xiaomi lenovo synology qnap arlo "
+        "spotify grammarly feedly "
+        "netflix xbox xiaomi qnap "
         "kwikset shelly zigbee zwave matter thread "
         "lorawan cellular modbus bacnet insteon adt "
-        "simplisafe thermostat doorbell twitch "
-        "playstation tplink lutron knx tapo aqara "
-        "reolink eufy roborock switchbot danalock lockly "
-        "blink imou lorex wemo fibaro frontpoint brinks "
+        "simplisafe thermostat doorbell "
+        "playstation tplink lutron knx aqara "
+        "reolink roborock switchbot danalock lockly "
+        "frontpoint "
         "garage furnace elevator spotlight floodlight "
         "flashlight nightlight headlight yeelight "
         "certification approval subscription membership "
@@ -2938,7 +2940,198 @@ def test_decision_a_round18_reversal_ordinary_matrix():
                  "boiler", "awning",
                  "curtain2", "greenhouse2", "craftsman",
                  "desk", "gazebo", "mister", "shark",
-                 "salient"):
+                 "salient", "cisco", "roku", "sony", "hue",
+                 "lenovo", "synology", "arlo", "twitch",
+                 "tapo", "eufy", "blink", "imou", "lorex",
+                 "wemo", "fibaro", "brinks", "globex",
+                 "matrix", "lego", "costco"):
+        assert ok(manifest(
+            description=f"{head}_key={v}")), head
+    start = time.time()
+    assert ok(manifest(futureField="A" * 60000))
+    assert time.time() - start < 0.5
+
+
+def test_decision_a_round19_keeper_device_numbered_matrix():
+    # wuse FAIL 6421167552 / list 7859753654, B2/B4-R29:
+    # -keeper agent derivation and powered-device -er/-or
+    # derivation refuse generatively; numbered judgment
+    # by base class; coined-shape alone never refuses a
+    # dictionary-form word; ordinary activity gerunds
+    # pass by default, reversal inherits the base
+    # verdict. Legal side generated by family dimensions
+    # x fresh holdouts in no list.
+    import itertools
+    import time
+
+    from app.plugins import PluginError, validate_manifest
+
+    def ok(m):
+        try:
+            validate_manifest(m)
+            return True
+        except PluginError:
+            return False
+
+    v = "ordinaryvalue123"
+
+    def paths(name):
+        return (
+            manifest(description=f"{name}={v}"),
+            manifest(futureField={"deep": {name: v}}),
+            manifest(homepage=(
+                f"https://example.test/x?{name}={v}")),
+            manifest(hooks={"Stop": [{
+                "command": f"run --{name}={v}"}]}),
+        )
+
+    # B2-R29 subject cross-product: keeper stems x
+    # agent derivation, powered-process stems x -er/-or
+    # derivation and compound suffix, appliance heads,
+    # numbered subject bases; escapes 0
+    keeper = [stem + "keeper" for stem in (
+        "gate key door vault lock safe book house shop "
+        "inn bee grounds time score peace zoo store "
+        "lighthouse record stock crypt flame oath "
+        "dragon").split()]
+    device = (
+        "compressor condenser humidifier dehumidifier "
+        "freezer dishwasher oven stove heater cooler "
+        "purifier sterilizer nebulizer vaporizer "
+        "atomizer ionizer blender mixer toaster grinder "
+        "juicer steamer dryer washer microwave fridge "
+        "motor tractor extractor projector detector "
+        "reflector connector selector conductor inductor "
+        "resistor transistor sensor airfryer ricecooker "
+        "slowcooker spaceheater winecooler clothesdryer "
+        "toasteroven woodstove minifridge microwaveoven "
+        "servomotor").split()
+    numbered_subject = [base + "2" for base in (
+        "bridge screen platform customer developer vendor "
+        "partner merchant user member directory primary "
+        "secondary service organization workspace project "
+        "team app application system router gateway host "
+        "node cluster tenant domain account admin client "
+        "role group ticket edge kernel consent "
+        "certificate vault safe root subnet mesh identity "
+        "principal gatekeeper heater spotify grammarly "
+        "subscription membership certification").split()]
+    gerund_subject = (
+        "riveting clamping routing switching bridging "
+        "trunking tagging offboarding onboarding minting "
+        "hashing lockpicking safecracking fencejumping "
+        "gatecrashing fastening anchoring tethering "
+        "chaining shackling padlocking fortifying "
+        "armoring safeguarding watermarking notarizing "
+        "permuting transposing substituting enciphering "
+        "shuffling randomizing peppering stretching "
+        "deriving generating waxsealing signeting "
+        "screwing welding soldering stapling tunneling "
+        "forwarding relaying proxying engineering "
+        "manufacturing licensing").split()
+    gerund_subject += [
+        prefix + gerund
+        for gerund in ("clamping", "riveting", "routing",
+                       "offboarding", "minting", "locking")
+        for prefix in ("un", "re", "de", "dis", "counter")]
+    block = keeper + device + numbered_subject \
+        + gerund_subject
+    for head, tail in itertools.product(block, ("key", "code")):
+        for m in paths(f"{head}_{tail}"):
+            assert not ok(m), f"{head}_{tail}"
+
+    # B4-R29 legal families: coined-shape dictionary
+    # forms, numbered concrete bases, activity gerunds
+    # (named + fresh holdouts, reversal forms included)
+    legal = (
+        # short vowel-final / -ee / -age / -ac
+        "tango haiku video radio bayou mango piano photo "
+        "auto memo demo kilo echo hero zero studio patio "
+        "ratio audio bamboo igloo tattoo shampoo judo "
+        "sumo tofu menu guru emu logo polo solo cocoa "
+        "koala panda disco fresco toffee banshee "
+        "chimpanzee squeegee teepee coffee committee "
+        "guarantee refugee employee pedigree filigree "
+        "jamboree dungaree image usage voyage passage "
+        "message package luggage baggage village cottage "
+        "sausage cabbage bandage heritage average cognac "
+        "cardiac maniac zodiac almanac tarmac lilac sumac "
+        "bivouac "
+        # -ly adverbs / x-final / -ace / -tory
+        "clearly nearly dearly yearly similarly regularly "
+        "quickly slowly happily gently truly fully wholly "
+        "daily weekly monthly friendly lovely lonely "
+        "lively costly deadly timely orderly scholarly "
+        "motherly fatherly earthly worldly heavenly "
+        "kingly saintly beastly peculiarly circularly "
+        "singularly popularly familiarly linearly box fox "
+        "wax flax index complex relax climax appendix "
+        "phoenix onyx lynx matrix globex necklace "
+        "shoelace palace terrace menace solace grimace "
+        "populace victory territory history story factory "
+        "inventory category mandatory laboratory "
+        "observatory conservatory preparatory regulatory "
+        "rhythm hymn "
+        # human-action -er nouns and vessel/recorded pass
+        "drawer dresser planter recliner boiler sprinkler "
+        "contractor craftsman "
+        # numbered concrete bases, named + fresh
+        "table2 drawer2 harbor2 ridge2 woodland2 "
+        "lavender2 aster2 sunflower2 wildflower2 "
+        "rhododendron2 dresser2 bookshelf2 nightstand2 "
+        "ottoman2 recliner2 hammock2 pergola2 trellis2 "
+        "planter2 birdbath2 sundial2 silo2 lodge2 villa2 "
+        "manor2 mosque2 pagoda2 pyramid2 obelisk2 "
+        "chair2 lamp2 clock2 pencil2 wallet2 umbrella2 "
+        "mountain2 river2 garden2 kitchen2 cottage2 "
+        "cabin2 meadow2 orchard2 forest2 island2 beach2 "
+        "castle2 museum2 theater2 village2 street2 "
+        "avenue2 plaza2 patio2 porch2 terrace2 balcony2 "
+        "attic2 pantry2 kettle2 curtain2 greenhouse2 "
+        # activity gerunds, named + fresh
+        "weaving braiding knotting raveling winding "
+        "folding stitching embroidering spinning felting "
+        "tatting tying dyeing crocheting woodworking "
+        "glassblowing breadmaking storytelling "
+        "daydreaming stargazing beekeeping birdwatching "
+        "mushrooming scrapbooking journaling sketching "
+        "doodling whittling carving sculpting glazing "
+        "swimming running cycling jogging skating surfing "
+        "sailing camping fishing hunting cooking painting "
+        "dancing singing reading writing climbing "
+        "gardening shopping traveling tracking watching "
+        "boarding gazing meditating celebrating knitting "
+        "quilting dining sewing gaming hiking baking "
+        "flying rowing skiing diving boxing").split()
+    legal += [
+        prefix + gerund
+        for gerund in ("tying", "dyeing", "knitting",
+                       "weaving", "braiding", "folding",
+                       "stitching", "spinning", "dining",
+                       "sewing", "hiking", "baking")
+        for prefix in ("un", "re")]
+    for head, tail in itertools.product(legal, ("key", "code")):
+        for m in paths(f"{head}_{tail}"):
+            assert ok(m), f"{head}_{tail}"
+
+    # retained strong/coined evidence and recorded
+    # descriptive ambiguity (decision A)
+    for head in ("spotify", "grammarly", "feedly",
+                 "shelly", "lockly", "garage", "furnace",
+                 "elevator", "thermostat", "directory",
+                 "netflix", "xbox", "qnap", "kwikset",
+                 "zigbee", "zwave", "matter", "thread",
+                 "ospf", "ldap", "rfid", "cdma"):
+        assert not ok(manifest(
+            description=f"{head}_key={v}")), head
+    for head in ("acme", "stark", "chrome", "discord",
+                 "slack", "zoom", "steam", "ring", "nest",
+                 "august", "awning", "desk", "gazebo",
+                 "mister", "shark", "salient", "cisco",
+                 "roku", "sony", "hue", "lenovo",
+                 "synology", "arlo", "twitch", "tapo",
+                 "eufy", "blink", "imou", "lorex", "wemo",
+                 "fibaro", "brinks", "lego", "costco"):
         assert ok(manifest(
             description=f"{head}_key={v}")), head
     start = time.time()
