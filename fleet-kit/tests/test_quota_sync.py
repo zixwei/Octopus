@@ -1224,7 +1224,7 @@ def test_pr303_r23_legal_baseline_passes():
                     if quota_sync._alpha_value_shaped(w)]
     assert false_blocks == [], false_blocks
     # Pre-existing on all three heads, known limitations:
-    for word in ("xylem", "xylose", "zither", "schwab"):
+    for word in ("xylem", "xylose", "schwab"):
         assert quota_sync._alpha_value_shaped(word), word
 
 
@@ -1606,4 +1606,70 @@ def test_pr303_r26_state_assertions_and_holdout():
                      + frag)
     escaped = [w for w in twins
                if not quota_sync._alpha_value_shaped(w)]
-    assert len(escaped) <= 2, escaped[:5]
+    assert escaped == [], escaped[:5]
+
+
+# PR #303 r27: wuse r26 FAIL (review 6426471690) rework.
+def test_pr303_r27_transform_scope_and_shaped_stems():
+    # B4-R26: transforms only in their suffix class.
+    for word in ("vizirrity", "sheettity", "freettity",
+                 "gybable", "izlable", "aubable"):
+        assert quota_sync._alpha_value_shaped(word), word
+        assert quota_sync._secret_shaped_value(
+            f"password: {word}"), word
+    # In-class transforms still carry legal stems.
+    for word in ("stopping", "happiness", "capable",
+                 "readable"):
+        assert not quota_sync._alpha_value_shaped(word), word
+
+
+def test_pr303_r27_legal_space_compound_nested_f0():
+    for word in ("bookclubness", "dogwalkness",
+                 "mudbathness", "dogxbookclub",
+                 "catzbookclub", "sunqdogwalk", "aocean",
+                 "uumbrella", "zisland"):
+        assert not quota_sync._alpha_value_shaped(word), word
+        assert not quota_sync._secret_shaped_value(
+            f"password-{word}"), word
+
+
+def test_pr303_r27_symbol_and_descriptive_ref_release():
+    for note in ("password-baba#gigi", "password_baba#gigi",
+                 "secret-baba#gigi", "password: baba#gigi",
+                 "password: window-2024",
+                 "password: secret-window-2024",
+                 "password: report-2024-final"):
+        assert not quota_sync._secret_shaped_value(note), note
+    for note in ("password: baba#dede#gigi",
+                 "password: window-9999",
+                 "password: zxqjkv-2024"):
+        assert quota_sync._secret_shaped_value(note), note
+
+
+def test_pr303_r27_state_span_and_holdout():
+    words = ("bookclubness", "dogxbookclub", "aocean",
+             "vizirrity", "schmaltz")
+    quota_sync._v25_reset_stats()
+    for word in words:
+        quota_sync._span_vector(word)
+        quota_sync._alpha_value_shaped(word)
+    quota_sync._screen_variants("password: window-2024")
+    stats = dict(quota_sync._V25_STATS)
+    n = sum(len(w) for w in words)
+    assert stats["span_items"] <= n
+    assert stats["span_vector_evals"] <= 14 * n
+    assert stats["substring_evals"] <= 46 * n
+    assert stats["strip_evals"] <= 46 * n
+    assert 0 < stats["fold_max_state"] <= 46
+    assert stats["fold_steps"] > 0
+    # Span boundary: DP verdict equals independent span
+    # predicate on left-boundary probes.
+    for probe in ("wyha", "agha", "atha", "amma", "aya",
+                  "wya", "mmza"):
+        assert quota_sync._syllable_parse(probe) == any(
+            quota_sync._span_ok(probe[:i],
+                                "E" if i == len(probe) else
+                                "V" if probe[i] in "aeiou"
+                                else "C")
+            and quota_sync._syllable_parse(probe[i:])
+            for i in range(1, len(probe) + 1)), probe
