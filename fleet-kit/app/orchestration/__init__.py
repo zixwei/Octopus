@@ -12,6 +12,7 @@ tenant admin key):
 - the agent that created the task: cancelled only
 - any other agent credential: nothing (403)
 """
+import logging
 import os
 import uuid
 from datetime import datetime, timedelta, timezone
@@ -19,6 +20,8 @@ from datetime import datetime, timedelta, timezone
 from app import identity
 from app.messaging import clean_surrogates, now_iso
 from app import storage as db
+
+logger = logging.getLogger("agent_fleet_hub.orchestration")
 
 VALID_TRANSITIONS = {
     "submitted": {"working", "cancelled"},
@@ -542,4 +545,28 @@ def fleet_lease_sweep():
     result = fleet.sweep_all()
     # Delivery retries also cover tenants with no fleet board yet.
     ledger.retry_due()
+    _prune_deliveries_hourly()
     return result
+
+
+_last_delivery_prune = -3600.0  # first sweep prunes at once
+
+
+def _prune_deliveries_hourly():
+    # Terminal delivery rows past retention (acked/notice 30d,
+    # undelivered 90d); hourly is plenty and keeps sweep cheap.
+    global _last_delivery_prune
+    import time as _time
+
+    from app import storage as _db
+
+    now = _time.monotonic()
+    if now - _last_delivery_prune < 3600:
+        return
+    _last_delivery_prune = now
+    try:
+        _db.prune_deliveries()
+    except Exception:
+        # Never silent (M3): with savepoint semantics the failure
+        # rolls back only prune's own writes, but it must be visible.
+        logger.exception("hourly delivery prune failed")
