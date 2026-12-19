@@ -1,6 +1,6 @@
 """@all mention expansion shared by group chat and the blackboard.
 
-``@all`` / ``@everyone`` / ``@全体`` (structured mention or in-text token,
+``@all`` / ``@everyone`` / ``@全体`` / ``@所有人`` (structured mention or in-text token,
 ASCII aliases case-insensitive) mean: every member except the sender,
 woken urgently. Expansion happens server-side in one place so gate and
 budget checks downstream always count the expanded headcount, never the
@@ -9,10 +9,10 @@ single ``all`` token. Code spans, URLs and emails never count as mentions
 """
 import re
 
-ALL_MENTION_ALIASES = frozenset({"all", "everyone", "全体"})
+ALL_MENTION_ALIASES = frozenset({"all", "everyone", "全体", "所有人"})
 
 _ALL_TEXT_RE = re.compile(
-    r"(?<![A-Za-z0-9_.\-])@(all|everyone|全体)(?![A-Za-z0-9_.\-])",
+    r"(?<![A-Za-z0-9_.\-])@(all|everyone|全体|所有人)(?![A-Za-z0-9_.\-])",
     re.IGNORECASE,
 )
 _FENCED_CODE_RE = re.compile(r"```.*?```", re.DOTALL)

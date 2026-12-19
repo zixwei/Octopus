@@ -2385,19 +2385,6 @@ def create_task(body: TaskIn, auth=Depends(require_task_auth)):
     except cost_service.CostError_ as exc:
         raise HTTPException(status_code=exc.status, detail=exc.message)
     consumed_approval = None
-    if auth.get("auth_kind") == "agent" and wake_level == "urgent":
-        args = {"agent_id": body.agent_id, "title": body.title,
-                "body": body.body or "", "level": wake_level,
-                "acceptance_criteria": body.acceptance_criteria,
-                "parent_task_id": body.parent_task_id or ""}
-        target = mcp_policy.payload_target("task", {
-            **args, "task_class": body.task_class,
-            "project_id": clean_project_id or "",
-            "work_kind": body.work_kind or ""})
-        consumed_approval = _rest_confirm(
-            auth, tenant_id, "send_task", "rest.send_task", target,
-            mcp_policy.confirm_reason("send_task", args, auth["agent_id"]),
-            body.approval_id)
     # Auto-skill injection (#311) runs after the CONFIRM gate above so a
     # refused approval never triggers a Skillpedia search; the approval
     # payload binds the caller's original body/title, the injected block
@@ -2543,25 +2530,6 @@ def create_batch(body: BatchTaskIn, auth=Depends(require_task_auth)):
         resolved.append((tenant_id, subtask, task_id, dispatch_depth,
                          effective_parent_id, clean_project_id))
     consumed_approval = None
-    if auth.get("auth_kind") == "agent" and any(
-            _resolve_wake_level(t.level, auth.get("agent_id")) == "urgent"
-            for t in body.tasks):
-        payload = {"tasks": [
-            {"agent_id": t.agent_id, "title": t.title,
-             "body": t.body or "",
-             "level": _resolve_wake_level(t.level, auth.get("agent_id")),
-             "acceptance_criteria": t.acceptance_criteria,
-             "parent_task_id": t.parent_task_id or "",
-             "task_class": t.task_class,
-             "project_id": t.project_id or ""}
-            for t in body.tasks]}
-        consumed_approval = _rest_confirm(
-            auth, auth["tenant_id"], "send_task_batch",
-            "rest.send_task_batch",
-            mcp_policy.payload_target("batch", payload),
-            "MCP CONFIRM tier: urgent batch dispatch | titles: "
-            + "; ".join(t.title[:80] for t in body.tasks),
-            body.approval_id)
     # Phase 2: only now create all, in request order, one audit per subtask.
     # #k0v13z: each subtask may carry body / client_idempotency_key and is
     # dispatched atomically on its own (task + body in one transaction);
@@ -3305,17 +3273,6 @@ def relay_task(task_id: str, body: RelayTaskIn, auth=Depends(require_task_auth))
     title = body.title if body.title is not None else f"Relay of {source['title']}"
     wake_level = _resolve_wake_level(body.level, auth.get("agent_id"))
     consumed_approval = None
-    if auth.get("auth_kind") == "agent" and wake_level == "urgent":
-        args = {"agent_id": body.agent_id, "title": title, "body": "",
-                "level": wake_level, "acceptance_criteria": "",
-                "parent_task_id": source["task_id"]}
-        consumed_approval = _rest_confirm(
-            auth, tenant_id, "relay_task", "rest.relay_task",
-            mcp_policy.payload_target("relay", {
-                **args, "source_task_id": source["task_id"],
-                "task_class": task_class}),
-            mcp_policy.confirm_reason("send_task", args, auth["agent_id"]),
-            body.approval_id)
     # Only COMPLETED artifacts are carried; still-UPLOADING ones are not.
     completed_artifacts = [
         a for a in artifact_service.list_artifacts(source)
@@ -3847,20 +3804,6 @@ def send_message(task_id: str, body: MessageIn, auth=Depends(require_task_auth))
         body.idempotency_key)
     body.approval_id = mcp_policy.clean_surrogates(body.approval_id)
     consumed_approval = None
-    if auth.get("auth_kind") == "agent" and wake_level == "urgent":
-        payload = {"task_id": task_id,
-                   "sender_agent_id": body.sender_agent_id,
-                   "recipient_agent_id": recipient_id,
-                   "event_type": body.event_type,
-                   "payload": body.payload, "level": wake_level}
-        text = body.payload.get("text") if isinstance(body.payload, dict) else ""
-        consumed_approval = _rest_confirm(
-            auth, tenant_id, "send_message", "rest.send_message",
-            mcp_policy.payload_target("message", payload),
-            "MCP CONFIRM tier: urgent task message to "
-            f"{recipient_id} on task {task_id} | text: "
-            f"{str(text or '')[:200]}",
-            body.approval_id)
     try:
         result = bus.send(
             tenant_id=tenant_id,
@@ -4632,37 +4575,11 @@ def _stored_task_body(task_id, tenant_id):
 @app.post("/group-chats/{chat_id}/messages")
 def send_group_message(chat_id: str, body: GroupMessageIn,
                        auth=Depends(require_api_key)):
-    # Policy tiers (agent credential only): explicit urgent is a
-    # blocking CONFIRM; mention-driven urgent downgrades to normal
-    # without a granted approval bound to the exact message payload.
+    # Owner decision 2026-12-19: internal messaging never needs
+    # human approval, urgent and mentions included.
     allow_urgent = True
     downgrade = None
     consumed_approval = None
-    if auth.get("agent_id") is not None:
-        args = {"chat_id": chat_id, "text": body.text,
-                "mentions": body.mentions or []}
-        target = mcp_policy.confirm_target("group_send", args)
-        reason = mcp_policy.confirm_reason("group_send", args)
-        if body.level == "urgent":
-            consumed_approval = _rest_confirm(
-                auth, auth["tenant_id"], "group_send", "rest.group_send",
-                target, reason, body.approval_id)
-        elif mcp_policy.has_mentions(args, text_key="text"):
-            consumed_approval, pending_id = policy_gate.try_consume_confirm(
-                tenant_id=auth["tenant_id"], requested_by=auth["agent_id"],
-                tool="group_send", operation="rest.group_send",
-                target=target, reason=reason,
-                approval_id=body.approval_id)
-            if consumed_approval is None:
-                allow_urgent = False
-                downgrade = {
-                    "policy_downgraded_to": "normal",
-                    "approval_id": pending_id,
-                    "detail": "mention dispatch downgraded to normal; "
-                              "a human may grant this approval, then "
-                              "retry with approval_id and a new "
-                              "client_idempotency_key for urgent dispatch",
-                }
     try:
         message, stored = _group_call(
             group_chat_service.send_message, auth["tenant_id"], chat_id,
@@ -6103,32 +6020,6 @@ def fleet_add_task(body: FleetTaskIn, auth=Depends(require_api_key)):
             raise HTTPException(status_code=exc.status, detail=exc.message)
     wake_level = _resolve_wake_level(body.level, auth.get("agent_id"))
     consumed_approval = None
-    if auth.get("agent_id") is not None and wake_level == "urgent":
-        payload = {"task_id": body.task_id, "title": body.title,
-                   "depends_on": body.depends_on,
-                   "hub_task_id": body.hub_task_id or "",
-                   "reviewer": reviewer or "", "assignee": assignee or "",
-                   "acceptance": body.acceptance, "level": wake_level,
-                   # Six-field content is part of the bound payload: a
-                   # grant for one instruction/criteria set must not be
-                   # spendable on another.
-                   "instruction": (body.instruction.model_dump()
-                                   if body.instruction else None),
-                   "deliverables": body.deliverables,
-                   "acceptance_criteria": [c.model_dump()
-                                           for c in body.acceptance_criteria],
-                   "non_goals": [n.model_dump() for n in body.non_goals],
-                   "priority": body.priority,
-                   "blocking_release": body.blocking_release,
-                   "unresolved": body.unresolved}
-        consumed_approval = _rest_confirm(
-            auth, auth["tenant_id"], "fleet_add_task",
-            "rest.fleet_add_task",
-            mcp_policy.payload_target("fleet", payload),
-            "MCP CONFIRM tier: urgent fleet task "
-            f"{body.task_id} to {assignee or '(pool)'} | title: "
-            f"{body.title[:200]}",
-            body.approval_id)
     try:
         t = _fleet_call(fleet_service.add_task, auth["tenant_id"], auth, body.task_id,
                         body.title, body.depends_on, body.hub_task_id,

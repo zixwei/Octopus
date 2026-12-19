@@ -416,7 +416,7 @@ def effective_send_task_level(args: dict, caller_agent) -> str:
 
 
 _MENTION_RE = re.compile(
-    r"(?:^|[\s(\[（【，。、：:,;])@([A-Za-z0-9_.-]+|全体)")
+    r"(?:^|[\s(\[（【，。、：:,;])@([A-Za-z0-9_.-]+|全体|所有人)")
 
 
 def text_mentions(text) -> list[str]:
@@ -548,31 +548,28 @@ def confirm_reason(tool_name: str, args: dict, caller_agent=None) -> str:
 # post_blackboard/group_send mention variants are CONFIRM for the
 # *urgent* dispatch: without a grant they downgrade to normal instead
 # of blocking the post/message (see module docstring).
+# Owner decision 2026-12-19: internal agent communication never
+# needs human approval. Messaging, group send, task dispatch
+# (urgent level and mentions included), relay and fleet add are
+# ALLOW. CONFIRM stays only for destructive/governance variants:
+# cancelling a task, pinning a blackboard rule.
 CONFIRM_TOOLS = frozenset({
-    "send_task", "update_task_status", "post_blackboard", "group_send",
+    "update_task_status", "post_blackboard",
 })
 
 
 def _is_confirm_variant(tool_name: str, args: dict, caller_agent) -> bool:
-    if tool_name == "send_task":
-        return effective_send_task_level(args, caller_agent) == "urgent"
     if tool_name == "update_task_status":
-        # Exact handler spelling only: "Cancelled" is rejected by the
-        # handler as an unknown status and must never reach the gate
-        # (it would otherwise burn a grant on a call that cannot run).
-        return args.get("status") == "cancelled"
+        # Same normalization pipeline as the handler (_s strips):
+        # " cancelled " executes as a cancel there, so it must gate
+        # here (B3 whitespace bypass). Case variants ("Cancelled")
+        # stay ALLOW: the handler rejects them as unknown status,
+        # zero bypass, and gating them would burn a grant on a call
+        # that cannot run. Non-strings clean to "" (handler rejects).
+        return _clean(args.get("status")) == "cancelled"
     if tool_name == "post_blackboard":
         kind = _clean(args.get("kind")) or "fact"
-        if kind == "rule" and args.get("pinned") is True:
-            return True
-        return has_mentions(args, text_key="content")
-    if tool_name == "group_send":
-        if has_mentions(args, text_key="text"):
-            return True
-        # A plain group message from the tenant/console identity is
-        # delivered urgent to every member (owner-sent default), so it
-        # is the same urgent-dispatch variant with no explicit mention.
-        return caller_agent in (None, "console")
+        return kind == "rule" and args.get("pinned") is True
     return False
 
 

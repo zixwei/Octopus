@@ -93,15 +93,29 @@ def test_grant_for_other_agent_does_not_apply(hub):
     assert _enforce("mcp.send_task", requested_by=OTHER_AGENT)
 
 
-def test_try_consume_confirm_uses_grant(hub):
-    approvals_service.create_standing_grant(
+def test_enforce_confirm_uses_grant_on_cancel_gate(hub):
+    # #345 B-CI-R2: try_consume_confirm was deleted with the internal-
+    # comms gates; the standing-grant mechanic survives on the cancel
+    # gate (mcp.update_task_status) via enforce_confirm/_try_standing_grant.
+    # Without a grant: PolicyRefusal with a pending approval created.
+    with pytest.raises(policy_gate.PolicyRefusal) as exc:
+        _enforce("mcp.update_task_status")
+    assert exc.value.payload["error"] == "approval_required"
+    pending_id = exc.value.payload["approval_id"]
+    row = approvals_service.get_approval(pending_id, tenant_id=TENANT)
+    assert row["status"] == "pending"
+    assert row["operation"] == "mcp.update_task_status"
+    assert row["requested_by"] == AGENT
+
+    # With a standing grant: returns an approval id, no PolicyRefusal.
+    grant = approvals_service.create_standing_grant(
         TENANT, AGENT, "mcp.update_task_status", created_by=TENANT)
-    approval_id, pending_id = policy_gate.try_consume_confirm(
-        tenant_id=TENANT, requested_by=AGENT, tool="test.tool",
-        operation="mcp.update_task_status", target="t1", reason="test",
-        approval_id=None)
-    assert approval_id is not None
-    assert pending_id is None
+    approval_id = _enforce("mcp.update_task_status")
+    assert approval_id
+    row = approvals_service.get_approval(approval_id, tenant_id=TENANT)
+    assert row["status"] == "granted"
+    assert row["used"]
+    assert row["decided_by"] == f"standing-grant:{grant['grant_id']}"
 
 
 def test_always_allow_route_and_lifecycle(hub):
