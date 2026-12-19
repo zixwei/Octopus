@@ -523,6 +523,24 @@ _FORWARDER_TASK: asyncio.Task | None = None
 
 
 @app.on_event("startup")
+async def _raise_threadpool_limit():
+    """Sync endpoints share anyio's threadpool (default 40 tokens).
+    Fleet polling saturates it: /health alone took 7.7s queued behind
+    sync handlers while pool connections sat idle (2026-12-19).
+    Raise to AI_FLEET_THREADPOOL_TOKENS (default 128)."""
+    import os as _os
+
+    import anyio
+
+    try:
+        tokens = int(_os.environ.get("AI_FLEET_THREADPOOL_TOKENS", "128"))
+    except ValueError:
+        tokens = 128
+    tokens = max(40, min(tokens, 512))
+    anyio.to_thread.current_default_thread_limiter().total_tokens = tokens
+
+
+@app.on_event("startup")
 async def _start_event_forwarder():
     """Start (or restart) the single in-process hub_events forwarder.
 
@@ -765,7 +783,7 @@ async def sqlite_operational_handler(request: Request,
 
 
 @app.get("/health")
-def health():
+async def health():
     return {"status": "ok", "service": "agent-fleet-hub",
             "version": "1.0.0-fleet-kit", "db_pool": db.pool_stats()}
 
