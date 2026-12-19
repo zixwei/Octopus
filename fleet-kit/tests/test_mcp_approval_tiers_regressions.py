@@ -292,21 +292,13 @@ def test_f2_group_mention_downgrades_unless_approved(hub):
 
 # --- F3: REST parity -------------------------------------------------------
 
-@pytest.mark.skip(reason="owner 2026-12-19: internal comms/dispatch no longer approval-gated")
 def test_f3_rest_agent_urgent_and_cancel_gated(hub):
+    # Urgent dispatch is ALLOW (2026-12-19): no approval, lands now.
     r = hub.post("/tasks", headers=MUSE_REST, json={
         "agent_id": "wuse", "title": "rest urgent", "level": "urgent"})
-    assert r.status_code == 403, r.text
-    detail = r.json()["detail"]
-    assert detail["error"] == "approval_required"
-    assert "rest urgent" not in _task_titles(hub)
-    _grant(hub, detail["approval_id"])
-    r2 = hub.post("/tasks", headers=MUSE_REST, json={
-        "agent_id": "wuse", "title": "rest urgent", "level": "urgent",
-        "approval_id": detail["approval_id"]})
-    assert r2.status_code == 200, r2.text
-    task_id = r2.json()["task_id"]
-    # Creator cancel via REST is CONFIRM too.
+    assert r.status_code == 200, r.text
+    task_id = r.json()["task_id"]
+    # Creator cancel via REST stays CONFIRM.
     r3 = hub.post(f"/tasks/{task_id}/status", headers=MUSE_REST,
                   json={"status": "cancelled"})
     assert r3.status_code == 403, r3.text
@@ -326,13 +318,20 @@ def test_f3_rest_agent_urgent_and_cancel_gated(hub):
         "level": "urgent"}).status_code == 200
 
 
-def test_f3_rest_blackboard_mention_downgrades(hub):
+def test_f3_rest_blackboard_mention_urgent_no_approval(hub):
     r = hub.post("/blackboard", headers=MUSE_REST, json={
         "content": "rest mention", "title": "t", "kind": "fact",
         "mentions": ["wuse"]})
     assert r.status_code == 200, r.text
-    assert r.json()["policy_downgraded_to"] == "normal"
-    assert r.json()["approval_id"]
+    body = r.json()
+    assert "policy_downgraded_to" not in body, body
+    assert "approval_id" not in body, body
+    assert body["dispatched_tasks"], body
+    task = body["dispatched_tasks"][0]
+    levels = [d["level"] for d in storage.watch_deliveries(
+        "tenant-a", task["agent_id"], since=0, limit=50)
+        if d.get("task_id") == task["task_id"]]
+    assert levels and all(l == "urgent" for l in levels), levels
 
 
 def test_f3_f5_emergency_stop_covers_rest_agent_writes(hub, monkeypatch):
@@ -443,7 +442,6 @@ def test_f8_invalid_status_never_burns_grant(hub):
     assert _approval(hub, approval_id)["used"] == 1
 
 
-@pytest.mark.skip(reason="owner 2026-12-19: internal comms/dispatch no longer approval-gated")
 def test_f6r_surrogate_approval_payloads_never_500(hub):
     # F6r (PR310 round 6): a lone surrogate reaching payload_target's
     # strict UTF-8 encode crashed approval-gated REST calls with an
@@ -482,10 +480,10 @@ def test_f6r_surrogate_approval_payloads_never_500(hub):
         r = raw_post("/fleet/tasks", MUSE_REST, {
             "task_id": f"T-F6R-{i}", "title": "urgent fleet",
             "level": "urgent", **six, **poison})
-        assert r.status_code == 403, r.text
-        assert r.json()["detail"]["error"] == "approval_required"
+        # Fleet dispatch is ALLOW now: never a surrogate 500.
+        assert r.status_code != 500, r.text
 
-    # Urgent send_message with surrogate payload text: 403, not 500.
+    # Urgent send_message with surrogate payload text: 200, not 500.
     r = hub.post("/tasks", headers=ADMIN, json={
         "agent_id": "muse", "title": "f6r host", "level": "normal"})
     assert r.status_code == 200, r.text
@@ -494,8 +492,7 @@ def test_f6r_surrogate_approval_payloads_never_500(hub):
         "sender_agent_id": "muse", "recipient_agent_id": "wuse",
         "event_type": "reply", "level": "urgent",
         "payload": {"text": f"hi{lone}there"}})
-    assert r.status_code == 403, r.text
-    assert r.json()["detail"]["error"] == "approval_required"
+    assert r.status_code == 200, r.text
 
     # Agent cancel with surrogate reason: 403, not 500.
     r = hub.post("/tasks", headers=MUSE_REST, json={
@@ -508,7 +505,6 @@ def test_f6r_surrogate_approval_payloads_never_500(hub):
     assert r.json()["detail"]["error"] == "approval_required"
 
 
-@pytest.mark.skip(reason="owner 2026-12-19: internal comms/dispatch no longer approval-gated")
 def test_f6r_residual_granted_spends_surrogate_payloads(hub):
     # F6r-residual (PR310 round 7): the ungranted step answered 403,
     # but granted spends then persisted/returned the raw surrogate:
@@ -525,7 +521,7 @@ def test_f6r_residual_granted_spends_surrogate_payloads(hub):
                                        "Content-Type": "application/json"},
                         content=json.dumps(payload).encode("utf-8"))
 
-    # Urgent send_message granted spend: 200, degraded text, list 200.
+    # Urgent send_message: ALLOW now, direct 200, degraded, list 200.
     r = hub.post("/tasks", headers=ADMIN, json={
         "agent_id": "muse", "title": "f6r-residual host",
         "level": "normal"})
@@ -536,20 +532,8 @@ def test_f6r_residual_granted_spends_surrogate_payloads(hub):
            "payload": {"text": f"hi{lone}there",
                        "nested": {f"k{lone}": [f"v{lone}"]}}}
     r = raw_post(f"/tasks/{task_id}/messages", MUSE_REST, msg)
-    assert r.status_code == 403, r.text
-    approval_id = r.json()["detail"]["approval_id"]
-    _grant(hub, approval_id)
-    # Binding unchanged: mutated payload spend refused, grant intact.
-    mutated = {**msg, "payload": {"text": "different"},
-               "approval_id": approval_id}
-    r = raw_post(f"/tasks/{task_id}/messages", MUSE_REST, mutated)
-    assert r.status_code == 403, r.text
-    assert _approval(hub, approval_id)["used"] == 0
-    r = raw_post(f"/tasks/{task_id}/messages", MUSE_REST,
-                 {**msg, "approval_id": approval_id})
     assert r.status_code == 200, r.text
     assert r.json()["message"]["payload"]["text"] == f"hi{fffd}there"
-    assert _approval(hub, approval_id)["used"] == 1
     r = hub.get(f"/tasks/{task_id}/messages", headers=ADMIN)
     assert r.status_code == 200, r.text
     texts = [m["payload"].get("text") for m in r.json()]
@@ -780,7 +764,6 @@ def test_f6r_residual_surrogate_variant_matrix(hub):
     assert fffd.encode("utf-8") in blob
 
 
-@pytest.mark.skip(reason="owner 2026-12-19: internal comms/dispatch no longer approval-gated")
 def test_f6r_phase2_storage_boundary_variant_matrix(hub):
     # F6r-residual phase 2 (PR310 round 8): the task-creation storage
     # boundary was still raw -- MCP send_task surrogate title/body
@@ -808,19 +791,13 @@ def test_f6r_phase2_storage_boundary_variant_matrix(hub):
         result = r.json()["result"]
         return result["isError"], json.loads(result["content"][0]["text"])
 
-    # 1. MCP send_task urgent granted spend, surrogate title/body/
-    # criteria: executes once, task created degraded, grant spent
-    # exactly once (not burned by a codec crash + retry refused).
+    # 1. MCP send_task urgent (ALLOW now), surrogate title/body/
+    # criteria: executes once, task created degraded, no codec crash.
     args = {"agent_id": "wuse", "title": f"phase2{lone}task",
             "body": f"body{low}text", "level": "urgent",
             "acceptance_criteria": f"crit{lone}eria"}
     err, payload = raw_call("send_task", args)
-    assert err is True and payload["error"] == "approval_required", payload
-    approval_id = payload["approval_id"]
-    _grant(hub, approval_id)
-    err, payload = raw_call("send_task", {**args, "approval_id": approval_id})
     assert err is False, payload
-    assert _approval(hub, approval_id)["used"] == 1
     assert f"phase2{fffd}task" in _task_titles(hub)
     r = hub.get("/tasks", headers=ADMIN)
     assert r.status_code == 200, r.text

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:octopus/core/api_client.dart';
@@ -22,6 +23,10 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 class _FakeApiClient extends ApiClient {
+  @override
+  Future<BootstrapSnapshot> fetchBootstrap() async =>
+      const BootstrapSnapshot();
+
   _FakeApiClient() : super(authStore: AuthStore());
 
   @override
@@ -340,6 +345,30 @@ class _UnpaidFakeApiClient extends _FakeApiClient {
 }
 
 /// P0 任务板: 一个待审任务、一个租约中任务、两行心跳 (一行超时)、一张操作卡。
+class _MixedApprovalsFakeApiClient extends _FakeApiClient {
+  @override
+  Future<List<Approval>> listApprovals() async {
+    return <Approval>[
+      Approval(
+        approvalId: 'ap-pending',
+        operation: 'budget.limit.set',
+        target: 'tenant-1',
+        status: 'pending',
+        requestedBy: 'agent-a',
+        createdAt: DateTime.utc(2026, 12, 7, 7, 0),
+      ),
+      Approval(
+        approvalId: 'ap-granted',
+        operation: 'already.granted.op',
+        target: 'tenant-1',
+        status: 'granted',
+        requestedBy: 'agent-a',
+        createdAt: DateTime.utc(2026, 12, 7, 6, 0),
+      ),
+    ];
+  }
+}
+
 class _FleetFakeApiClient extends _FakeApiClient {
   Map<String, dynamic>? createdFleet;
   String? reviewedTask;
@@ -654,6 +683,56 @@ class _CreateConnectorFakeApiClient extends _FakeApiClient {
 class _FakeAuthStore extends AuthStore {
   @override
   Future<String?> readTenantId() async => 'tenant-1';
+}
+
+
+/// PR #341 B-TEST-R4: SSE 页面接线实测用的假流与计数 client。
+/// 事件经页面自己的 listen -> _scheduleRefresh, 断言先失效缓存
+/// 再触发刷新重拉, 不是直调 invalidateGetCache。
+class _FakeEventStream extends EventStream {
+  _FakeEventStream() : super(authStore: AuthStore());
+
+  final StreamController<HubEvent> controller =
+      StreamController<HubEvent>.broadcast();
+
+  @override
+  Stream<HubEvent> get events => controller.stream;
+
+  @override
+  Stream<EventStreamStatus> get status =>
+      const Stream<EventStreamStatus>.empty();
+
+  @override
+  void connect({List<String>? tasks, int? since}) {}
+
+  @override
+  Future<void> dispose() async {
+    await controller.close();
+  }
+}
+
+class _SseCountingApiClient extends _FakeApiClient {
+  int invalidateCount = 0;
+  int listAgentsCount = 0;
+  int listApprovalsCount = 0;
+
+  @override
+  void invalidateGetCache() {
+    invalidateCount++;
+    super.invalidateGetCache();
+  }
+
+  @override
+  Future<List<Agent>> listAgents() {
+    listAgentsCount++;
+    return super.listAgents();
+  }
+
+  @override
+  Future<List<Approval>> listApprovals() {
+    listApprovalsCount++;
+    return super.listApprovals();
+  }
 }
 
 // Agents 页目录变高后底部内容在默认首屏外, 相关测试用高视口一屏看全。
@@ -1190,6 +1269,21 @@ void main() {
     expect(find.text('暂无审批'), findsOneWidget);
   });
 
+  testWidgets('ApprovalsPage defaults to pending tab on entry',
+      (WidgetTester tester) async {
+    await tester.pumpWidget(
+        _wrap(const ApprovalsPage(), _MixedApprovalsFakeApiClient()));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 200));
+    // 默认待处理: 只见 pending 项, 已批准项不在列表里。
+    expect(find.text('budget.limit.set'), findsOneWidget);
+    expect(find.text('already.granted.op'), findsNothing);
+    // 切到全部后两项都在, tab 切换仍可用。
+    await tester.tap(find.text('全部'));
+    await tester.pump();
+    expect(find.text('already.granted.op'), findsOneWidget);
+  });
+
   testWidgets('BudgetPage renders summary cards', (WidgetTester tester) async {
     final fakeClient = _FakeApiClient();
     await tester.pumpWidget(
@@ -1517,5 +1611,49 @@ void main() {
     expect(find.text('console'), findsNothing);
     expect(find.text('orchestrator'), findsNothing);
     expect(find.text('worker'), findsNothing);
+  });
+
+  testWidgets('SSE 接线 agents: 事件先失效缓存再刷新重拉 (B-TEST-R4)',
+      (WidgetTester tester) async {
+    _tallView(tester);
+    final _SseCountingApiClient client = _SseCountingApiClient();
+    final _FakeEventStream stream = _FakeEventStream();
+    addTearDown(stream.dispose);
+    await tester.pumpWidget(
+        _wrap(AgentsPage(eventStream: stream), client));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 200));
+    final int agentsBefore = client.listAgentsCount;
+    expect(agentsBefore, greaterThanOrEqualTo(1));
+    expect(client.invalidateCount, 0);
+    stream.controller
+        .add(const HubEvent(type: 'agent.updated', data: <String, dynamic>{}));
+    await tester.pump();
+    // Invalidation happens on the event, before the debounce fires.
+    expect(client.invalidateCount, greaterThanOrEqualTo(1));
+    await tester.pump(const Duration(milliseconds: 350));
+    await tester.pump(const Duration(milliseconds: 200));
+    expect(client.listAgentsCount, greaterThan(agentsBefore));
+  });
+
+  testWidgets('SSE 接线 approvals: 事件先失效缓存再刷新重拉 (B-TEST-R4)',
+      (WidgetTester tester) async {
+    final _SseCountingApiClient client = _SseCountingApiClient();
+    final _FakeEventStream stream = _FakeEventStream();
+    addTearDown(stream.dispose);
+    await tester.pumpWidget(
+        _wrap(ApprovalsPage(eventStream: stream), client));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 200));
+    final int approvalsBefore = client.listApprovalsCount;
+    expect(approvalsBefore, greaterThanOrEqualTo(1));
+    expect(client.invalidateCount, 0);
+    stream.controller.add(const HubEvent(
+        type: 'approval.requested', data: <String, dynamic>{}));
+    await tester.pump();
+    expect(client.invalidateCount, greaterThanOrEqualTo(1));
+    await tester.pump(const Duration(milliseconds: 350));
+    await tester.pump(const Duration(milliseconds: 200));
+    expect(client.listApprovalsCount, greaterThan(approvalsBefore));
   });
 }

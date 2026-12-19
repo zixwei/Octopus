@@ -22,6 +22,7 @@ import '../core/third_party_connectors.dart';
 import '../core/tunnel.dart';
 import '../core/vendor_logos.dart';
 import '../theme/app_theme.dart';
+import '../widgets/chat_bubble_row.dart';
 import '../widgets/password_field.dart';
 import 'global_board_pane.dart';
 import 'group_chat_pane.dart';
@@ -390,6 +391,8 @@ class _AgentsPageState extends ConsumerState<AgentsPage> {
   }
 
   void _scheduleRefresh() {
+    // SSE event = server state changed; cached GETs are stale.
+    ref.read(apiClientProvider).invalidateGetCache();
     _refreshDebounce?.cancel();
     _refreshDebounce = Timer(const Duration(milliseconds: 300), () {
       if (!mounted) return;
@@ -406,16 +409,15 @@ class _AgentsPageState extends ConsumerState<AgentsPage> {
     }
     try {
       final ApiClient api = ref.read(apiClientProvider);
-      final List<Object> results = await Future.wait<Object>(<Future<Object>>[
-        api.listAgents(),
-        api.listTasks(),
-        api.listApprovals(),
-      ]);
+      // B4-R3: bootstrap 单次短超时探针与 listApprovals 并发
+      // (同一 Future.wait), 分区为 null 逐区回退单端点;
+      // Hub 不可达时批准列表与回退不被探针重试链拖住。
+      final AgentsHomeData home = await api.loadAgentsHome();
       if (!mounted) return;
       setState(() {
-        _agents = results[0] as List<Agent>;
-        _tasks = results[1] as List<TaskItem>;
-        _approvals = results[2] as List<Approval>;
+        _agents = home.agents;
+        _tasks = home.tasks;
+        _approvals = home.approvals;
         _loading = false;
         _error = null;
         _refreshTick++;
@@ -2784,6 +2786,8 @@ class _ConversationPaneState extends ConsumerState<_ConversationPane> {
                       children: <Widget>[
                         for (final TaskMessage m in _messages)
                           _MessageBubble(
+                            teammateVendor: widget.vendor,
+                            teammateName: name,
                             message: m,
                             fromUser: m.senderAgentId == 'console',
                           ),
@@ -2934,8 +2938,10 @@ class _LocalSendBubble extends StatelessWidget {
     return Align(
       alignment: Alignment.centerRight,
       child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 520),
-        child: Container(
+        constraints: const BoxConstraints(maxWidth: 560),
+        child: ChatBubbleRow(
+          isOwn: true,
+          child: Container(
           margin: const EdgeInsets.only(bottom: AppSpacing.sm),
           padding: const EdgeInsets.all(AppSpacing.md),
           decoration: BoxDecoration(
@@ -2979,6 +2985,7 @@ class _LocalSendBubble extends StatelessWidget {
                 ],
               ),
             ],
+          ),
           ),
         ),
       ),
@@ -3038,10 +3045,16 @@ class _PendingReplyHint extends StatelessWidget {
 /// 消息气泡: 正文取 payload.text, 其余字段按 Hub 返回原样列出;
 /// 步骤数 / 时长: Hub meta 字段 (真实计数), 无 meta 不显示。
 class _MessageBubble extends StatelessWidget {
-  const _MessageBubble({required this.message, required this.fromUser});
+  const _MessageBubble(
+      {required this.message,
+      required this.fromUser,
+      this.teammateVendor,
+      this.teammateName = ''});
 
   final TaskMessage message;
   final bool fromUser;
+  final String? teammateVendor;
+  final String teammateName;
 
   @override
   Widget build(BuildContext context) {
@@ -3054,8 +3067,14 @@ class _MessageBubble extends StatelessWidget {
     return Align(
       alignment: fromUser ? Alignment.centerRight : Alignment.centerLeft,
       child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 520),
-        child: Container(
+        constraints: const BoxConstraints(maxWidth: 560),
+        child: ChatBubbleRow(
+          isOwn: fromUser,
+          teammateVendor: teammateVendor,
+          teammateName: teammateName.isEmpty
+              ? message.senderAgentId
+              : teammateName,
+          child: Container(
           margin: const EdgeInsets.only(bottom: AppSpacing.sm),
           padding: const EdgeInsets.all(AppSpacing.md),
           decoration: BoxDecoration(
@@ -3085,6 +3104,7 @@ class _MessageBubble extends StatelessWidget {
               if (!fromUser && message.metaLine != null)
                 Text(message.metaLine!, style: theme.textTheme.labelMedium),
             ],
+          ),
           ),
         ),
       ),

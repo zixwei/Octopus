@@ -49,6 +49,10 @@ final GroupChat _normal = GroupChat(
 );
 
 class _GroupFakeApiClient extends ApiClient {
+  @override
+  Future<BootstrapSnapshot> fetchBootstrap() async =>
+      const BootstrapSnapshot();
+
 
   @override
   Future<List<ProjectItem>> listProjects({bool includeArchived = false}) async => const <ProjectItem>[];

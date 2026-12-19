@@ -1,7 +1,10 @@
 import 'dart:convert';
+import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:crypto/crypto.dart';
 import 'package:dio/dio.dart';
+import 'package:dio/io.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import 'auth_store.dart';
@@ -14,6 +17,28 @@ final Provider<ApiClient> apiClientProvider = Provider<ApiClient>(
   (ref) => ApiClient(authStore: ref.watch(authStoreProvider)),
 );
 
+/// /bootstrap 首屏快照: 任一分区可为 null (服务端降级或形状
+/// 不对), 调用方对 null 分区回退单端点。
+class BootstrapSnapshot {
+  const BootstrapSnapshot({this.agents, this.tasks, this.groupChats, this.needsYou});
+  final List<Agent>? agents;
+  final List<TaskItem>? tasks;
+  final List<GroupChat>? groupChats;
+  final Map<String, dynamic>? needsYou;
+}
+
+/// Agents 首屏三区结果 (bootstrap 探针 + approvals 并发, 分区回退后)。
+class AgentsHomeData {
+  const AgentsHomeData({
+    required this.agents,
+    required this.tasks,
+    required this.approvals,
+  });
+  final List<Agent> agents;
+  final List<TaskItem> tasks;
+  final List<Approval> approvals;
+}
+
 /// 对 Dio 的统一封装: 自动附加租户密钥、超时控制、错误映射。
 class ApiClient {
   ApiClient({
@@ -21,7 +46,17 @@ class ApiClient {
     Dio? dio,
     List<Duration> retryDelays = defaultRetryDelays,
   })  : _authStore = authStore,
-        _dio = dio ?? Dio(),
+        // B1: cascade must bind to the default Dio only, never to an
+        // injected one (tests). B6 invariant: client idleTimeout
+        // (60s) < server uvicorn timeout-keep-alive (75s), so the
+        // client never reuses a connection the server already closed.
+        _dio = dio ??
+            (Dio()
+              ..httpClientAdapter = IOHttpClientAdapter(
+                createHttpClient: () => HttpClient()
+                  ..idleTimeout = const Duration(seconds: 60)
+                  ..maxConnectionsPerHost = 6,
+              )),
         _retryDelays = retryDelays {
     _dio.options.connectTimeout = AppConfig.connectTimeout;
     _dio.options.receiveTimeout = AppConfig.receiveTimeout;
@@ -43,12 +78,142 @@ class ApiClient {
   final Dio _dio;
   final List<Duration> _retryDelays;
 
+  /// GET 短缓存 + 在途去重: 首屏多处同时拉同一接口只发一次,
+  /// 5 秒内重复读直接用缓存; 任何写操作清缓存。
+  static const Duration _getCacheTtl = Duration(seconds: 5);
+  final Map<String, Future<dynamic>> _inFlightGets =
+      <String, Future<dynamic>>{};
+  final Map<String, ({dynamic data, DateTime expiresAt})> _getCache =
+      <String, ({dynamic data, DateTime expiresAt})>{};
+
+  /// Single invalidation pipeline: every write (and Hub switch,
+  /// via hubUrl in the key) bumps generation and drops the
+  /// in-flight map. A GET started before a write may still
+  /// complete for its original caller, but never refills the
+  /// cache and is never joined by post-write readers. Dropping
+  /// the map does not cancel old futures; a duplicate concurrent
+  /// request is the accepted cost.
+  int _cacheGeneration = 0;
+
+  void _invalidateGetCache() {
+    _cacheGeneration++;
+    _getCache.clear();
+    _inFlightGets.clear();
+  }
+
+  /// SSE 事件到达时调用: 事件意味着服务端状态已变, 缓存必须
+  /// 失效, 否则事件触发的刷新会读到事件前数据。
+  void invalidateGetCache() => _invalidateGetCache();
+
+  /// B2-R3d: (hubUrl, tenantKey) 只捕获一次, 经 Options.extra 传给
+  /// _onRequest, 组键与发请求用同一快照。组键后切档案, 请求仍按
+  /// 捕获时的档案发, 响应按同档案的键落地, 不毒化异档案作用域。
+  static const String _kSnapshotHubUrl = 'octopus.snapshot.hubUrl';
+  static const String _kSnapshotTenantKey = 'octopus.snapshot.tenantKey';
+
+  Options _snapshotOptions(String hubUrl, String? tenantKey) {
+    return Options(extra: <String, dynamic>{
+      _kSnapshotHubUrl: hubUrl,
+      _kSnapshotTenantKey: tenantKey,
+    });
+  }
+
+  /// Deep copy via JSON round-trip; null when not JSON-encodable
+  /// (such payloads bypass the cache entirely).
+  dynamic _deepCopy(dynamic data) {
+    try {
+      return jsonDecode(jsonEncode(data));
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<dynamic> _cachedGetData(
+    String path,
+    Map<String, dynamic>? queryParameters,
+    Future<dynamic> Function(Options options) load,
+  ) async {
+    // C1 capture discipline: scope + generation captured after the
+    // credential reads, before load() issues the server read.
+    final String hubUrl = await _authStore.readHubUrl();
+    final String? tenantKey = await _authStore.readTenantKey();
+    if (hubUrl.trim().isEmpty || tenantKey == null || tenantKey.isEmpty) {
+      // Mid profile-switch: bypass cache read/write; F1 gate in
+      // _onRequest rejects on this same empty snapshot, so a
+      // profile that becomes ready a microtask later cannot make
+      // this call read or fill another profile's cache.
+      return load(_snapshotOptions(hubUrl, tenantKey));
+    }
+    final String scope =
+        sha256.convert(utf8.encode(tenantKey)).toString();
+    final List<String> qkeys = (queryParameters?.keys.toList() ?? <String>[])
+      ..sort();
+    final String key;
+    try {
+      // C7: whole key JSON-encoded, no separator joins.
+      key = jsonEncode(<String, dynamic>{
+        'hub': hubUrl,
+        'scope': scope,
+        'path': path,
+        'query': <String, dynamic>{
+          for (final String k in qkeys) k: queryParameters![k],
+        },
+      });
+    } catch (_) {
+      // Unencodable query value bypasses cache, snapshot still applies.
+      return load(_snapshotOptions(hubUrl, tenantKey));
+    }
+    final int generation = _cacheGeneration;
+    final ({dynamic data, DateTime expiresAt})? hit = _getCache[key];
+    if (hit != null) {
+      if (DateTime.now().isBefore(hit.expiresAt)) {
+        return _deepCopy(hit.data);
+      }
+      _getCache.remove(key); // expired: evict
+    }
+    final Future<dynamic>? pending = _inFlightGets[key];
+    if (pending != null) {
+      // Joiners get their own deep copy (C3).
+      return pending.then((dynamic d) => _deepCopy(d) ?? d);
+    }
+    late final Future<dynamic> future;
+    future = load(_snapshotOptions(hubUrl, tenantKey)).then((dynamic data) {
+      final dynamic copy = _deepCopy(data);
+      if (copy != null && generation == _cacheGeneration) {
+        // C3: capacity 128, oldest-first eviction.
+        while (_getCache.length >= 128) {
+          _getCache.remove(_getCache.keys.first);
+        }
+        _getCache[key] =
+            (data: copy, expiresAt: DateTime.now().add(_getCacheTtl));
+      }
+      return data;
+    }).whenComplete(() {
+      if (identical(_inFlightGets[key], future)) {
+        _inFlightGets.remove(key);
+      }
+    });
+    _inFlightGets[key] = future;
+    return future;
+  }
+
   Future<void> _onRequest(
     RequestOptions options,
     RequestInterceptorHandler handler,
   ) async {
-    final String hubUrl = await _authStore.readHubUrl();
-    final String? tenantKey = await _authStore.readTenantKey();
+    // B2-R3d: a caller that already captured credentials for cache
+    // keying passes the same snapshot via extra; never re-read the
+    // store here, or a profile switch between keying and sending
+    // would land the new profile's data under the old profile's key.
+    final Map<String, dynamic> extra = options.extra;
+    final bool hasSnapshot = extra.containsKey(_kSnapshotHubUrl) &&
+        extra.containsKey(_kSnapshotTenantKey);
+    final String hubUrl = hasSnapshot
+        ? (extra[_kSnapshotHubUrl] as String? ?? '')
+        : await _authStore.readHubUrl();
+    final String? tenantKey = hasSnapshot
+        ? extra[_kSnapshotTenantKey] as String?
+        : await _authStore.readTenantKey();
     if (hubUrl.trim().isEmpty || tenantKey == null || tenantKey.isEmpty) {
       // F1: Hub 未就绪或正切账号 (凭据被档案 gate 扣住) 时
       // 不发请求, 免得新账号流量落到上一个账号的 Hub。
@@ -69,22 +234,38 @@ class ApiClient {
     String path, {
     Map<String, dynamic>? queryParameters,
   }) async {
-    final Response<dynamic> response = await _request(
-      () => _dio.get<dynamic>(path, queryParameters: queryParameters),
-      retryable: true,
+    final dynamic data = await _cachedGetData(
+      path,
+      queryParameters,
+      (Options options) async {
+        final Response<dynamic> response = await _request(
+          () => _dio.get<dynamic>(path,
+              queryParameters: queryParameters, options: options),
+          retryable: true,
+        );
+        return response.data;
+      },
     );
-    return asJsonMap(response.data);
+    return asJsonMap(data);
   }
 
   Future<List<dynamic>> getList(
     String path, {
     Map<String, dynamic>? queryParameters,
   }) async {
-    final Response<dynamic> response = await _request(
-      () => _dio.get<dynamic>(path, queryParameters: queryParameters),
-      retryable: true,
+    final dynamic data = await _cachedGetData(
+      path,
+      queryParameters,
+      (Options options) async {
+        final Response<dynamic> response = await _request(
+          () => _dio.get<dynamic>(path,
+              queryParameters: queryParameters, options: options),
+          retryable: true,
+        );
+        return response.data;
+      },
     );
-    return asJsonList(response.data);
+    return asJsonList(data);
   }
 
   Future<Map<String, dynamic>> post(
@@ -92,11 +273,18 @@ class ApiClient {
     Object? data,
     bool retryable = false,
   }) async {
-    final Response<dynamic> response = await _request(
-      () => _dio.post<dynamic>(path, data: data),
-      retryable: retryable,
-    );
-    return asJsonMap(response.data);
+    _invalidateGetCache();
+    try {
+      final Response<dynamic> response = await _request(
+        () => _dio.post<dynamic>(path, data: data),
+        retryable: retryable,
+      );
+      return asJsonMap(response.data);
+    } finally {
+      // Write-complete bump: a GET issued mid-write captured the
+      // new generation but may hold pre-write server state.
+      _invalidateGetCache();
+    }
   }
 
   Future<Map<String, dynamic>> put(
@@ -104,11 +292,18 @@ class ApiClient {
     Object? data,
     bool retryable = false,
   }) async {
-    final Response<dynamic> response = await _request(
-      () => _dio.put<dynamic>(path, data: data),
-      retryable: retryable,
-    );
-    return asJsonMap(response.data);
+    _invalidateGetCache();
+    try {
+      final Response<dynamic> response = await _request(
+        () => _dio.put<dynamic>(path, data: data),
+        retryable: retryable,
+      );
+      return asJsonMap(response.data);
+    } finally {
+      // Write-complete bump: a GET issued mid-write captured the
+      // new generation but may hold pre-write server state.
+      _invalidateGetCache();
+    }
   }
 
   Future<Map<String, dynamic>> patch(
@@ -116,22 +311,121 @@ class ApiClient {
     Object? data,
     bool retryable = false,
   }) async {
-    final Response<dynamic> response = await _request(
-      () => _dio.patch<dynamic>(path, data: data),
-      retryable: retryable,
-    );
-    return asJsonMap(response.data);
+    _invalidateGetCache();
+    try {
+      final Response<dynamic> response = await _request(
+        () => _dio.patch<dynamic>(path, data: data),
+        retryable: retryable,
+      );
+      return asJsonMap(response.data);
+    } finally {
+      // Write-complete bump: a GET issued mid-write captured the
+      // new generation but may hold pre-write server state.
+      _invalidateGetCache();
+    }
   }
 
   Future<Map<String, dynamic>> delete(
     String path, {
     bool retryable = false,
   }) async {
-    final Response<dynamic> response = await _request(
-      () => _dio.delete<dynamic>(path),
-      retryable: retryable,
+    _invalidateGetCache();
+    try {
+      final Response<dynamic> response = await _request(
+        () => _dio.delete<dynamic>(path),
+        retryable: retryable,
+      );
+      return asJsonMap(response.data);
+    } finally {
+      _invalidateGetCache();
+    }
+  }
+
+  /// B4-R3: bootstrap 是探针, 不是必经之路。单次尝试不重试,
+  /// connect/send/receive 全压到短超时; Hub 不可达时探针快速
+  /// 失败, 调用方逐区回退单端点, 不被重试链 (退避+长超时) 拖住。
+  static const Duration bootstrapProbeTimeout = Duration(seconds: 5);
+
+  /// GET /bootstrap: 首屏四分区一次拿齐; 分区为 null/形状不对
+  /// 时该分区返回 null, 调用方回退单端点, 不整包失败。
+  Future<BootstrapSnapshot> fetchBootstrap() async {
+    final dynamic raw = await _cachedGetData(
+      '/bootstrap',
+      null,
+      (Options options) async {
+        final Response<dynamic> response = await _request(
+          () => _dio.get<dynamic>(
+            '/bootstrap',
+            options: Options(
+              extra: options.extra,
+              connectTimeout: bootstrapProbeTimeout,
+              sendTimeout: bootstrapProbeTimeout,
+              receiveTimeout: bootstrapProbeTimeout,
+            ),
+          ),
+          retryable: false,
+        );
+        return response.data;
+      },
     );
-    return asJsonMap(response.data);
+    final Map<String, dynamic> data = asJsonMap(raw);
+    List<T>? section<T>(String name, T Function(Map<String, dynamic>) parse) {
+      try {
+        final dynamic raw = data[name];
+        if (raw is! List) return null;
+        return raw.map((dynamic e) => parse(_asListItem(e))).toList();
+      } catch (_) {
+        return null;
+      }
+    }
+
+    final dynamic needs = data['needs_you'];
+    return BootstrapSnapshot(
+      agents: section<Agent>('agents', Agent.fromJson),
+      tasks: section<TaskItem>('tasks', TaskItem.fromJson),
+      groupChats: section<GroupChat>('group_chats', GroupChat.fromJson),
+      needsYou: needs is Map ? Map<String, dynamic>.from(needs) : null,
+    );
+  }
+
+  /// Agents 首屏加载 (B4-R3): bootstrap 探针与 listApprovals
+  /// 并入同一 Future.wait 并发, 探针失败/超时只让分区为 null,
+  /// agents/tasks 再逐区回退单端点 (两区回退彼此并发)。
+  /// [probeTimeout] 是探针的等待上限: 到期即按 null 分区回退,
+  /// 不等底层请求; 底层单次短超时请求晚到只回填缓存 (代数与
+  /// 作用域校验照常), 晚到错误已被 onError 吞掉不外抛。
+  Future<AgentsHomeData> loadAgentsHome({
+    Duration probeTimeout = bootstrapProbeTimeout,
+  }) async {
+    Future<BootstrapSnapshot?> probe() {
+      return fetchBootstrap()
+          .then<BootstrapSnapshot?>(
+            (BootstrapSnapshot s) => s,
+            onError: (Object _) => null,
+          )
+          .timeout(probeTimeout, onTimeout: () => null);
+    }
+
+    final List<Object?> first = await Future.wait<Object?>(
+      <Future<Object?>>[probe(), listApprovals()],
+    );
+    final BootstrapSnapshot? boot = first[0] as BootstrapSnapshot?;
+    final List<Approval> approvals = first[1]! as List<Approval>;
+    final List<Object> sections = await Future.wait<Object>(
+      <Future<Object>>[
+        boot?.agents != null
+            ? Future<List<Agent>>.value(boot!.agents)
+            : listAgents(),
+        boot?.tasks != null
+            ? Future<List<TaskItem>>.value(boot!.tasks)
+            : listTasks(),
+      ],
+    );
+    return AgentsHomeData(
+      agents: sections[0] as List<Agent>,
+      tasks: sections[1] as List<TaskItem>,
+      approvals: approvals,
+    );
   }
 
   /// 类型化接口: Agents 与连接器。
@@ -569,24 +863,33 @@ class ApiClient {
     required String contentType,
     String? projectId,
   }) async {
-    final Response<dynamic> response = await _request(
-      () => _dio.post<dynamic>(
-        '/files',
-        queryParameters: <String, dynamic>{
-          'name': name,
-          if (projectId != null && projectId.isNotEmpty)
-            'project_id': projectId,
-        },
-        data: Stream<List<int>>.fromIterable(<List<int>>[bytes]),
-        options: Options(
-          headers: <String, dynamic>{
-            Headers.contentLengthHeader: bytes.length,
+    _invalidateGetCache();
+    try {
+      final Response<dynamic> response = await _request(
+        () => _dio.post<dynamic>(
+          '/files',
+          queryParameters: <String, dynamic>{
+            'name': name,
+            if (projectId != null && projectId.isNotEmpty)
+              'project_id': projectId,
           },
-          contentType: contentType,
+          data: Stream<List<int>>.fromIterable(<List<int>>[bytes]),
+          options: Options(
+            headers: <String, dynamic>{
+              Headers.contentLengthHeader: bytes.length,
+            },
+            contentType: contentType,
+          ),
         ),
-      ),
-    );
-    return SharedFile.fromJson(asJsonMap(response.data));
+      );
+      return SharedFile.fromJson(asJsonMap(response.data));
+    } finally {
+      // B2-R3c: completion advance in finally, same as
+      // deleteSharedFile. An upload that throws may still have
+      // been accepted server-side; a GET issued mid-upload must
+      // not keep serving pre-upload state after the failure.
+      _invalidateGetCache();
+    }
   }
 
   /// POST /files/url: 网页材料按 URL 导入 (Hub 只存链接不抓取)。
@@ -630,9 +933,14 @@ class ApiClient {
 
   /// DELETE /files/{id}: 删元数据 + 字节。
   Future<void> deleteSharedFile(String fileId) async {
-    await _request(
-      () => _dio.delete<dynamic>('/files/${_enc(fileId)}'),
-    );
+    _invalidateGetCache();
+    try {
+      await _request(
+        () => _dio.delete<dynamic>('/files/${_enc(fileId)}'),
+      );
+    } finally {
+      _invalidateGetCache();
+    }
   }
 
   /// 共享记忆库 (docs/shared-memory.md): 程序端用租户 key 管理三层;
@@ -750,6 +1058,35 @@ class ApiClient {
       data: <String, dynamic>{'reason': reason},
     );
     return Approval.fromJson(data);
+  }
+
+  /// 始终允许: 批准这一项并给同一申请人+动作类型设持久授权。
+  Future<Approval> alwaysAllowApproval(String approvalId) async {
+    final Map<String, dynamic> data = await post(
+      '/approvals/${_enc(approvalId)}/always-allow',
+      data: <String, dynamic>{},
+    );
+    return Approval.fromJson(asJsonMap(data['approval']));
+  }
+
+  /// 始终允许授权列表。老 Hub 没有这条路由 (404) 时返回空,
+  /// 权限页照常显示其余内容。
+  Future<List<ApprovalGrant>> listApprovalGrants() async {
+    try {
+      final Map<String, dynamic> data = await get('/approval-grants');
+      final List<dynamic> grants =
+          data['grants'] is List ? data['grants'] as List<dynamic> : <dynamic>[];
+      return grants
+          .map((dynamic item) => ApprovalGrant.fromJson(asJsonMap(item)))
+          .toList();
+    } on ApiException catch (e) {
+      if (e.statusCode == 404) return <ApprovalGrant>[];
+      rethrow;
+    }
+  }
+
+  Future<void> revokeApprovalGrant(String grantId) async {
+    await delete('/approval-grants/${_enc(grantId)}');
   }
 
   /// P0 舰队协调: 心跳表、租约、待审任务、操作卡 (GET /fleet/board)。

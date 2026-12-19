@@ -11,6 +11,7 @@ import '../core/errors.dart';
 import '../core/models.dart';
 import '../core/vendor_logos.dart';
 import '../theme/app_theme.dart';
+import '../widgets/chat_bubble_row.dart';
 import '../core/l10n.dart';
 import 'agents_page.dart'
     show LocalSendState, newDispatchKey, taskStatusLabel;
@@ -1195,8 +1196,10 @@ class _GroupLocalSendBubble extends StatelessWidget {
     return Align(
       alignment: Alignment.centerRight,
       child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 520),
-        child: Container(
+        constraints: const BoxConstraints(maxWidth: 560),
+        child: ChatBubbleRow(
+          isOwn: true,
+          child: Container(
           margin: const EdgeInsets.only(bottom: AppSpacing.sm),
           padding: const EdgeInsets.all(AppSpacing.md),
           decoration: BoxDecoration(
@@ -1248,6 +1251,7 @@ class _GroupLocalSendBubble extends StatelessWidget {
               ),
             ],
           ),
+          ),
         ),
       ),
     );
@@ -1290,8 +1294,10 @@ class _GroupEntryView extends StatelessWidget {
       return Align(
         alignment: Alignment.centerRight,
         child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 520),
-          child: Container(
+          constraints: const BoxConstraints(maxWidth: 560),
+          child: ChatBubbleRow(
+            isOwn: true,
+            child: Container(
             margin: const EdgeInsets.only(bottom: AppSpacing.sm),
             padding: const EdgeInsets.all(AppSpacing.md),
             decoration: BoxDecoration(
@@ -1323,6 +1329,7 @@ class _GroupEntryView extends StatelessWidget {
                           ?.copyWith(color: AppColors.statusAmber)),
               ],
             ),
+            ),
           ),
         ),
       );
@@ -1340,16 +1347,11 @@ class _GroupEntryView extends StatelessWidget {
         constraints: const BoxConstraints(maxWidth: 560),
         child: Padding(
           padding: const EdgeInsets.only(bottom: AppSpacing.sm),
-          child: Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: <Widget>[
-              VendorAvatar(
-                  vendor: vendorFor(entry.agentId),
-                  name: entry.displayName,
-                  size: 32),
-              const SizedBox(width: AppSpacing.sm),
-              Flexible(
-                child: Container(
+          child: ChatBubbleRow(
+            isOwn: false,
+            teammateVendor: vendorFor(entry.agentId),
+            teammateName: entry.displayName,
+            child: Container(
                   padding: const EdgeInsets.all(AppSpacing.md),
                   decoration: BoxDecoration(
                     color: AppColors.glassFill(context),
@@ -1388,8 +1390,6 @@ class _GroupEntryView extends StatelessWidget {
                     ],
                   ),
                 ),
-              ),
-            ],
           ),
         ),
       ),

@@ -13,6 +13,7 @@ import '../core/event_stream_fallback.dart';
 import '../core/models.dart';
 import '../theme/app_theme.dart';
 import '../widgets/app_top_bar.dart';
+import '../widgets/chat_bubble_row.dart';
 import 'agents_page.dart' show kSeedAgentIds;
 import 'audit_page.dart';
 import '../core/l10n.dart';
@@ -104,6 +105,7 @@ class _TaskDetailPageState extends ConsumerState<TaskDetailPage> {
   }
 
   void _scheduleRefresh() {
+    ref.read(apiClientProvider).invalidateGetCache();
     _refreshDebounce?.cancel();
     _refreshDebounce = Timer(const Duration(milliseconds: 300), () {
       if (!mounted) return;
@@ -801,8 +803,12 @@ class _TaskDetailPageState extends ConsumerState<TaskDetailPage> {
         return Align(
           alignment: fromUser ? Alignment.centerRight : Alignment.centerLeft,
           child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 560),
-            child: Container(
+            constraints: const BoxConstraints(maxWidth: 600),
+            child: ChatBubbleRow(
+              isOwn: fromUser,
+              teammateVendor: message.senderAgentId,
+              teammateName: message.senderAgentId,
+              child: Container(
               margin: const EdgeInsets.only(bottom: AppSpacing.sm),
               padding: const EdgeInsets.all(AppSpacing.md),
               decoration: BoxDecoration(
@@ -839,6 +845,7 @@ class _TaskDetailPageState extends ConsumerState<TaskDetailPage> {
                   if (!fromUser && message.metaLine != null)
                     Text(message.metaLine!, style: theme.textTheme.labelMedium),
                 ],
+              ),
               ),
             ),
           ),

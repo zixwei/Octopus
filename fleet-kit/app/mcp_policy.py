@@ -416,7 +416,7 @@ def effective_send_task_level(args: dict, caller_agent) -> str:
 
 
 _MENTION_RE = re.compile(
-    r"(?:^|[\s(\[（【，。、：:,;])@([A-Za-z0-9_.-]+|全体)")
+    r"(?:^|[\s(\[（【，。、：:,;])@([A-Za-z0-9_.-]+|全体|所有人)")
 
 
 def text_mentions(text) -> list[str]:
@@ -560,10 +560,13 @@ CONFIRM_TOOLS = frozenset({
 
 def _is_confirm_variant(tool_name: str, args: dict, caller_agent) -> bool:
     if tool_name == "update_task_status":
-        # Exact handler spelling only: "Cancelled" is rejected by the
-        # handler as an unknown status and must never reach the gate
-        # (it would otherwise burn a grant on a call that cannot run).
-        return args.get("status") == "cancelled"
+        # Same normalization pipeline as the handler (_s strips):
+        # " cancelled " executes as a cancel there, so it must gate
+        # here (B3 whitespace bypass). Case variants ("Cancelled")
+        # stay ALLOW: the handler rejects them as unknown status,
+        # zero bypass, and gating them would burn a grant on a call
+        # that cannot run. Non-strings clean to "" (handler rejects).
+        return _clean(args.get("status")) == "cancelled"
     if tool_name == "post_blackboard":
         kind = _clean(args.get("kind")) or "fact"
         return kind == "rule" and args.get("pinned") is True

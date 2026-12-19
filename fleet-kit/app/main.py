@@ -912,6 +912,44 @@ def list_agents(auth=Depends(require_api_key)):
             for agent in registry.list_agents(tenant_id=auth["tenant_id"])]
 
 
+# First-screen aggregate: one request instead of four (agents,
+# group-chats, tasks, needs-you). Tenant auth only, same shapes
+# as the individual endpoints.
+@app.get("/bootstrap")
+def bootstrap(
+    tasks_limit: int = Query(200, ge=1, le=1000),
+    needs_limit: int = Query(50, ge=1, le=200),
+    tenant: dict = Depends(require_tenant_auth),
+):
+    # Partition isolation: one failing section must not 500 the
+    # whole first screen. Failed section -> None + errors[section]
+    # = exception class name only (no message leak). Client falls
+    # back to the single endpoint for a None section.
+    tenant_id = tenant["tenant_id"]
+    agent_id = tenant.get("agent_id")
+    errors: dict[str, str] = {}
+    sections: dict[str, object] = {}
+    builders = {
+        "agents": lambda: [
+            _with_response_tier(tenant_id, agent)
+            for agent in registry.list_agents(tenant_id=tenant_id)
+        ],
+        "group_chats": lambda: group_chat_service.list_chats(
+            tenant_id, agent_id),
+        "tasks": lambda: orchestration.list_tasks(
+            tenant_id, limit=tasks_limit),
+        "needs_you": lambda: room_ops_service.needs_you(
+            tenant_id, limit=needs_limit),
+    }
+    for name, build in builders.items():
+        try:
+            sections[name] = build()
+        except Exception as exc:  # noqa: BLE001 - partition degrade
+            sections[name] = None
+            errors[name] = type(exc).__name__
+    return {**sections, "errors": errors}
+
+
 # --- Tunnel connect codes (docs/tunnel-connect.md) ---
 # The owner (tenant key, from the app) issues a one-time, short-lived
 # code; the external agent redeems it over the tunnel for its own agent
@@ -4087,6 +4125,79 @@ def deny_approval(
     approval_id: str, body: ApprovalDecisionBody, auth=Depends(require_task_auth)
 ):
     return _decide_approval_route(approval_id, body, auth, False)
+
+
+@app.post("/approvals/{approval_id}/always-allow")
+def always_allow_approval(approval_id: str,
+                          auth=Depends(require_task_auth)):
+    """Create a standing grant from this approval's requester+operation
+    and approve the approval itself. Tenant key only: the user
+    pre-authorizes future effects, never an agent, never the operator."""
+    if auth.get("auth_kind") != "tenant":
+        raise HTTPException(status_code=403, detail="tenant_key_required")
+    tenant_id = auth["tenant_id"]
+    row = approvals_service.get_approval(approval_id, tenant_id=tenant_id)
+    if row is None:
+        raise HTTPException(status_code=404, detail="not_found")
+    if row["status"] != "pending":
+        # M1: a denied/granted row must not mint a standing grant.
+        raise HTTPException(status_code=409, detail="approval_not_pending")
+    try:
+        grant = approvals_service.create_standing_grant(
+            tenant_id, row["requested_by"], row["operation"],
+            created_by=tenant_id)
+    except ValueError:
+        raise HTTPException(
+            status_code=400, detail="operation_not_always_allow_eligible")
+    audit.record(tenant_id, "approvals.standing_grant_created",
+                 row["operation"], {
+                     "approval_id": approval_id,
+                     "grant_id": grant["grant_id"],
+                     "requested_by": row["requested_by"],
+                 })
+    try:
+        updated = approvals_service.decide_approval(
+            tenant_id, approval_id, True, decided_by=tenant_id,
+            reason="always-allow")
+    except ValueError:
+        # M3: decide race (row decided between check and decide): the
+        # grant is live and valid; return it with the current row
+        # instead of a 500.
+        updated = approvals_service.get_approval(
+            approval_id, tenant_id=tenant_id) or row
+        return {"approval": updated, "grant": grant}
+    # M2: canonical approval.grant audit, same shape as the decide
+    # route, so always-allow grants are indistinguishable in audit.
+    audit.record(tenant_id, "approval.grant", approval_id, {
+        "tenant_id": tenant_id,
+        "operation": row["operation"],
+        "target": row["target"],
+        "principal": audit.principal(auth),
+        "via": "always-allow",
+        "grant_id": grant["grant_id"],
+    })
+    return {"approval": updated, "grant": grant}
+
+
+@app.get("/approval-grants")
+def list_approval_grants_route(auth=Depends(require_api_key)):
+    if auth.get("auth_kind") != "tenant":
+        raise HTTPException(status_code=403, detail="tenant_key_required")
+    return {"grants": approvals_service.list_standing_grants(
+        auth["tenant_id"])}
+
+
+@app.delete("/approval-grants/{grant_id}")
+def revoke_approval_grant_route(grant_id: str,
+                                auth=Depends(require_api_key)):
+    if auth.get("auth_kind") != "tenant":
+        raise HTTPException(status_code=403, detail="tenant_key_required")
+    tenant_id = auth["tenant_id"]
+    if not approvals_service.revoke_standing_grant(tenant_id, grant_id):
+        raise HTTPException(status_code=404, detail="not_found")
+    audit.record(tenant_id, "approvals.standing_grant_revoked",
+                 grant_id, {"grant_id": grant_id})
+    return {"revoked": True}
 
 
 def _budget_tenant_or_404(tenant_id: str, auth: dict):
