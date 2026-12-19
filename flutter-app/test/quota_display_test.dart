@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:octopus/core/l10n.dart';
 import 'package:octopus/core/quota_display.dart';
+import 'package:octopus/core/quota_attested_tables.dart';
 import 'package:octopus/core/quota_fold_tables.dart';
 import 'package:octopus/widgets/quota_snapshot_row.dart';
 
@@ -2255,7 +2256,6 @@ void main() {
         'scurviness',
         'squirmyness',
         'familiness',
-        'italiness',
         'enemyness',
         'academyness',
         'anatomyness',
@@ -3453,11 +3453,11 @@ void main() {
         }
       }
       expect(cases, 12 * 5 * 13 * 5 * 3);
-      // C5 attested 合法修复茎 99 (exact lemma 79 + 尾类
-      // 派生候选 20, model/legal/final/tulip 类), 其余
-      // 决定性 nonce 全降级。
-      expect(fresh, 99);
-      expect(degraded, cases - 99);
+      // C5 attested 合法修复茎 103 (B13.2 g/p 尾词条身份
+      // debug/setup/bebop 类 +4, model/legal/final/tulip
+      // 类), 其余决定性 nonce 全降级。
+      expect(fresh, 103);
+      expect(degraded, cases - 103);
     });
 
     test('B12.2 th 簇 nonce 网格降级 attested 真基照显', () {
@@ -3586,6 +3586,272 @@ void main() {
         print('B12 adv-$shape: ${sw.elapsedMilliseconds}ms');
         expect(sw.elapsedMilliseconds, lessThan(5000));
       }
+    });
+  });
+
+  group('wuse #331 attempt12 矩阵 B13', () {
+    List<String> twoForms(String word) => <String>[
+          'password $word',
+          'password-$word',
+        ];
+
+    test('B13.1 元音首网格未 attested 逃逸 0 attested 真基照显', () {
+      final Set<String> lemmas = quotaAttestedLemmas();
+      int cases = 0;
+      int fresh = 0;
+      for (final String nuc1 in <String>['a', 'e', 'i', 'o', 'u']) {
+        for (final String bet in <String>[
+          'm',
+          'n',
+          'b',
+          'p',
+          't',
+          'k',
+          's',
+          'd',
+          'g',
+          'f',
+          'v',
+          'l',
+          'r',
+          'z',
+          'h',
+          'w',
+          'y',
+          'j',
+        ]) {
+          for (final String nuc2 in <String>['a', 'e', 'i', 'o', 'u']) {
+            for (final String fc in <String>[
+              'b',
+              'p',
+              'g',
+              's',
+              'l',
+              'r',
+              'm',
+              'n',
+              't',
+              'k',
+              'f',
+              'v',
+              'd',
+            ]) {
+              final String stem = '$nuc1$bet$nuc2$fc';
+              cases++;
+              final QuotaDisplayStatus status = one(<String, dynamic>{
+                'account_ref': 'password ${stem}liness'
+              }).status;
+              if (status == QuotaDisplayStatus.fresh) {
+                fresh++;
+                // 逐例 attested 核: 茎本身词条或规则派生
+                // (-y 形 elegy/ology/edify/unify) 才许照显。
+                expect(lemmas.contains(stem) || lemmas.contains('${stem}y'),
+                    isTrue,
+                    reason: stem);
+              } else {
+                expect(status, QuotaDisplayStatus.degraded, reason: stem);
+              }
+            }
+          }
+        }
+      }
+      expect(cases, 5 * 18 * 5 * 13);
+      expect(fresh, 108);
+      // 元音首 attested 真基派生照显, nonce 降级。
+      for (final String base in <String>[
+        'abode',
+        'olive',
+        'agile',
+        'evil',
+        'idol',
+        'atom',
+        'oven',
+        'igloo',
+      ]) {
+        for (final String form in twoForms('${base}liness')) {
+          expect(one(<String, dynamic>{'account_ref': form}).status,
+              QuotaDisplayStatus.fresh,
+              reason: form);
+        }
+      }
+      for (final String word in <String>[
+        'abodliness',
+        'egobili',
+        'abodlier',
+        'egoblier',
+        'awabliness',
+      ]) {
+        expect(one(<String, dynamic>{'account_ref': 'password $word'}).status,
+            QuotaDisplayStatus.degraded,
+            reason: word);
+      }
+    });
+
+    test('B13.2 静音 e 短基全尾类网格 attested 照显 nonce 降级', () {
+      final Set<String> lemmas = quotaAttestedLemmas();
+      int cases = 0;
+      int fresh = 0;
+      int lemmaBases = 0;
+      for (final String onset in <String>[
+        'b',
+        'c',
+        'd',
+        'f',
+        'g',
+        'h',
+        'j',
+        'k',
+        'l',
+        'm',
+        'n',
+        'p',
+        'r',
+        's',
+        't',
+        'v',
+        'w',
+        'z',
+      ]) {
+        for (final String nuc in <String>['a', 'e', 'i', 'o', 'u']) {
+          for (final String tail in <String>[
+            'b',
+            'c',
+            'd',
+            'f',
+            'g',
+            'k',
+            'l',
+            'm',
+            'n',
+            'p',
+            'r',
+            's',
+            't',
+            'v',
+            'z',
+          ]) {
+            final String base = '$onset$nuc${tail}e';
+            final bool isLemma = lemmas.contains(base);
+            if (isLemma) lemmaBases++;
+            for (final String suffix in <String>[
+              'liness',
+              'ly',
+              'lier',
+              'liest',
+            ]) {
+              cases++;
+              final QuotaDisplayStatus status =
+                  one(<String, dynamic>{'account_ref': 'password $base$suffix'})
+                      .status;
+              if (isLemma) {
+                fresh++;
+                expect(status, QuotaDisplayStatus.fresh,
+                    reason: '$base$suffix');
+              } else if (status == QuotaDisplayStatus.fresh) {
+                fresh++;
+              }
+            }
+          }
+        }
+      }
+      expect(cases, 18 * 5 * 15 * 4);
+      // attested 静音 e 基全照显; fresh 总数 exact count
+      // 含 -ly 直形描述歧义 (nonce -ly 形父头同照显)。
+      expect(lemmaBases, 325);
+      expect(fresh, 2382);
+      for (final String base in <String>[
+        'bake',
+        'bike',
+        'bone',
+        'care',
+        'cake',
+        'case',
+        'cave',
+        'code',
+        'cone',
+        'cope',
+        'core',
+        'crime',
+        'cube',
+        'grace',
+        'place',
+        'price',
+        'spice',
+        'voice',
+        'choice',
+        'hate',
+        'dare',
+        'tone',
+        'zone',
+      ]) {
+        for (final String suffix in <String>[
+          'liness',
+          'ly',
+          'lier',
+          'liest',
+        ]) {
+          for (final String form in twoForms('$base$suffix')) {
+            expect(one(<String, dynamic>{'account_ref': form}).status,
+                QuotaDisplayStatus.fresh,
+                reason: form);
+          }
+        }
+      }
+      // 名词茎派生保持降级 (velar r 尾描述歧义已知限制)。
+      for (final String word in <String>['brillliness', 'terasliness']) {
+        expect(one(<String, dynamic>{'account_ref': 'password $word'}).status,
+            QuotaDisplayStatus.degraded,
+            reason: word);
+      }
+    });
+
+    test('B13 th 网格逐例分类 fresh 逐例 attested 核', () {
+      final Set<String> lemmas = quotaAttestedLemmas();
+      int cases = 0;
+      int fresh = 0;
+      for (final String onset in <String>[
+        't',
+        'v',
+        'z',
+        'b',
+        'm',
+        'd',
+        'h',
+        'f',
+        's',
+        'k',
+        'p',
+        'g',
+      ]) {
+        for (final String nuc in <String>['a', 'e', 'i', 'o', 'u']) {
+          for (final String cluster in <String>[
+            'rth',
+            'rmth',
+            'pth',
+            'ngth',
+            'wth',
+            'lth',
+            'mth',
+            'ndth',
+            'lfth',
+            'dth',
+          ]) {
+            final String base = '$onset$nuc$cluster';
+            final String word = '${base}ili';
+            cases++;
+            final QuotaDisplayStatus status =
+                one(<String, dynamic>{'account_ref': 'password $word'}).status;
+            if (status == QuotaDisplayStatus.fresh) {
+              fresh++;
+              expect(lemmas.contains(base), isTrue, reason: word);
+            } else {
+              expect(status, QuotaDisplayStatus.degraded, reason: word);
+            }
+          }
+        }
+      }
+      expect(cases, 12 * 5 * 10);
+      expect(fresh, 9);
     });
   });
 

@@ -12,8 +12,14 @@ blocking audit failure.
 Usage:
   generate_quota_attested_tables.py <oewn-checkout>   # rewrite
   generate_quota_attested_tables.py --check <oewn-checkout>
+  generate_quota_attested_tables.py --check-blob      # audit committed
+  generate_quota_attested_tables.py --rewrite-header  # fix header sha
 Audit asserts lemma count, sha256, and blob sizes match the
-committed Dart table header exactly.
+committed Dart table header exactly. --check-blob decodes the
+committed blob (front-coded) and rebuilds the whole file from
+the decoded word list; diff must be 0, so the audit is
+reproducible from the repo alone. An empty lemma list is a
+hard failure (never wipe the table).
 """
 import base64
 import hashlib
@@ -81,8 +87,7 @@ Set<String>? _attestedCache;
 Set<String> quotaAttestedLemmas() {
   final Set<String>? cached = _attestedCache;
   if (cached != null) return cached;
-  final List<int> raw =
-      ZLibDecoder().convert(base64Decode(_attestedBlob));
+  final List<int> raw = ZLibDecoder().convert(base64Decode(_attestedBlob));
   final Set<String> out = <String>{};
   String prev = '';
   int i = 0;
@@ -106,11 +111,45 @@ Set<String> quotaAttestedLemmas() {
     return hdr + body + tail
 
 
+def blob_words():
+    text = OUT.read_text()
+    head = text.split("quotaAttestedLemmas")[0]
+    blob = "".join(re.findall(r"'([A-Za-z0-9+/=]+)'", head))
+    raw = zlib.decompress(base64.b64decode(blob))
+    words, prev, i = [], "", 0
+    while i < len(raw):
+        keep = raw[i]
+        i += 1
+        j = i
+        while raw[j] > 1:
+            j += 1
+        word = prev[:keep] + raw[i:j].decode()
+        words.append(word)
+        prev, i = word, j + 1
+    return words
+
+
 if __name__ == "__main__":
+    if "--check-blob" in sys.argv or "--rewrite-header" in sys.argv:
+        words = blob_words()
+        if not words:
+            raise SystemExit("empty lemma list: refusing")
+        text = build(words)
+        if "--rewrite-header" in sys.argv:
+            OUT.write_text(text)
+            print(f"rewrote header from blob lemmas={len(words)}")
+        elif OUT.read_text() != text:
+            raise SystemExit("attested table diff != 0")
+        else:
+            print("attested table audit diff=0")
+        raise SystemExit(0)
     args = [a for a in sys.argv[1:] if a != "--check"]
     if len(args) != 1:
         raise SystemExit(__doc__)
-    text = build(lemmas(args[0]))
+    words = lemmas(args[0])
+    if not words:
+        raise SystemExit("empty lemma list: refusing to wipe table")
+    text = build(words)
     if "--check" in sys.argv:
         if OUT.read_text() != text:
             raise SystemExit("attested table diff != 0")

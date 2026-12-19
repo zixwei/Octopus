@@ -5,7 +5,7 @@
 // excluded), lowercase alpha only. License: CC BY 4.0 (OEWN) +
 // Princeton WordNet license; attribution to Princeton WordNet
 // and the Open English WordNet team. No hand-added words.
-// Audit: lemmas=68845 sha256=856c703f59f4dfbd65f2a1e64cbcbcbed25081ab071f5cef981bbdc785b5ebaf
+// Audit: lemmas=68845 sha256=078ad1606b69773444b6db22c8867e975f165360b1ae96e6584950d31faf18cd
 // front-coded raw=353557B zlib=151100B base64=201468B
 // Regenerate/audit: flutter-app/tool/generate_quota_attested_tables.py
 import 'dart:convert';

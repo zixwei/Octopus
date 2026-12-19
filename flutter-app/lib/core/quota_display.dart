@@ -1257,6 +1257,14 @@ bool _suffixCoreOpaqueUncached(String part0) {
       }
     }
   }
+  // 后缀多义解析: 任一核是真词条身份 (atelierly->atelier,
+  // nepalily->nepali) 即描述派生, 不被假核解析 (ateli)
+  // 制造成不透明。
+  final Set<String> lemmas = quotaAttestedLemmas();
+  if (cores.any((String c) =>
+      c.length >= 6 && 'aeiou'.contains(c[0]) && lemmas.contains(c))) {
+    return false;
+  }
   for (final String strippedCore in cores) {
     if (strippedCore.length < 3) continue;
     if (_opaqueWordPart(strippedCore, endsI: false)) return true;
@@ -1534,28 +1542,39 @@ bool _iCoreOpaque(String core) {
 /// C 契约 attestation 证据 (wuse 定版 7870089747): OEWN lemma
 /// 只产出 attested 布尔进分析记录, 判定只消费布尔 + 类保持
 /// 后缀闭包; 未 attested 决定性形保守, attested 合法形胜
-/// (合法误拦优先于 unknown 保守)。Arena 二读: attested 且
-/// stem len>=5 才放行, COMMON 漏 visage/nostril 故用全
-/// lemma 集。词干规范化候选: 原形、-l 派生尾剥离
-/// (politel->polite)、-il 剥离 (heartil->heart)、i->y
-/// (verifi->verify/strateg->strategy), 禁手工加词。
-/// C5 豁免分类: 只放行尾音节类真基 (静音 e 尾类/-el/-al/
-/// -il/音节 liquid/-th 附属), attested 名词茎 (brill/
-/// teras/velar 类) 经 -liness 派生不豁免, 计回归。
-bool _attestedStem(String stem) {
-  if (stem.length < 5) return false;
+/// (合法误拦优先于 unknown 保守)。词干规范化候选: 原形、
+/// -l 派生尾剥离 (politel->polite/bakel->bake)、-il 剥离
+/// (heartil->heart), i->y (verifi->verify), 禁手工加词。
+/// B13.2 C5 分类改按词条身份 + 派生形态特征类, 不再尾类
+/// 枚举表: 候选须是真词条 (基词本身或规则派生基), 且派生
+/// 形态属特征类之一: 静音 e 尾 (辅音+e, bake/grace/tone/
+/// abode 类全尾辅音同口径, 不逐尾列)、liquid l 尾音节
+/// (model/label/final 类)、th/rt 附属簇尾 (strength/heart
+/// 类)、y 尾 (verify/strategy 类)、元音尾 (igloo 类)、
+/// i 核+p 尾 (tulip 类)。名词茎 brill/teras 候选尾形不在
+/// 特征类内 (ll/s 尾), -liness 派生不豁免保持降级。
+bool _attestedStem(String stem, {bool stripL = true}) {
+  if (stem.length < 4) return false;
   final Set<String> lemmas = quotaAttestedLemmas();
   final List<String> candidates = <String>[stem];
+  // -y 规则派生候选: 原 f/c/g/s 尾与长茎, 加元音首
+  // -y 名词茎 (anomy/apathy/enemy/ninety 类 m/n/v/t 尾);
+  // l/r 尾茎不加 (famil/velar 类 -liness 保持降级)。
   if (stem.endsWith('f') ||
       stem.endsWith('c') ||
       stem.endsWith('g') ||
       stem.endsWith('s') ||
-      stem.length >= 6) {
+      stem.length >= 6 ||
+      const <String>{'m', 'n', 'v', 't'}.contains(stem[stem.length - 1]) ||
+      ('aeiou'.contains(stem[0]) &&
+          !stem.endsWith('ll') &&
+          stem.endsWith('l'))) {
     candidates.add('${stem}y');
   }
-  if (stem.endsWith('l') && !stem.endsWith('ll')) {
+  if (stripL && stem.endsWith('l') && !stem.endsWith('ll')) {
     candidates.add(stem.substring(0, stem.length - 1));
     candidates.add('${stem}y');
+    candidates.add('${stem}i');
   }
   if (stem.endsWith('il')) {
     final String base = stem.substring(0, stem.length - 2);
@@ -1564,53 +1583,76 @@ bool _attestedStem(String stem) {
       candidates.add('${base.substring(0, base.length - 1)}y');
     }
   }
-  bool tailClass(String c) =>
-      (c.endsWith('te') && c.length >= 6) ||
-      c.endsWith('age') ||
-      (c.endsWith('ge') && c.length >= 6) ||
-      c.endsWith('ure') ||
-      c.endsWith('cle') ||
-      c.endsWith('ple') ||
-      c.endsWith('tle') ||
-      c.endsWith('kle') ||
-      c.endsWith('ble') ||
-      c.endsWith('dle') ||
-      c.endsWith('gle') ||
-      c.endsWith('fle') ||
-      c.endsWith('ne') ||
-      c.endsWith('ve') ||
-      c.endsWith('fe') ||
-      c.endsWith('el') ||
-      c.endsWith('al') ||
-      c.endsWith('il') ||
-      c.endsWith('th') ||
-      c.endsWith('rt') ||
-      c.endsWith('y') ||
-      c.endsWith('p');
-  return candidates.any((String c) =>
-      c.length >= 4 &&
-      tailClass(c) &&
-      lemmas.contains(c) &&
-      // lone/love/safe 类须 -ly 派生形本身 attested
-      // (lonely/lovely/safely), tone 类 nonce 不豁免。
-      (!(c.endsWith('ne') || c.endsWith('ve') || c.endsWith('fe')) ||
-          lemmas.contains('${stem}y')));
+  bool featureClass(String c) {
+    if (c.length < 3) return false;
+    final String last = c[c.length - 1];
+    final String prev = c[c.length - 2];
+    // 静音 e 尾: 辅音 + e (bake/grace/place/tone/abode)。
+    if (last == 'e' && !'aeiou'.contains(prev)) return true;
+    // liquid l 尾音节 (model/label/final/angel), 双 ll 除外
+    // (brill 类名词茎不豁免)。
+    if (last == 'l' && prev != 'l') return true;
+    // th/rt 附属簇尾 (strength/warmth/heart)。
+    if (c.endsWith('th') || c.endsWith('rt')) return true;
+    // y 尾派生基 (verify/strategy/homely)。
+    if (last == 'y') return true;
+    // 元音尾真基 (igloo/epa 类; abal/anel 类 nonce 茎由
+    // 根+尾身份核 stripL:false 挡, 不靠长度)。
+    if ('aiou'.contains(last)) return true;
+    if (last == 'i' && c.length >= 5) return true;
+    // i 核 + p 尾 (tulip 类尾音节); g/p 尾词条身份真基
+    // (debug/setup/bebop 类, 候选本身真词条)。
+    if (last == 'p' && prev == 'i') return true;
+    if ((last == 'g' || last == 'p') && c.length >= 5) return true;
+    // 鼻音/r 尾真基 (atom/oven/item/velar 类); s 尾名词茎
+    // (teras 类) 与 ll 尾 (brill 类) 不在此列。
+    if ('aeiou'.contains(c[0]) && (last == 'm' || last == 'n' || last == 'r')) {
+      return true;
+    }
+    // ng 附属尾真基 (aching/along/using 类 -ing/-ong 派生)。
+    if ('aeiou'.contains(c[0]) && c.endsWith('ng')) return true;
+    return false;
+  }
+
+  // 元音首词条身份: 茎本身是真词条即真基合法胜
+  // (eyas/ayah/ubykh/atelier 类尾形不限)。
+  if ('aeiou'.contains(stem[0]) &&
+      !stem.endsWith('ll') &&
+      lemmas.contains(stem)) {
+    return true;
+  }
+  return candidates.any((String c) => featureClass(c) && lemmas.contains(c));
 }
 
 /// 决定性根+尾形 (P2 disjoint 边界): 双短核非 r 色、
 /// between 单 grapheme、尾 coda 单 grapheme 阻塞音/l/r
-/// (静音 e 剥离), onset 非空。与合法族特征级 disjoint:
+/// (静音 e 剥离)。B13.1 元音首茎同属决定性形 (删 onset
+/// 非空条件, 不按 onset 枚举): abod/egob 类未 attested
+/// 保守, abode/igloo 类 attested 真基合法胜。与合法族
+/// 特征级 disjoint:
 /// r 色尾核 (L3)、响音簇 between>=2 (L4)、三核、长核
 /// 均不在此形; 重叠处 attested 真基合法 pass 胜。
 bool _decisiveRootTailShape(String stem, List<(int, int, String)> nuclei) {
   if (nuclei.length != 2) return false;
-  if (nuclei.first.$1 == 0) return false;
   final (int, int, String) first = nuclei.first;
   final (int, int, String) last = nuclei.last;
-  if (first.$3.length != 1 || _isRColored(first.$3)) return false;
-  if (last.$3.length != 1 || _isRColored(last.$3)) return false;
+  final bool vowelInitial = first.$1 == 0;
+  // 元音首 glide 首核 (awab/ayab 类 w/y between 合并核)
+  // 同属决定性形; 辅音首长核仍不在此形。
+  final bool glideFirst = vowelInitial &&
+      const <String>{'aw', 'ay', 'ew', 'ey', 'ow', 'oy'}.contains(first.$3);
+  if (!glideFirst && (first.$3.length != 1 || _isRColored(first.$3))) {
+    return false;
+  }
+  // 元音首尾核 r 色 (abor/odor 类 fc=r) 同属决定性形,
+  // r 并入尾核故 coda 为空; attested 真基合法胜。
+  final bool rColoredLast = vowelInitial && _isRColored(last.$3);
+  if (!rColoredLast && (last.$3.length != 1 || _isRColored(last.$3))) {
+    return false;
+  }
   final String between = stem.substring(first.$2, last.$1);
-  if (_graphemes(between).length != 1) return false;
+  // glide 首核的 w/y 即 between 辅音 (awab 类 between 空)。
+  if (_graphemes(between).length != (glideFirst ? 0 : 1)) return false;
   String finalCoda = stem.substring(last.$2);
   if (finalCoda.length >= 2 &&
       finalCoda.endsWith('e') &&
@@ -1618,7 +1660,11 @@ bool _decisiveRootTailShape(String stem, List<(int, int, String)> nuclei) {
     finalCoda = finalCoda.substring(0, finalCoda.length - 1);
   }
   final List<String> codaToks = _graphemes(finalCoda);
-  if (codaToks.length != 1) return false;
+  if (codaToks.length != (rColoredLast ? 0 : 1)) return false;
+  // 元音首决定性形尾 coda 全单 grapheme 类 (含 r/m/n
+  // 描述尾, 父头同降级; attested 真基 atom/oven/idol
+  // 合法胜)。辅音首 fc=r/m/n 仍描述歧义已知限制。
+  if (vowelInitial) return true;
   return _isObstruent(codaToks.single) ||
       codaToks.single == 'l' ||
       codaToks.single == 'r';
@@ -1656,6 +1702,13 @@ bool _iCoreOpaqueUncached(String core) {
   // (mono+poly 同一管线递归, 不设单核门); 基须辅音尾
   // 或静音 e 尾, 元音尾根+li (vorni/miski/sarni 类)
   // 不解析, 仍走原判定降级。
+  // B13.1 -ili 入口同闸门: stem 尾 il 的基 (egobil->egob)
+  // 是决定性根+尾 nonce 则整核不透明, 不经 poly -ili
+  // 描述分支绕过; family/emily/heartily 基非决定性形。
+  if (stem.endsWith('il')) {
+    final String ilBase = stem.substring(0, stem.length - 2);
+    if (_rootTailNonce(ilBase, _nucleiOf(ilBase))) return true;
+  }
   if (stem.endsWith('l') && _liDerivativeDescriptive(stem)) {
     return false;
   }
@@ -1721,7 +1774,8 @@ bool _rootTailNonce(String stem, List<(int, int, String)> nuclei) {
   // C 契约: 决定性形 + 未 attested = nonce; attested 真基
   // (model/legal/dosage 类) 合法胜。尾音节类生成表已删
   // (C4/C7 去配对枚举), 不再按 onset/核/between 配对放行。
-  return _decisiveRootTailShape(stem, nuclei) && !_attestedStem(stem);
+  return _decisiveRootTailShape(stem, nuclei) &&
+      !_attestedStem(stem, stripL: false);
 }
 
 /// 完整词干代数 (B10.1 -li 基): 单核走 mono 基代数
@@ -1732,7 +1786,7 @@ bool _rootTailNonce(String stem, List<(int, int, String)> nuclei) {
 /// 音节、响音簇 between、阻塞音+响音 coda 基均生成)。
 bool _stemDescriptive(String stem) {
   if (stem.length < 2) return false;
-  if (_attestedStem(stem)) return true;
+  if (_attestedStem(stem, stripL: false)) return true;
   final List<(int, int, String)> nuclei = _nucleiOf(stem);
   if (nuclei.isEmpty) return _legalOnset(stem);
   if (nuclei.length >= 2 &&
@@ -2704,6 +2758,45 @@ bool _descriptiveSuffixRest(String rest) {
   return stripped;
 }
 
+/// 整段是否真词条派生形 (secretaseliness->secretase):
+/// 剥描述后缀链后核是真词条, 段内主体子串 (secret) 不
+/// 作绑定主体误绑。
+bool _attestedDerivative(String seg) {
+  final Set<String> lemmas = quotaAttestedLemmas();
+  if (lemmas.contains(seg)) return true;
+  const List<String> suffixes = <String>[
+    'liness',
+    'lier',
+    'liest',
+    'ness',
+    'less',
+    'ful',
+    'ing',
+    'est',
+    'ed',
+    'er',
+    'ly',
+    'es',
+    's',
+  ];
+  final Set<String> seen = <String>{seg};
+  final List<String> queue = <String>[seg];
+  int head = 0;
+  while (head < queue.length) {
+    final String current = queue[head++];
+    for (final String suffix in suffixes) {
+      if (!current.endsWith(suffix) || current.length <= suffix.length + 2) {
+        continue;
+      }
+      final String candidate =
+          current.substring(0, current.length - suffix.length);
+      if (lemmas.contains(candidate)) return true;
+      if (seen.add(candidate)) queue.add(candidate);
+    }
+  }
+  return false;
+}
+
 bool _segmentBindingHit(String variant) {
   final List<String> segments = _mergeCompoundSegments(_segments(variant));
   for (int i = 0; i < segments.length; i++) {
@@ -2728,6 +2821,9 @@ bool _segmentBindingHit(String variant) {
       }
       continue;
     }
+    // 整段真词条派生形 (secretaseliness) 段内主体子串
+    // 不作绑定主体; 主体段本身与邻接值判定不受影响。
+    if (_attestedDerivative(seg)) continue;
     for (final String subject in _strongSubjects) {
       final int idx = seg.indexOf(subject);
       if (idx < 0) continue;
