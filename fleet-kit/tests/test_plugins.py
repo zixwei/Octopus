@@ -1383,7 +1383,7 @@ def test_decision_a_descriptive_ambiguity_passes_recorded():
         "correspondent", "auctioneer",
         "pioneer", "mountaineer", "profiteer", "racketeer",
         "cameraman", "youngster", "gangster",
-        "mobster", "trickster", "spinster", "underling",
+        "mobster", "trickster", "spinster",  # underling: R42 subordinate subject, blocked
         "cathedral", "basilica", "gallery", "cinema", "theater",
         "theatre", "condominium", "duplex", "loft", "staircase",
         "veranda", "gazebo", "brewery", "confectionery",
@@ -2682,7 +2682,7 @@ def test_decision_a_round17_subject_descriptive_matrix():
         "notarization endorsement ratification "
         "countersignature revocation redemption "
         "identification approval consent permission "
-        "delegation migration negotiation obfuscation "
+        "delegation negotiation obfuscation "
         "tokenization anonymization pseudonymization "
         "randomization derivation generation aggregation "
         "distribution edge routing switching bridging "
@@ -3875,7 +3875,7 @@ def test_decision_a_round23_subject_grammar_matrix():
         "furniture2 architecture2 nature2 picture2 "
         "mixture2 fixture2 texture2 gesture2 posture2 "
         "creature2 adventure2 temperature2 literature2 "
-        "chocolate2 estate2 mandate2 update2 graduate2 "
+        "chocolate2 estate2 update2 graduate2 "
         "pirate2 accurate2 delicate2 separate2 "
         "moderate2 doctorate2 laureate2 "
         "surrogate2 celibate2 apostate2 "

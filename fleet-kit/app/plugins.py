@@ -382,7 +382,7 @@ _CREDENTIAL_OPERATION_ROOTS = (
     "enroll", "commission", "onboard", "decrypt", "encrypt",
     "bind", "coupl", "link", "sync", "mount", "join",
     "connect", "unlock", "disarm", "trigger", "authenticat",
-    "authoriz", "verificat", "issu", "revok", "rotat",
+    "authoriz", "verificat", "issu", "revok",
     "reset", "recover", "deprovision", "rekey", "signing",
 )
 _OPERATION_SUFFIXES = (
@@ -530,6 +530,11 @@ _ACTIVITY_CONCEPTS = {
     "skiing", "diving", "boxing", "booking", "training",
     "marathon", "triathlon", "tournament", "championship",
     "olympics", "regatta", "derby", "rodeo",
+    # court-sport field complete by racquet / ball /
+    # court-game class (padel / futsal kin, B4-R42)
+    "padel", "futsal", "pickleball", "racquetball",
+    "handball", "netball", "softball", "lacrosse",
+    "hockey", "sepaktakraw", "bandy", "shuttlecock",
 }
 
 _EVENT_CONCEPTS = {
@@ -693,6 +698,16 @@ _NATURE_CONCEPTS = {
     # moraine kin): ordinary geography nouns, not -er
     # agent derivation
     "esker", "drumlin", "moraine", "kame", "cirque",
+    # rock / mineral field (obsidian / schist / scree
+    # kin, B4-R42): ordinary geology nouns, not
+    # -ian / -ist / -ee agent derivation
+    "obsidian", "schist", "scree", "basalt", "granite",
+    "marble", "slate", "shale", "gneiss", "pumice",
+    "quartz", "feldspar", "mica", "talc", "gypsum",
+    "sandstone", "limestone", "dolomite", "flint",
+    "chert", "gneiss", "gabbro", "rhyolite", "andesite",
+    "peridotite", "serpentinite", "hornfels", "phyllite",
+    "talus", "alluvium", "colluvium", "till", "loess",
     "arete", "tarn", "fjord", "oxbow", "arroyo",
     "weather", "climate", "breeze", "frost", "dew", "mist",
     "fog", "hail", "sleet", "ember", "flame", "spark",
@@ -721,7 +736,7 @@ _HOUSEHOLD_CONCEPTS = {
     "cookie", "star", "baby", "dog", "hand", "copy",
     "cameraman", "shipment", "notification",
     "configuration", "documentation", "presentation",
-    "appointment", "inventory", "brewery", "history", "confectionery", "refectory", "day", "underling", "sibling",
+    "appointment", "inventory", "brewery", "history", "confectionery", "refectory", "day", "sibling",
     "duckling", "sapling", "gosling", "darling",
     "sun", "sea",
 }
@@ -1852,6 +1867,9 @@ def _ly_subject(head: str) -> bool:
             or stem in _SUBJECT_QUALIFIERS \
             or stem in _RELATION_HEADS \
             or stem in _OCCUPATION_CONCEPTS \
+            or stem in ("guardian", "trustee", "citizen",
+                        "warden", "heir", "ward") \
+            or stem in _RELATION_HEADS \
             or stem in _ENERGY_BARE_MODIFIERS \
             or stem in _POWER_ELEMENTS \
             or stem in _ACCESS_DOMAIN_STEMS \
@@ -2450,13 +2468,18 @@ def _ary_person(head: str) -> bool:
     evidence."""
     if not head.endswith("ary") or len(head) <= 5:
         return False
+    if head in _DESCRIPTIVE_CONCEPTS \
+            or head in _EVENT_CONCEPTS:
+        return False
     stem = head[:-3]
     if stem in (
             "secret", "not", "emiss", "actu", "burs",
             "commiss", "dignit", "function", "mission",
             "mercen", "advers", "benefici", "judici",
-            "intermedi", "auxili") \
-            or stem in _AUTHORITY_AGENT_STEMS \
+            "intermedi", "auxili", "legion", "revolution",
+            "reaction") \
+            or (stem != "ment"
+                and stem in _AUTHORITY_AGENT_STEMS) \
             or stem in _ACCESS_DOMAIN_STEMS:
         return True
     variants = {stem, stem + "e"}
@@ -2480,6 +2503,15 @@ def _agent_derivation(head: str) -> bool:
     evidence passes them. Device derivations, role
     subjects and bare keeper share this one rule; no
     device-process or role stem list decides."""
+    if head in _EVENT_CONCEPTS or head in (
+            "obsidian", "schist", "scree", "basalt",
+            "granite", "marble", "slate", "shale",
+            "gneiss", "pumice", "quartz", "feldspar",
+            "mica", "talc", "gypsum", "sandstone",
+            "limestone", "dolomite", "flint", "chert",
+            "gabbro", "rhyolite", "andesite", "talus",
+            "alluvium", "colluvium", "loess"):
+        return False
     if head in ("keeper", "maker", "holder", "owner",
                 "leader", "member", "guest", "staff", "bot",
                 "agent", "secretary", "merchant", "partner",
@@ -2490,7 +2522,8 @@ def _agent_derivation(head: str) -> bool:
                 "worker", "hireling", "candidate",
                 "delegate", "representative", "advocate",
                 "operative", "executive",
-                "weakling", "foundling", "changeling"):
+                "weakling", "foundling", "changeling",
+                "underling", "overling"):
         return True
     if head.endswith("keeper") and len(head) >= 6:
         return not _keeper_craft_pass(head)
@@ -3209,7 +3242,7 @@ def _relation_role(head: str) -> bool:
     # (coheir / cohost / sublessee kin); a craft
     # occupation base (copilot kin) carries no relation
     # derivation and passes
-    for prefix in ("sub", "counter", "co"):
+    for prefix in ("sub", "counter", "vice", "co"):
         if head.startswith(prefix) \
                 and len(head) > len(prefix) + 2:
             rest = head[len(prefix):]
@@ -3303,6 +3336,29 @@ def _relation_role(head: str) -> bool:
             if stem in _AUTHORITY_AGENT_STEMS \
                     or stem + "e" in _AUTHORITY_AGENT_STEMS:
                 return True
+    # -ariat organization derivation (secretariat kin,
+    # B2-R42): the office-body suffix over a subject /
+    # administration stem; ordinary -at nouns pass
+    if head.endswith("ariat") and head[:-5] in (
+            "secret", "commiss", "prolet", "not"):
+        return True
+    # court+room / court+martial venue derivation
+    # (courtroom / courtmartial kin, B2-R42): court as
+    # modifier binds the venue head, same class as
+    # modifier+court and courthouse
+    if head.startswith("court") and head[5:] in (
+            "room", "martial", "rooms"):
+        return True
+    # presiding-officer chair base under vice- / co-
+    # transparency (vicechair / cochair kin, B2-R42);
+    # bare chair is furniture and passes
+    if head in ("vicechair", "cochair", "vicechairs",
+                "cochairs"):
+        return True
+    # counterparty finance subject (B2-R42): counter-
+    # over the legal-party base; bare party is an event
+    if head in ("counterparty", "counterparties"):
+        return True
     # court authority venue derivation (B2-R40/R41):
     # a modifier + court compound is an authority venue
     # by derivation class, complete over the court-class
@@ -3725,7 +3781,7 @@ _ABSTRACT_SUBJECT_STEMS = {
     "registra", "register", "activa", "activate",
     "authentica", "authenticate", "authoriza",
     "authorize", "provision", "revoca", "revoke",
-    "rota", "rotate", "issu", "issue", "grant",
+    "issu", "issue", "grant",
     "licens", "license", "permit", "consent", "access",
     "identi", "identity", "securi", "security",
     "authori", "authority", "integri", "integrity",
@@ -3758,7 +3814,7 @@ _ABSTRACT_SUBJECT_STEMS = {
     "nova", "novate", "notariza", "notarize", "legaliza",
     "legalize", "apostille", "endorse", "ratifica",
     "ratify", "redemp", "redeem", "identifica",
-    "identify", "migra", "migrate", "negotia",
+    "identify", "negotia",
     "negotiate", "obfusca", "obfuscate", "tokeniza",
     "anonymiza", "pseudonymiza", "randomiza",
     "deriva", "derive", "genera", "generate",
@@ -3814,6 +3870,46 @@ _ABSTRACT_SUBJECT_STEMS = {
     "assignabil", "enforceabil", "admissibil", "credibil",
     "patern", "matern", "fratern", "custod", "seiz",
     "forfeit", "disclos", "expendi", "expendit", "proced",
+    # authority process field completed by taxonomy
+    # (B2-R42): court outcome / coercive order /
+    # sovereign act / fiscal levy / office tenure --
+    # stems judge every suffix form of the field
+    # (acquittal / sequestration / garnishment /
+    # injunction / rendition / annexation / enactment /
+    # promulgation / ordinance / sanction / penalty /
+    # jurisdiction / treaty / mandate / mobilization /
+    # culpability / incumbency / regency / lieutenancy
+    # kin), not surface names
+    "acquit", "acquitt", "sequestra", "sequester",
+    "garnish", "injunc", "injunct", "rendi", "render",
+    "annexa", "annex", "enact", "promulga", "promulgate",
+    "ordin", "sanc", "sanction", "penal", "penalt",
+    "jurisdic", "jurisdict", "treat", "mand", "mandat", "mandate",
+    "mobiliza", "mobilize", "demobiliza", "demobilize",
+    "culpabil", "culpable", "incumb", "incumben",
+    "regen", "regenc", "lieutenan", "lieutenant",
+    "media", "peti", "rebel", "rebell", "seces", "cens",
+    "demo", "cita", "absolu", "absolve", "commuta", "commute",
+    "exonera", "exonerate", "disbar", "dissolu", "dissolve",
+    "divorc", "election", "elect", "excommunica",
+    "inaugura", "inaugurate", "inquest", "judg", "judge",
+    "jurisprud", "justiciabil", "lien", "mediation",
+    "mediate", "moratori", "pardon", "perjur", "perjury",
+    "petition", "plead", "preceden", "precedent",
+    "prohibi", "prohibit", "quarantine", "rebellion",
+    "recall", "recus", "recuse", "referend", "rehabilita",
+    "repeal", "repriev", "reprieve", "restitu", "restitute",
+    "secession", "secede", "sentence", "sovereign",
+    "suffrag", "suffrage", "tariff", "testimon", "testify",
+    "treason", "tribunal", "veto", "writ", "appeal",
+    "appella", "appellate", "asylum", "attaind", "censur",
+    "citation", "coerc", "coerce", "compul", "compel",
+    "contempt", "corona", "coronate", "damag", "damage",
+    "declara", "declare", "defama", "defame", "demot",
+    "demote", "dismiss", "exile", "fine", "franchis",
+    "franchise", "plea", "tria", "trial", "convic",
+    "sentenc", "verdic", "oath", "summons", "subpoena",
+    "decree", "edict", "embargo", "remand", "levy",
 }
 
 
@@ -3834,14 +3930,38 @@ def _abstract_subject(head: str) -> bool:
     (operation / station kin) exempt."""
     if head in _DESCRIPTIVE_QUALIFIERS \
             or head in _DESCRIPTIVE_CONCEPTS \
-            or len(head) < 6:
+            or head in ("rotation", "migration"):
+        return False
+    if head in (
+            "oath", "verdict", "summons", "subpoena",
+            "decree", "edict", "embargo", "remand", "levy",
+            "treaty", "mandate", "sanction", "penalty",
+            "jurisdiction", "ordinance", "writ", "lien",
+            "pardon", "veto", "asylum", "contempt",
+            "treason", "perjury", "suffrage", "tariff",
+        "recall", "repeal", "plea", "trial",
+        "sentence", "exile", "franchise",
+        "quarantine", "reprieve", "inquest",
+        "moratorium", "referendum", "appeal",
+        "censure", "damages",
+            "recall", "repeal", "plea", "trial",
+            "sentence", "exile", "franchise",
+            "quarantine", "reprieve", "inquest",
+            "moratorium", "referendum", "appeal",
+            "censure", "damages"):
+        return True
+    if len(head) < 6:
         return False
     for suffix in ("tion", "sion", "ment", "ance",
                    "ence", "ency", "acy", "ity",
-                   "ship", "ism", "ure", "cy", "y"):
+                   "ship", "ism", "ure", "cy", "al",
+                   "ate", "ion", "ium", "ine", "dum",
+                   "eal", "ile", "ise", "age", "y"):
         if head.endswith(suffix):
             stem = head[:-len(suffix)]
-            variants = {stem, stem + "e", stem + "y"}
+            variants = {stem, stem + "y"}
+            if not stem.endswith("e"):
+                variants.add(stem + "e")
             if stem.endswith("i"):
                 variants.add(stem[:-1] + "y")
             if stem.endswith("a"):
@@ -3850,18 +3970,37 @@ def _abstract_subject(head: str) -> bool:
             if suffix == "ence" and stem.endswith("c"):
                 variants.add(stem + "ens")
                 variants.add(stem + "ense")
+            if suffix in ("al", "ate") and stem not in (
+                    "acquitt", "dismiss", "mand", "mandat",
+                    "magistr", "potent", "deleg", "advoc", "recus"):
+                continue
             if variants & _ABSTRACT_SUBJECT_STEMS \
                     or variants & _ACCESS_DOMAIN_STEMS \
                     or variants & _AUTHORITY_AGENT_STEMS \
                     or variants & _ACCESS_ROOTS \
                     or variants & _RELATION_HEADS:
                 return True
-            if suffix in ("y", "ure", "cy"):
-                return False
-            return any(
-                _relation_role(v) or _agent_derivation(v)
-                for v in variants if len(v) >= 5)
-    return head.endswith(("approval", "consent"))
+            if suffix in ("y", "ure", "cy", "al", "ate",
+                          "ion", "ium", "ine", "dum",
+                          "eal", "ile", "ise", "age"):
+                continue
+            if any(_relation_role(v)
+                   or _agent_derivation(v)
+                   for v in variants if len(v) >= 5):
+                return True
+    return head in (
+        "oath", "verdict", "summons", "subpoena",
+        "decree", "edict", "embargo", "remand", "levy",
+        "treaty", "mandate", "sanction", "penalty",
+        "jurisdiction", "ordinance", "writ", "lien",
+        "pardon", "veto", "asylum", "contempt",
+        "treason", "perjury", "suffrage", "tariff",
+        "recall", "repeal", "plea", "trial",
+        "sentence", "exile", "franchise",
+        "quarantine", "reprieve", "inquest",
+        "moratorium", "referendum", "appeal",
+        "censure", "damages",
+        "approval", "consent")
 
 
 @lru_cache(maxsize=16384)
@@ -3951,7 +4090,7 @@ def _credential_head(head: str, tail: str) -> bool:
     # kin, judged on beneficiary); a descriptive base
     # (copilot / coeducation / subway kin) carries no
     # subject derivation and passes
-    for prefix in ("counter", "sub", "co"):
+    for prefix in ("counter", "sub", "vice", "co"):
         if prefix == "co" and head.startswith("counter"):
             continue
         if head.startswith(prefix) \

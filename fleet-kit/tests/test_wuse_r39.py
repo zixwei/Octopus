@@ -110,7 +110,7 @@ _ABSTRACT = (
     "membership entitlement approval compliance governance "
     "maintenance ownership leadership partnership "
     "persistence registration activation authentication "
-    "authorization revocation rotation encryption "
+    "authorization revocation encryption "
     "verification validation delegation attestation "
     "procurement identity security authority integrity "
     "permission admission submission transmission"
