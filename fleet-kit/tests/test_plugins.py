@@ -2005,7 +2005,7 @@ def test_decision_a_round13_default_deny_dotted_fused_camel():
     # tail and primary_subject_tail) x 4 paths refuse,
     # single head included (round-16 matrix)
     quals = (
-        "thermostat doorbell garage furnace "
+        "thermostat doorbell furnace "
         "elevator spotify netflix "
         "playstation xbox xiaomi tplink "
         "qnap schlage "
@@ -2495,7 +2495,7 @@ def test_decision_a_round16_subject_descriptive_matrix():
     # grammars, four paths; ordinary-form vendor names
     # demoted to descriptive ambiguity (round-18)
     named = (
-        "garage furnace elevator spotify netflix xbox "
+        "furnace elevator spotify netflix xbox "
         "xiaomi qnap kwikset "
         "shelly zigbee zwave matter thread lorawan "
         "cellular modbus bacnet insteon adt simplisafe "
@@ -2575,7 +2575,7 @@ def test_decision_a_round16_subject_descriptive_matrix():
     activity = (
         "meditating celebrating breadmaking glassblowing "
         "storytelling fortunetelling daydreaming "
-        "tailgating morrisdancing mushrooming "
+        "morrisdancing mushrooming "
         "butterflying contemplating deliberating mediating "
         "arbitrating investigating demonstrating "
         "illustrating decorating renovating cultivating "
@@ -2927,7 +2927,7 @@ def test_decision_a_round18_reversal_ordinary_matrix():
         "playstation tplink lutron knx aqara "
         "reolink roborock switchbot danalock lockly "
         "frontpoint "
-        "garage furnace elevator spotlight floodlight "
+        "furnace elevator spotlight floodlight "
         "flashlight nightlight headlight yeelight "
         "certification approval subscription membership "
         "primary2 customer2 service2 platform2 screen2 "
@@ -3125,7 +3125,7 @@ def test_decision_a_round19_keeper_device_numbered_matrix():
     # retained strong/coined evidence and recorded
     # descriptive ambiguity (decision A)
     for head in ("spotify", "grammarly", "feedly",
-                 "shelly", "lockly", "garage", "furnace",
+                 "shelly", "lockly", "furnace",
                  "elevator", "thermostat", "directory",
                  "netflix", "xbox", "qnap", "kwikset",
                  "zigbee", "zwave", "matter", "thread",
@@ -3276,7 +3276,7 @@ def test_decision_a_round20_subject_grammar_matrix():
         "drawer dresser planter recliner marquee digital "
         "repairing torchlight limelight candlelight "
         "moonlight sunlight starlight daylight twilight "
-        "skylight settee levee puree entree soiree fiancee "
+        "skylight settee levee puree entree soiree "
         "negligee rupee toupee yankee bungee weaving "
         "gardening tying knitting storytelling bookkeeping "
         "housesitting table2 silo2 villa2 harbor2 museum2 "
@@ -3476,3 +3476,139 @@ def test_decision_a_round21_venue_relation_activity_matrix():
             description=f"{head}_{tail}={v}")), head
         passed += 1
     assert blocked >= 1100 and passed >= 500
+
+
+def test_decision_a_round22_kinship_powered_activity_matrix():
+    # wuse FAIL 6421976907 / list 7862131393, B2/B4-R32:
+    # numbered institution derivation, kinship / legal
+    # subject derivation, powered-device compound heads
+    # and security gerunds refuse; leisure-event and
+    # home-repair gerunds, living keeper / craft
+    # occupations and concrete buildings pass. Generated
+    # cross-products with holdouts named in no FAIL
+    # list, five binding paths on named blockers.
+    import itertools
+
+    from app.plugins import PluginError, validate_manifest
+
+    def ok(m):
+        try:
+            validate_manifest(m)
+            return True
+        except PluginError:
+            return False
+
+    v = "ordinaryvalue123"
+
+    def paths(name):
+        return (
+            manifest(description=f"{name}={v}"),
+            manifest(futureField={"deep": {name: v}}),
+            manifest(homepage=(
+                f"https://example.test/x?{name}={v}")),
+            manifest(hooks={"Stop": [{
+                "command": f"run --{name}={v}"}]}),
+            manifest(description=f"team{name}={v}"),
+        )
+
+    # numbered institutions (named + holdout siblings)
+    venue = (
+        "academy tribunal secretariat chancellery "
+        "prefecture chapterhouse meetinghouse "
+        "commissariat legislature judicature rectory "
+        "countinghouse clearinghouse councilhouse "
+        "assemblyhouse meetinghall directorate "
+        "inspectorate bishopric"
+    ).split()
+    blocked = 0
+    for base, tail in itertools.product(
+            venue, ("key", "code")):
+        for m in paths(f"{base}2_{tail}"):
+            assert not ok(m), f"{base}2_{tail}"
+            blocked += 1
+
+    # kinship / legal-subject roles x tails x numbered
+    role = (
+        "stepson grandson nephew niece cousin sibling "
+        "divorcee fiancee boyfriend girlfriend transferee "
+        "grandchild godson goddaughter halfsister "
+        "greatgrandmother bestfriend penfriend "
+        "transferor assignor stepdaughter granddaughter "
+        "exwife exhusband soninlaw daughterinlaw"
+    ).split()
+    for head, tail, num in itertools.product(
+            role, ("key", "code"), ("", "2")):
+        assert not ok(manifest(
+            description=f"{head}{num}_{tail}={v}")), head
+        blocked += 1
+    for name in ("stepson_key", "transferee_code",
+                 "boyfriend_key"):
+        for m in paths(name):
+            assert not ok(m), name
+
+    # powered-device compounds x tails x numbered
+    device = (
+        "oscilloscope heatgun gluegun chainsaw "
+        "breadmaker spectroscope fluoroscope nailgun "
+        "staplegun spraygun bandsaw circularsaw "
+        "tablesaw mitersaw coffeemaker icemaker "
+        "wafflemaker pastamaker endoscope "
+        "bronchoscope gyroscope"
+    ).split()
+    for head, tail, num in itertools.product(
+            device, ("key", "code"), ("", "2")):
+        assert not ok(manifest(
+            description=f"{head}{num}_{tail}={v}")), head
+        blocked += 1
+    for name in ("oscilloscope_key", "heatgun_code",
+                 "chainsaw_key", "breadmaker_code",
+                 "tailgating_key"):
+        for m in paths(name):
+            assert not ok(m), name
+
+    # security gerunds refuse, screening ambiguity kept
+    for head in ("tailgating", "piggybacking",
+                 "eavesdropping", "trespassing",
+                 "screening", "hotelier", "financier",
+                 "brigadier", "gatekeeper", "shopkeeper",
+                 "bookkeeper", "zookeeper"):
+        assert not ok(manifest(
+            description=f"{head}_key={v}")), head
+        blocked += 1
+
+    # legal baselines: leisure-event gerund + agent,
+    # home-repair gerund (base + re- form), living
+    # keeper, craft occupation, concrete building /
+    # numbered object, optical / manual device, craft
+    # maker, immediate family, descriptive -ee
+    legal = (
+        "sunbathing picnicking barbecuing sunbather "
+        "picnicker barbecuer frolicking ballooning "
+        "paragliding snowshoeing applepicking "
+        "insulating decking stuccoing weatherstripping "
+        "trimming reinsulating redecking restuccoing "
+        "retrimming siding concreting bricklaying "
+        "glazing guttering pruning goatkeeper "
+        "sheepkeeper henkeeper cowkeeper pigkeeper "
+        "chickenkeeper duckkeeper rabbitkeeper "
+        "deerkeeper bricklayer tilelayer carpetlayer "
+        "floorlayer pipelayer glazier farrier milliner "
+        "clothier hosier furrier currier garage garage2 "
+        "museum2 theater2 barn2 henhouse2 smokehouse2 "
+        "icehouse2 bunkhouse2 outhouse2 dwellinghouse2 "
+        "telescope microscope stethoscope periscope "
+        "kaleidoscope horoscope watergun toygun jigsaw "
+        "hacksaw handsaw seesaw shoemaker watchmaker "
+        "candymaker winemaker cheesemaker mother father "
+        "son daughter brother sister husband wife aunt "
+        "uncle coffee toffee marquee pedigree guarantee "
+        "degree entree history2 cutlery2 furniture2 "
+        "architecture2"
+    ).split()
+    passed = 0
+    for head, tail in itertools.product(
+            legal, ("key", "code")):
+        assert ok(manifest(
+            description=f"{head}_{tail}={v}")), head
+        passed += 1
+    assert blocked >= 330 and passed >= 180
