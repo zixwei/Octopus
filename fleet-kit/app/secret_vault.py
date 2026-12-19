@@ -106,6 +106,12 @@ NON_SENSITIVE_FIELDS = frozenset({
     "host", "hostname", "port", "username", "user", "account",
     "email", "from", "sender", "domain", "use_ssl", "use_tls",
     "hub_url", "region",
+    # Connector cloud-sync metadata (#342): identity/version/
+    # fingerprint of a connector credential, echoed so the app
+    # can merge by (identity, version) without ever reading the
+    # key back. None of these carry key material.
+    "label", "stable_id", "identities", "connected_at",
+    "base_url", "version", "fingerprint", "deleted",
 })
 _SENSITIVE_MARKERS = (
     "password", "passwd", "pwd", "secret", "token", "api_key",
