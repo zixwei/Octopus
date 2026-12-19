@@ -525,6 +525,27 @@ _FORWARDER_TASK: asyncio.Task | None = None
 
 
 @app.on_event("startup")
+async def _raise_threadpool_limit():
+    """Sync endpoints share anyio's threadpool (default 40 tokens).
+    Fleet polling saturates it: /health alone took 7.7s queued behind
+    sync handlers while pool connections sat idle (2026-12-19).
+    Raise to AI_FLEET_THREADPOOL_TOKENS (default 128), capped at the
+    DB pool borrow capacity (size + queue_max): sync handlers borrow
+    pool connections, so tokens above capacity convert graceful
+    threadpool queueing into PoolExhausted under burst (#337 B2)."""
+    import os as _os
+
+    import anyio
+
+    try:
+        requested = int(_os.environ.get("AI_FLEET_THREADPOOL_TOKENS", "128"))
+    except ValueError:
+        requested = 128
+    tokens = _db_pool.clamp_threadpool_tokens(requested)
+    anyio.to_thread.current_default_thread_limiter().total_tokens = tokens
+
+
+@app.on_event("startup")
 async def _start_event_forwarder():
     """Start (or restart) the single in-process hub_events forwarder.
 
@@ -767,7 +788,7 @@ async def sqlite_operational_handler(request: Request,
 
 
 @app.get("/health")
-def health():
+async def health():
     return {"status": "ok", "service": "agent-fleet-hub",
             "version": "1.0.0-fleet-kit", "db_pool": db.pool_stats()}
 
@@ -2559,14 +2580,16 @@ def create_batch(body: BatchTaskIn, auth=Depends(require_task_auth)):
     return {"group_id": group_id, "tasks": created}
 
 
-def _is_task_participant(task: dict, agent_id: str) -> bool:
+def _is_task_participant(task: dict, agent_id: str, messages=None) -> bool:
     """#qela9z/#axb1ea: an agent takes part in a task as its assignee,
     its creator, or the sender/recipient of one of its messages."""
     if agent_id in (task["agent_id"], task.get("created_by_agent_id")):
         return True
+    if messages is None:
+        messages = bus.list_for_task(task["task_id"])
     return any(
         agent_id in (m.get("sender_agent_id"), m.get("recipient_agent_id"))
-        for m in bus.list_for_task(task["task_id"])
+        for m in messages
     )
 
 
@@ -3870,7 +3893,7 @@ def list_messages(task_id: str, auth=Depends(require_api_key)):
     # part in -- assignee, creator, or sender/recipient of one of its
     # messages. Any other agent in the tenant gets 403 and no text.
     agent_id = auth.get("agent_id")
-    if agent_id is not None and not _is_task_participant(task, agent_id):
+    if agent_id is not None and not _is_task_participant(task, agent_id, messages):
         raise HTTPException(
             status_code=403,
             detail="agent is not a participant of this task",

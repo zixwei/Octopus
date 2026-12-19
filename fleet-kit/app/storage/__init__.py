@@ -4901,8 +4901,12 @@ def record_receipt(message_id, recipient_agent_id, tenant_id, received_at):
 
 def get_receipt(message_id):
     with connect() as conn:
+        # Pin the selection rule: schema allows one row per recipient,
+        # so a multi-recipient message resolves to the lowest
+        # recipient_agent_id, matching list_messages (#337 B1).
         row = conn.execute(
-            "SELECT * FROM message_receipts WHERE message_id = ?",
+            "SELECT * FROM message_receipts WHERE message_id = ? "
+            "ORDER BY recipient_agent_id LIMIT 1",
             (message_id,),
         ).fetchone()
     return dict(row) if row else None
@@ -4914,6 +4918,23 @@ def list_messages(task_id):
             "SELECT * FROM messages WHERE task_id = ? ORDER BY created_at",
             (task_id,),
         ).fetchall()
+        # Receipts in one query on the same connection: the old
+        # per-message get_receipt borrowed a pool connection per row
+        # (Hub hemostasis round 4, GET /tasks/{id}/messages was the
+        # top borrow route after round 2).
+        receipts = {}
+        ids = [r["message_id"] for r in rows]
+        for i in range(0, len(ids), 500):
+            chunk = ids[i:i + 500]
+            marks = ",".join("?" * len(chunk))
+            for rr in conn.execute(
+                    f"SELECT * FROM message_receipts "
+                    f"WHERE message_id IN ({marks}) "
+                    f"ORDER BY message_id, recipient_agent_id", chunk):
+                # First-wins: multi-recipient rows resolve to the
+                # lowest recipient_agent_id, as get_receipt does;
+                # last-wins flipped the observable choice (#337 B1).
+                receipts.setdefault(rr["message_id"], dict(rr))
     out = []
     first_at = None
     agent_steps = 0
@@ -4926,7 +4947,7 @@ def list_messages(task_id):
             clean_surrogates_deep(loads_stored_json(
                 d["payload"], {"_unparseable_payload": True})))
         # Delivery receipt, if the recipient has confirmed receipt.
-        d["receipt"] = get_receipt(d["message_id"])
+        d["receipt"] = receipts.get(d["message_id"])
         # Reply meta for the bubble footer (owner 2026-12-14: steps /
         # duration must be real, not "未知"): steps = agent messages
         # in this task up to and including this one; duration =
