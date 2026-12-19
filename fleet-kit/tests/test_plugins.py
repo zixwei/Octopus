@@ -2386,7 +2386,7 @@ def test_decision_a_round15_shape_binding_matrix():
         "birdhouse dollhouse station bookshop butcher "
         "florist barber tailor cobbler blacksmith carpenter "
         "plumber electrician mechanic farmer shepherd "
-        "fisherman hunter miner sailor pilot captain puzzle "
+        "fisherman hunter miner sailor pilot puzzle "
         "ribbon helmet jacket dentist teacher writer "
         "candle saddle velvet orchard meadow harbor "
         "teapot basket ladder hammer wrench "
@@ -3450,9 +3450,9 @@ def test_decision_a_round21_venue_relation_activity_matrix():
         "journalist scientist surgeon architect "
         "photographer politician athlete swimmer runner "
         "cyclist boxer wrestler fencer archer skater "
-        "skier surfer camper hiker fisher captain "
+        "skier surfer camper hiker fisher "
         "attorney detective guard sentry soldier marine "
-        "veteran colonel general deputy "  # admiral moved to authority baseline R40
+        "veteran colonel general deputy "  # admiral R40 / captain R41 moved to authority baseline
         
         "ranger trooper professor "
         "clerk teller coach trainer "
@@ -4188,7 +4188,7 @@ def test_decision_a_round25_subject_grammar_matrix():
         "teacher painter butcher florist barber tailor "
         "cobbler carpenter plumber electrician mechanic "
         "farmer shepherd fisherman hunter miner sailor "
-        "pilot captain lawyer doctor nurse engineer "
+        "pilot lawyer doctor nurse engineer "
         "designer artist singer dancer actor writer "
         "dentist baker driver king queen prince duke "
         "lord lady saint angel knight chief general "

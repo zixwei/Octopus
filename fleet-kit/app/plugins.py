@@ -507,6 +507,10 @@ _OBJECT_CONCEPTS = {
     "veneer", "plywood", "laminate", "linoleum", "melamine",
     "formica", "particleboard", "fiberboard", "drywall",
     "cellophane", "membrane", "hardboard", "chipboard",
+    # woven / fibre material field (wicker / rattan kin):
+    # material noun, not -er agent derivation
+    "wicker", "rattan", "seagrass", "raffia", "sisal",
+    "jute", "hemp", "flax", "cane",
 }
 
 _ACTIVITY_CONCEPTS = {
@@ -581,7 +585,7 @@ _OCCUPATION_CONCEPTS = {
     "butcher", "florist", "barber", "tailor", "cobbler",
     "blacksmith", "carpenter", "plumber", "electrician",
     "mechanic", "farmer", "shepherd", "fisherman",
-    "hunter", "miner", "sailor", "pilot", "captain",
+    "hunter", "miner", "sailor", "pilot",
     "dentist", "teacher", "writer", "knight", "baker",
     "driver", "painter", "singer", "dancer", "actor",
     "artist", "lawyer", "doctor", "nurse", "engineer",
@@ -685,6 +689,11 @@ _NATURE_CONCEPTS = {
     "winter", "summer", "spring", "autumn", "harvest",
     "estuary", "tributary", "escarpment", "headland",
     "promontory", "bluff",
+    # glacial / fluvial geoform field (esker / drumlin /
+    # moraine kin): ordinary geography nouns, not -er
+    # agent derivation
+    "esker", "drumlin", "moraine", "kame", "cirque",
+    "arete", "tarn", "fjord", "oxbow", "arroyo",
     "weather", "climate", "breeze", "frost", "dew", "mist",
     "fog", "hail", "sleet", "ember", "flame", "spark",
 }
@@ -1229,6 +1238,11 @@ _PROFESSIONAL_GERUND_STEMS = {
     "comedian", "comed", "magician", "pharmacist",
     "pharmac", "therapist", "therap", "journalist",
     "contract", "captain", "pilot", "dentist", "lawyer",
+    # manufacturing / fastening operation gerund stems
+    # (stapling / tunneling / shackling kin): subject
+    # operations, never -ling diminutive nouns
+    "stapl", "staple", "tunnel", "shackl", "shackle",
+    "shuffl", "shuffle",
     "doctor", "nurse", "nurs", "mechanic", "shepherd",
     "butcher", "tailor", "barber", "cobble", "cobbl",
     "carpenter", "plumb", "electric", "invent",
@@ -1822,24 +1836,34 @@ def _energy_drive_evidence(mod: str) -> bool:
 
 
 def _ly_subject(head: str) -> bool:
-    """-ly over a subject stem (B2-R40): secretly /
-    nuclearly / sessionly / tokenly / kingly / priestly
-    kin carry core/access/role/energy stem evidence and
-    refuse; ordinary -ly (worldly / motherly / scholarly
-    / friendly kin) passes on its stem."""
+    """-ly over a subject stem (B2-R40/R41): secretly /
+    nuclearly / sessionly / tokenly / kingly / priestly /
+    cipherly / courtly kin refuse on the same stem
+    evidence that judges the bare head -- core / access /
+    access-domain / relation / occupation / energy stem,
+    or an authority venue head (court kin). The -ly stem
+    set is not a second enumeration beside the bare-head
+    evidence. Ordinary -ly (worldly / motherly /
+    scholarly / friendly kin) passes on its stem."""
     if not head.endswith("ly") or len(head) < 6:
         return False
     stem = head[:-2]
-    return stem in _CORE_SUBJECTS or stem in _ACCESS_ROOTS \
-        or stem in _SUBJECT_QUALIFIERS \
-        or stem in _RELATION_HEADS \
-        or stem in _OCCUPATION_CONCEPTS \
-        or stem in _ENERGY_BARE_MODIFIERS \
-        or stem in _POWER_ELEMENTS \
-        or stem.endswith(("ic", "ical")) \
-        or stem in ("nuclear", "solar", "lunar", "atomic",
-                    "thermal", "electric", "magnetic",
-                    "kinetic", "static", "dynamic")
+    if stem in _CORE_SUBJECTS or stem in _ACCESS_ROOTS \
+            or stem in _SUBJECT_QUALIFIERS \
+            or stem in _RELATION_HEADS \
+            or stem in _OCCUPATION_CONCEPTS \
+            or stem in _ENERGY_BARE_MODIFIERS \
+            or stem in _POWER_ELEMENTS \
+            or stem in _ACCESS_DOMAIN_STEMS \
+            or stem in _CORE_TAIL_NOUNS \
+            or stem == "court" \
+            or stem.endswith(("ic", "ical")) \
+            or stem in ("nuclear", "solar", "lunar",
+                        "atomic", "thermal", "electric",
+                        "magnetic", "kinetic", "static",
+                        "dynamic"):
+        return True
+    return False
 
 
 @lru_cache(maxsize=16384)
@@ -1880,6 +1904,8 @@ def _descriptive_derivation(head: str) -> bool:
     # stem with no core/access/subject/energy evidence;
     # secretly / nuclearly kin carry such evidence and
     # refuse in the guard
+    if _ly_subject(head):
+        return False
     if head.endswith("ly") and len(head) >= 6:
         stem = head[:-2]
         if (stem not in _CORE_SUBJECTS
@@ -1892,8 +1918,6 @@ def _descriptive_derivation(head: str) -> bool:
                     stem.endswith("i")
                     and _word_form(stem[:-1] + "y")))):
             return True
-    if _ly_subject(head):
-        return False
     # ordinary noun form default (phonotactics, not a
     # dictionary or suffix list)
     if _ordinary_form(head):
@@ -2412,6 +2436,41 @@ def _agent_pass_evidence(head: str) -> bool:
     return False
 
 
+def _ary_person(head: str) -> bool:
+    """-ary person / authority derivation (B4-R39,
+    B2-R41): refuses only on subject stem evidence --
+    the closed person-stem class (secretary / notary /
+    emissary / beneficiary kin), an authority / access
+    stem, or a regular allomorph of the stem that
+    itself carries relation / agent evidence
+    (constabulary -> constable, plenipotentiary ->
+    plenipotent kin). Ordinary -ary nouns (sanctuary /
+    salary / boundary / estuary / vocabulary kin) pass
+    by default; suffix shape alone is not agent
+    evidence."""
+    if not head.endswith("ary") or len(head) <= 5:
+        return False
+    stem = head[:-3]
+    if stem in (
+            "secret", "not", "emiss", "actu", "burs",
+            "commiss", "dignit", "function", "mission",
+            "mercen", "advers", "benefici", "judici",
+            "intermedi", "auxili") \
+            or stem in _AUTHORITY_AGENT_STEMS \
+            or stem in _ACCESS_DOMAIN_STEMS:
+        return True
+    variants = {stem, stem + "e"}
+    if stem.endswith("i"):
+        variants.add(stem[:-1])
+        variants.add(stem[:-1] + "e")
+    if stem.endswith("ul"):
+        # constabul- -> constable allomorph; vocabul-
+        # -> vocable carries no relation evidence
+        variants.add(stem[:-2] + "le")
+    return any(_relation_role(v) or _agent_derivation(v)
+               for v in variants if len(v) >= 4)
+
+
 @lru_cache(maxsize=16384)
 def _agent_derivation(head: str) -> bool:
     """Agent / instrument / role derivation default
@@ -2450,20 +2509,7 @@ def _agent_derivation(head: str) -> bool:
         # escarpment kin) passes by default
         return False
     if head.endswith("ary") and len(head) > 5:
-        # -ary person derivation only on subject stem
-        # evidence (secretary / notary / emissary /
-        # beneficiary kin); ordinary -ary nouns
-        # (sanctuary / salary / boundary / estuary kin)
-        # pass by default, suffix shape alone is not
-        # agent evidence (B4-R39)
-        stem = head[:-3]
-        return stem in (
-            "secret", "not", "emiss", "actu", "burs",
-            "commiss", "dignit", "function", "mission",
-            "mercen", "advers", "benefici", "judici",
-            "intermedi", "auxili") \
-            or stem in _AUTHORITY_AGENT_STEMS \
-            or stem in _ACCESS_DOMAIN_STEMS
+        return _ary_person(head)
     for suffix in ("er", "or", "ant", "ent", "ist",
                    "ian", "eer", "ster"):
         if head.endswith(suffix) \
@@ -2593,6 +2639,38 @@ def _ops_derivation(head: str) -> bool:
     return False
 
 
+def _ling_noun(head: str) -> bool:
+    """-ling diminutive ordinary noun (B4-R41):
+    hatchling / yearling / fledgling / seedling /
+    duckling kin are ordinary animal / plant / age
+    nouns; the -ling shape alone never overturns the
+    ordinary-noun default. A subject stem under -ling
+    (kingling / lordling kin) and the closed person
+    list in _agent_derivation (weakling / hireling
+    kin) still refuse in the guard."""
+    if not head.endswith("ling") or len(head) < 7:
+        return False
+    stem = head[:-4]
+    # gerund parse competition: a vowel-final, -l-final,
+    # doubled-consonant or -ck stem is the -le / -l verb
+    # gerund (whaling / ruling / smuggling / shackling
+    # kin), not a diminutive noun stem; those gerunds
+    # judge on activity evidence as before
+    if stem[-1:] in "aiou" or stem.endswith("l") \
+            or stem.endswith("ck") \
+            or (len(stem) >= 2 and stem[-1] == stem[-2]
+                and stem[-1] not in "aeiou"):
+        return False
+    if _gerund_stems(head) & _PROFESSIONAL_GERUND_STEMS:
+        return False
+    if stem in _CORE_SUBJECTS or stem in _ACCESS_ROOTS \
+            or stem in _SUBJECT_QUALIFIERS \
+            or stem in _RELATION_HEADS \
+            or stem in _OCCUPATION_CONCEPTS:
+        return False
+    return _word_form(stem)
+
+
 def _subject_gerund(head: str) -> bool:
     """Operation gerund evidence (B2-R30): default refuse
     for a gerund with no activity evidence. Security,
@@ -2601,6 +2679,8 @@ def _subject_gerund(head: str) -> bool:
     forms inherit the base verdict for every prefix
     family. Activity gerunds pass in _activity_ing."""
     if not head.endswith("ing") or len(head) < 6:
+        return False
+    if _ling_noun(head):
         return False
     if _activity_evidence(head):
         return False
@@ -2628,6 +2708,8 @@ def _ops_ing(head: str) -> bool:
             or head in _DESCRIPTIVE_QUALIFIERS:
         return False
     if not head.endswith("ing") or len(head) < 6:
+        return False
+    if _ling_noun(head):
         return False
     if _activity_ing(head):
         return False
@@ -2940,10 +3022,18 @@ _RELATION_HEADS = {
     # closed office-title class (caliph / nuncio /
     # vicereine kin); royalty labels (duke / earl / baron
     # kin) remain descriptive baseline
-    "caliph", "emir", "sheikh", "sheik", "ayatollah",
+    "caliph", "emir", "sheikh", "sheik", "ayatollah", "khan",
     "mullah", "lama", "nuncio", "internuncio",
     "vicereine", "regent", "admiral", "commodore",
     "midshipman", "boatswain", "tribunal",
+    # naval / command office incumbent, same closed
+    # office-title class as admiral / commodore
+    # (captain kin, B2-R41); skill-occupation and
+    # royalty labels still pass
+    "captain",
+    # betrothal kinship role, same relation class as
+    # spouse / widow (fiance / fiancee kin, B2-R41)
+    "fiance", "fiancee", "parole",
 }
 # Authority agent stems: the -er / -or derivation of an
 # authority / operation stem is an organization role
@@ -2960,6 +3050,36 @@ _AUTHORITY_AGENT_STEMS = {
     "ancest", "descend", "prefect", "legislat",
     "judicat", "chancell", "rect",
 }
+
+
+def _court_venue(head: str) -> bool:
+    """Modifier + court authority venue (B2-R41): the
+    court head binds whatever modifier precedes it
+    unless the modifier carries positive descriptive
+    evidence (sport / activity, food, architectural or
+    surface field). Possessive-plural modifiers
+    (magistratescourt kin) judge on their singular."""
+    if not head.endswith("court") or len(head) <= 5:
+        return False
+    prefix = head[:-5]
+    if prefix.endswith("court"):
+        return True
+    candidates = {prefix}
+    candidates.update(_singular_candidates(prefix))
+    for cand in candidates:
+        if cand in _ACTIVITY_CONCEPTS \
+                or cand in _FOOD_FIELD_CONCEPTS \
+                or cand in ("food", "fore", "inner",
+                            "outer", "sand", "clay",
+                            "grass", "hard", "sport",
+                            "sports", "ball") \
+                or (cand.endswith("ball")
+                    and _word_form(cand)):
+            return False
+    return len(prefix) >= 3 and any(c in "aeiouy"
+                                     for c in prefix) \
+        and (_word_form(prefix) or any(
+            _word_form(c) for c in candidates))
 
 
 @lru_cache(maxsize=16384)
@@ -3183,19 +3303,19 @@ def _relation_role(head: str) -> bool:
             if stem in _AUTHORITY_AGENT_STEMS \
                     or stem + "e" in _AUTHORITY_AGENT_STEMS:
                 return True
-    # court authority venue derivation (B2-R40):
-    # supreme/high/district/federal/appellate/circuit
-    # court and courthouse compounds are authority
-    # places; sport court (tenniscourt kin) is descriptive
-    if head.endswith("court") and len(head) > 5:
-        prefix = head[:-5]
-        if prefix in ("supreme", "high", "district",
-                      "federal", "appellate", "circuit",
-                      "crown", "magistrate", "county",
-                      "state", "trial", "juvenile",
-                      "bankruptcy", "tax", "military",
-                      "kangaroo") or prefix.endswith("court"):
-            return True
+    # court authority venue derivation (B2-R40/R41):
+    # a modifier + court compound is an authority venue
+    # by derivation class, complete over the court-class
+    # taxonomy (supreme / superior / municipal / probate
+    # / chancery / sessions / magistrates kin, possessive
+    # plural included) -- no modifier enumeration is
+    # consulted. Only positive descriptive evidence
+    # passes it: a sport / activity modifier (tennis /
+    # basketball / squash kin), a food modifier
+    # (foodcourt kin), or an architectural / surface
+    # modifier (forecourt / claycourt kin).
+    if _court_venue(head):
+        return True
     # fused qualifier + relation head (teamlandlord /
     # teaminspector kin): the relation head binds
     # whatever qualifier precedes it
@@ -3215,6 +3335,14 @@ def _relation_role(head: str) -> bool:
         # not decompose into a ruler suffix fragment
         if head.startswith(("counter", "over", "re")) \
                 and head[cut:].endswith("arch"):
+            continue
+        # court venue judges the whole head only
+        # (B2-R41): a descriptive sport compound
+        # (basketballcourt kin) does not decompose
+        # into a fragment modifier + court; a fused
+        # qualifier over a court venue still refuses
+        # whole-head (teamsuperiorcourt kin)
+        if head[cut:].endswith("court"):
             continue
         if _word_form(head[:cut]) \
                 and _relation_role(head[cut:]):
@@ -3575,11 +3703,18 @@ def _keeper_craft_pass(head: str) -> bool:
     return False
 
 
-# Abstract-subject stems (B4-R39): closed credential /
-# identity / operation / authority stem class under an
-# abstract suffix (-tion / -ment / -ance / -ity / -ship
-# kin). The suffix alone is ordinary noun morphology;
-# only these stems carry subject evidence.
+# Abstract-subject stems (B4-R39, B2-R41): closed
+# credential / identity / operation / authority stem
+# class under an abstract suffix (-tion / -ment /
+# -ance / -ence / -ency / -acy / -ity / -ship kin),
+# complete by semantic field -- coercive / legal
+# process, fiscal process, identity / status, and the
+# credential / operation field below. One stem judges
+# every suffix form of its derivation; surface names
+# are never listed. The suffix alone is ordinary noun
+# morphology (pavement / purity / friendship kin pass
+# by default); only these stems carry subject
+# evidence.
 _ABSTRACT_SUBJECT_STEMS = {
     "enroll", "enrol", "deploy", "assign", "manage",
     "govern", "develop", "pay", "employ", "invest",
@@ -3630,7 +3765,103 @@ _ABSTRACT_SUBJECT_STEMS = {
     "aggrega", "aggregate", "distribu", "distribute",
     "induc", "induct", "irriga", "irrigate",
     "audi", "audience", "asser", "assert", "ledv",
+    # coercive / legal process field (detention /
+    # expulsion / indictment / impeachment kin): the
+    # authority-operation class complete by process,
+    # not by surface name
+    "deten", "detain", "expul", "expel", "deporta",
+    "deport", "incarcera", "incarcerate", "indict",
+    "convic", "convict", "surveill", "surveil",
+    "allegi", "obedi", "disobedi", "confine", "confin",
+    "punish", "enlist", "conscrip", "conscript",
+    "extradi", "extradite", "interroga", "interrogate",
+    "confisca", "confiscate", "impeach", "deposi",
+    "depose", "imprison", "banish", "arrest",
+    "apprehen", "adjudica", "adjudicate", "arbitra",
+    "arbitrate", "litiga", "litigate", "legisla",
+    "legislate", "regula", "regulate", "enforce",
+    "censur", "censor", "persecu", "persecute",
+    "oppress", "oppres", "suppress", "suppres",
+    "repress", "repres", "proba", "probate",
+    "investiga", "investigate", "inheri", "inherit",
+    "remitt", "remit", "assur", "assure",
+    "independ", "resid", "reside", "bail",
+    # fiscal process field (disbursement / allotment /
+    # taxation / appropriation kin)
+    "disburse", "disburs", "allot", "taxa", "tax",
+    "appropria", "appropriate", "alloca", "allocate",
+    "reimburse", "reimburs", "compensa", "compensate",
+    "remunera", "remunerate",
+    # identity / status field (citizenship /
+    # guardianship / liability / immunity /
+    # eligibility kin): person and status stems under
+    # -ship / -ity / -ency
+    "guardian", "citizen", "trustee", "liabil",
+    "liable", "immun", "immune", "eligibil",
+    "eligible", "ineligibil", "sovereign", "legitim",
+    "authentic", "national", "naturaliza",
+    "naturalize", "immigr", "immigra", "immigrate",
+    "emigr", "emigra", "emigrate", "residen",
+    "presiden", "presid", "president", "warden",
+    "apprentice", "ward", "heir", "suprem",
+    "diplom", "bureaucr",
+    # legal-status / fiscal-status field (eviction /
+    # bankruptcy / custody / indemnity kin)
+    "evic", "evict", "foreclos", "bankrupt", "bankruptc",
+    "insolv", "solv", "indemn", "amnest", "clem", "leni",
+    "accountabil", "transpar", "traceabil", "auditabil",
+    "revocabil", "transferabil", "negotiabil",
+    "assignabil", "enforceabil", "admissibil", "credibil",
+    "patern", "matern", "fratern", "custod", "seiz",
+    "forfeit", "disclos", "expendi", "expendit", "proced",
 }
+
+
+def _abstract_subject(head: str) -> bool:
+    """Abstract authority / operation derivation
+    (B2-R41): an abstract suffix over a subject stem
+    refuses; the suffix alone passes by default.
+    Regular allomorphs are generated, never listed per
+    surface name: -i / -a stem alternation
+    (eligibil- / certifica- kin) and the -c + -ence
+    alternation (licence -> licens- kin, judged on the
+    same stem as licensee; the bare license form
+    carries no abstract suffix and stays a recorded
+    known limitation). A stem variant that itself
+    carries relation / agent evidence (guardian /
+    trustee kin under -ship) refuses on that evidence.
+    Exact descriptive qualifiers and concepts
+    (operation / station kin) exempt."""
+    if head in _DESCRIPTIVE_QUALIFIERS \
+            or head in _DESCRIPTIVE_CONCEPTS \
+            or len(head) < 6:
+        return False
+    for suffix in ("tion", "sion", "ment", "ance",
+                   "ence", "ency", "acy", "ity",
+                   "ship", "ism", "ure", "cy", "y"):
+        if head.endswith(suffix):
+            stem = head[:-len(suffix)]
+            variants = {stem, stem + "e", stem + "y"}
+            if stem.endswith("i"):
+                variants.add(stem[:-1] + "y")
+            if stem.endswith("a"):
+                variants.add(stem[:-1] + "y")
+                variants.add(stem[:-1] + "e")
+            if suffix == "ence" and stem.endswith("c"):
+                variants.add(stem + "ens")
+                variants.add(stem + "ense")
+            if variants & _ABSTRACT_SUBJECT_STEMS \
+                    or variants & _ACCESS_DOMAIN_STEMS \
+                    or variants & _AUTHORITY_AGENT_STEMS \
+                    or variants & _ACCESS_ROOTS \
+                    or variants & _RELATION_HEADS:
+                return True
+            if suffix in ("y", "ure", "cy"):
+                return False
+            return any(
+                _relation_role(v) or _agent_derivation(v)
+                for v in variants if len(v) >= 5)
+    return head.endswith(("approval", "consent"))
 
 
 @lru_cache(maxsize=16384)
@@ -3714,6 +3945,29 @@ def _credential_head(head: str, tail: str) -> bool:
         for singular in _singular_candidates(head):
             if _credential_head(singular, tail):
                 return True
+    # derivational prefix transparency (B2-R41): co- /
+    # sub- / counter- over a subject derivation inherits
+    # the base verdict (cobeneficiary / subbeneficiary
+    # kin, judged on beneficiary); a descriptive base
+    # (copilot / coeducation / subway kin) carries no
+    # subject derivation and passes
+    for prefix in ("counter", "sub", "co"):
+        if prefix == "co" and head.startswith("counter"):
+            continue
+        if head.startswith(prefix) \
+                and len(head) > len(prefix) + 3:
+            rest = head[len(prefix):]
+            if rest not in _DESCRIPTIVE_CONCEPTS \
+                    and rest not in _DESCRIPTIVE_QUALIFIERS \
+                    and _ordinary_form(rest) and (
+                        _relation_role(rest)
+                        or _ary_person(rest)
+                        or _abstract_subject(rest)
+                        or _ly_subject(rest)
+                        or _court_venue(rest)
+                        or (rest.endswith("ee")
+                            and not _ee_descriptive(rest))):
+                return True
     if head.endswith("house") and len(head) > 8:
         prefix = head[:-5]
         if prefix == "court" or (
@@ -3722,38 +3976,17 @@ def _credential_head(head: str, tail: str) -> bool:
             return True
     if head.endswith("signature") and len(head) > 9:
         return True
-    # abstract process noun (B2-R27, narrowed B4-R39):
-    # certification / approval / entitlement /
-    # subscription / membership kin are operation /
-    # identity subjects on their stem evidence, never on
-    # suffix shape alone -- an ordinary noun (escarpment /
-    # pavement / ambulance / purity / friendship kin)
-    # passes by default and -ment / -ance / -ity / -ship
-    # shape does not overturn it. Exact descriptive
-    # qualifiers and concepts (operation / station kin)
-    # exempt.
-    if head not in _DESCRIPTIVE_QUALIFIERS \
-            and head not in _DESCRIPTIVE_CONCEPTS \
-            and len(head) >= 6:
-        for suffix in ("tion", "sion", "ment", "ance",
-                       "ence", "ity", "ship", "ism"):
-            if head.endswith(suffix):
-                stem = head[:-len(suffix)]
-                variants = {stem, stem + "e", stem + "y"}
-                if stem.endswith("i"):
-                    variants.add(stem[:-1] + "y")
-                if stem.endswith("a"):
-                    variants.add(stem[:-1] + "y")
-                    variants.add(stem[:-1] + "e")
-                if variants & _ABSTRACT_SUBJECT_STEMS \
-                        or variants & _ACCESS_DOMAIN_STEMS \
-                        or variants & _AUTHORITY_AGENT_STEMS \
-                        or variants & _ACCESS_ROOTS \
-                        or variants & _RELATION_HEADS:
-                    return True
-                break
-        if head.endswith(("approval", "consent")):
-            return True
+    # abstract process noun (B2-R27, narrowed B4-R39,
+    # stem class completed B2-R41): certification /
+    # detention / citizenship / membership kin are
+    # operation / identity / authority subjects on
+    # their stem evidence, never on suffix shape alone
+    # -- an ordinary noun (escarpment / pavement /
+    # ambulance / purity / friendship kin) passes by
+    # default. Exact descriptive qualifiers and
+    # concepts (operation / station kin) exempt.
+    if _abstract_subject(head):
+        return True
     # no -al abstract rule (B4-R29): ordinary -al
     # adjectives and concrete compounds pass
     # (material / natural / sundial kin); approval
@@ -3974,6 +4207,21 @@ def _credential_head(head: str, tail: str) -> bool:
             return True
         if head.startswith("nano") and len(head) > 6:
             return True
+    # fused qualifier over a subject derivation
+    # (B2-R41): the fused segment judges like the bare
+    # derivation (teamsecretly / teamchiefly /
+    # teamdetention kin refuse with secretly / chiefly /
+    # detention); the qualifier side is never
+    # enumerated, the derivation side judges by the
+    # same helpers
+    if len(head) >= 10:
+        for cut in range(3, len(head) - 5):
+            rest = head[cut:]
+            if _word_form(head[:cut]) and (
+                    _ly_subject(rest)
+                    or _abstract_subject(rest)
+                    or _ary_person(rest)):
+                return True
     # ordinary-form default (B4/B-TEST-R38, criterion A):
     # a bare head bound to a value refuses only on
     # subject / device / energy evidence above (office,
@@ -3998,6 +4246,7 @@ _ONSETS = {
     "scr", "squ", "chr", "ph", "sh", "ch", "th", "wh",
     "qu", "gn", "kn", "wr", "ps", "sch", "scl", "spl", "rh", "sq", "gh",
     "fj", "bj", "dj", "gj", "hj", "kj", "lj", "mj", "nj",
+    "kh",
     "schn", "schm", "schw", "schr",
     "pj", "rj", "sj", "tj", "vj", "zj", "hl", "thl",
 }
