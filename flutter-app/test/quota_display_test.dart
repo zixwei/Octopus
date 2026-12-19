@@ -3453,11 +3453,11 @@ void main() {
         }
       }
       expect(cases, 12 * 5 * 13 * 5 * 3);
-      // C5 attested 合法修复茎 103 (B13.2 g/p 尾词条身份
-      // debug/setup/bebop 类 +4, model/legal/final/tulip
-      // 类), 其余决定性 nonce 全降级。
-      expect(fresh, 103);
-      expect(degraded, cases - 103);
+      // C5 attested 合法修复茎 81 (B14.2 候选 len>=4 后
+      // len3 洗白 22 例降级, B13.2 时 103), 其余决定性
+      // nonce 全降级。
+      expect(fresh, 81);
+      expect(degraded, cases - 81);
     });
 
     test('B12.2 th 簇 nonce 网格降级 attested 真基照显', () {
@@ -3852,6 +3852,222 @@ void main() {
       }
       expect(cases, 12 * 5 * 10);
       expect(fresh, 9);
+    });
+  });
+
+  group('wuse #331 attempt13 矩阵 B14', () {
+    test('B14.1 glide+between 网格未 attested 逃逸 0 真基照显', () {
+      final Set<String> lemmas = quotaAttestedLemmas();
+      int cases = 0;
+      int fresh = 0;
+      for (final String glide in <String>['aw', 'ay', 'ew', 'ey', 'ow', 'oy']) {
+        for (final String bet in <String>[
+          '',
+          'b',
+          'c',
+          'd',
+          'f',
+          'g',
+          'h',
+          'j',
+          'k',
+          'l',
+          'm',
+          'n',
+          'p',
+          'q',
+          'r',
+          's',
+          't',
+          'v',
+          'w',
+          'x',
+          'y',
+          'z',
+          'th',
+          'ch',
+          'sh',
+        ]) {
+          for (final String nuc2 in <String>['a', 'e', 'i', 'o', 'u']) {
+            for (final String fc in <String>[
+              'b',
+              'p',
+              'g',
+              's',
+              'l',
+              'r',
+              'm',
+              'n',
+              't',
+              'k',
+              'f',
+              'v',
+              'd',
+              'z',
+              'h',
+            ]) {
+              final String stem = '$glide$bet$nuc2$fc';
+              for (final String suffix in <String>['liness', 'iliness']) {
+                cases++;
+                final QuotaDisplayStatus status = one(<String, dynamic>{
+                  'account_ref': 'password $stem$suffix'
+                }).status;
+                if (status == QuotaDisplayStatus.fresh) {
+                  fresh++;
+                  expect(
+                      lemmas.contains(stem) ||
+                          lemmas.contains('${stem}y') ||
+                          lemmas.contains('${stem}i'),
+                      isTrue,
+                      reason: '$stem$suffix');
+                } else {
+                  expect(status, QuotaDisplayStatus.degraded,
+                      reason: '$stem$suffix');
+                }
+              }
+            }
+          }
+        }
+      }
+      expect(cases, 6 * 25 * 5 * 15 * 2);
+      // 14 attested glide 真基 x2 形 (awed/awol/awful/awned/
+      // ayah/ayin/ewer/eyas/eyes/eyed/eyrir/owlet/owner/owned)。
+      expect(fresh, 28);
+      for (final String word in <String>[
+        'awbabliness',
+        'awthabliness',
+        'awbabiliness',
+        'awabliness',
+      ]) {
+        expect(one(<String, dynamic>{'account_ref': 'password $word'}).status,
+            QuotaDisplayStatus.degraded,
+            reason: word);
+      }
+    });
+
+    test('B14.2 len3 候选族不洗白 len>=4 基保持照显', () {
+      final Set<String> lemmas = quotaAttestedLemmas();
+      // il 基 len3 CVC 全词条基生成式 exact count。
+      int ilCases = 0;
+      int ilFresh = 0;
+      for (final String w in lemmas.where((String w) =>
+          w.length == 3 &&
+          !'aeiou'.contains(w[0]) &&
+          'aeiou'.contains(w[1]) &&
+          !'aeiou'.contains(w[2]))) {
+        ilCases++;
+        if (one(<String, dynamic>{'account_ref': 'password ${w}iliness'})
+                .status ==
+            QuotaDisplayStatus.fresh) {
+          ilFresh++;
+        }
+      }
+      expect(ilCases, 546);
+      expect(ilFresh, 34);
+      // stripL len3 元音尾全词条基生成式 exact count,
+      // fresh 逐例茎/派生词条核 (len3 基不再洗白)。
+      int stripCases = 0;
+      int stripFresh = 0;
+      for (final String w in lemmas
+          .where((String w) => w.length == 3 && 'aiou'.contains(w[2]))) {
+        stripCases++;
+        final String stem = '${w}l';
+        if (one(<String, dynamic>{'account_ref': 'password ${stem}liness'})
+                .status ==
+            QuotaDisplayStatus.fresh) {
+          stripFresh++;
+          expect(
+              lemmas.contains(stem) ||
+                  lemmas.contains('${stem}y') ||
+                  lemmas.contains(w),
+              isTrue,
+              reason: stem);
+        }
+      }
+      expect(stripCases, 170);
+      expect(stripFresh, 47);
+      for (final String word in <String>[
+        'beliliness',
+        'mililiness',
+        'aballiness',
+        'okalliness',
+      ]) {
+        expect(one(<String, dynamic>{'account_ref': 'password $word'}).status,
+            QuotaDisplayStatus.degraded,
+            reason: word);
+      }
+      for (final String word in <String>['heartiliness', 'tulipliness']) {
+        expect(one(<String, dynamic>{'account_ref': 'password $word'}).status,
+            QuotaDisplayStatus.fresh,
+            reason: word);
+      }
+    });
+
+    test('B14.3 p 尾 len4 真基照显 p nonce 网格逃逸 0', () {
+      final Set<String> lemmas = quotaAttestedLemmas();
+      for (final String word in <String>[
+        'gaapliness',
+        'nadpliness',
+        'vampliness',
+        'gaaplier',
+        'nadplier',
+        'frogliness',
+      ]) {
+        expect(one(<String, dynamic>{'account_ref': 'password $word'}).status,
+            QuotaDisplayStatus.fresh,
+            reason: word);
+      }
+      int cases = 0;
+      int fresh = 0;
+      for (final String onset in <String>[
+        'b',
+        'd',
+        'g',
+        'k',
+        'l',
+        'm',
+        'n',
+        'r',
+        's',
+        't',
+        'v',
+        'z',
+        '',
+      ]) {
+        for (final String nuc in <String>['a', 'e', 'i', 'o', 'u']) {
+          for (final String mid in <String>[
+            'b',
+            'd',
+            'g',
+            'k',
+            'l',
+            'm',
+            'n',
+            'r',
+            's',
+            't',
+            'v',
+            'z',
+          ]) {
+            for (final String nuc2 in <String>['a', 'e', 'i', 'o', 'u']) {
+              final String stem = '$onset$nuc$mid${nuc2}p';
+              cases++;
+              if (one(<String, dynamic>{
+                    'account_ref': 'password ${stem}liness'
+                  }).status ==
+                  QuotaDisplayStatus.fresh) {
+                fresh++;
+                expect(lemmas.contains(stem), isTrue, reason: stem);
+              }
+            }
+          }
+        }
+      }
+      expect(cases, 13 * 5 * 12 * 5);
+      expect(fresh, 14);
+      expect(
+          one(<String, dynamic>{'account_ref': 'password zorapliness'}).status,
+          QuotaDisplayStatus.degraded);
     });
   });
 

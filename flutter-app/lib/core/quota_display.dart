@@ -1584,7 +1584,9 @@ bool _attestedStem(String stem, {bool stripL = true}) {
     }
   }
   bool featureClass(String c) {
-    if (c.length < 3) return false;
+    // B14.2 attestation 候选统一 len>=4: il 基/stripL
+    // len3 词条 (bel/aba 类) 不洗白决定性 nonce 茎。
+    if (c.length < 4) return false;
     final String last = c[c.length - 1];
     final String prev = c[c.length - 2];
     // 静音 e 尾: 辅音 + e (bake/grace/place/tone/abode)。
@@ -1600,10 +1602,10 @@ bool _attestedStem(String stem, {bool stripL = true}) {
     // 根+尾身份核 stripL:false 挡, 不靠长度)。
     if ('aiou'.contains(last)) return true;
     if (last == 'i' && c.length >= 5) return true;
-    // i 核 + p 尾 (tulip 类尾音节); g/p 尾词条身份真基
-    // (debug/setup/bebop 类, 候选本身真词条)。
-    if (last == 'p' && prev == 'i') return true;
-    if ((last == 'g' || last == 'p') && c.length >= 5) return true;
+    // g/p 尾词条身份真基 (tulip/debug/setup/bebop 与
+    // gaap/nadp/vamp len4 p 尾类, B14.3 下限统一
+    // len>=4; 候选本身真词条, nonce p 茎不在词表)。
+    if (last == 'g' || last == 'p') return true;
     // 鼻音/r 尾真基 (atom/oven/item/velar 类); s 尾名词茎
     // (teras 类) 与 ll 尾 (brill 类) 不在此列。
     if ('aeiou'.contains(c[0]) && (last == 'm' || last == 'n' || last == 'r')) {
@@ -1651,8 +1653,12 @@ bool _decisiveRootTailShape(String stem, List<(int, int, String)> nuclei) {
     return false;
   }
   final String between = stem.substring(first.$2, last.$1);
-  // glide 首核的 w/y 即 between 辅音 (awab 类 between 空)。
-  if (_graphemes(between).length != (glideFirst ? 0 : 1)) return false;
+  // B14.1 glide 首核 between 0 或 1 grapheme 同属决定性
+  // 形 (awab 与 awbab/awthab 类; w/y 已入核, between
+  // 为其后辅音 grapheme 含 th/ch/sh)。between>=2
+  // 簇生成边界不变 (已知限制)。
+  final int betweenLen = _graphemes(between).length;
+  if (glideFirst ? betweenLen > 1 : betweenLen != 1) return false;
   String finalCoda = stem.substring(last.$2);
   if (finalCoda.length >= 2 &&
       finalCoda.endsWith('e') &&
