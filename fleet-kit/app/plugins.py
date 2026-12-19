@@ -1896,7 +1896,10 @@ _SUBJECT_EE_STEMS = {
     "predecess",
     "ancest", "descend", "legislat", "judicat", "chancell",
     "candidat", "delegat", "advocat", "representativ",
-    "operativ", "executiv", "legislativ",
+    "operativ", "executiv", "legislativ", "guarantor",
+    "creditor", "debtor", "lessor", "donor", "successor",
+    "predecessor", "ancestor", "legislator", "adjudicator",
+    "chancellor", "rector",
 }
 
 
@@ -2019,10 +2022,12 @@ def _ee_descriptive(head: str) -> bool:
         return True
     if stem.endswith("p") and len(stem) <= 4:
         return True
-    if stem.endswith(("er", "or")) and len(stem) >= 5 \
-            and stem not in _DESCRIPTIVE_CONCEPTS \
-            and stem not in _CLOTHING_CONCEPTS \
-            and stem + "e" not in _CLOTHING_CONCEPTS:
+    if stem in _OCCUPATION_CONCEPTS \
+            or stem in _RELATION_HEADS:
+        # occupation / office stem under -ee is a role
+        # subject (teacheree / sponsoree kin); lexical
+        # -ree concrete nouns (jamboree / degree kin)
+        # carry no such stem and pass below
         return False
     if stem.endswith("r") and len(stem) >= 6:
         # lexical -ree (degree / entree / jamboree
