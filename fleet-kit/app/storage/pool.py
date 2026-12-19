@@ -19,8 +19,9 @@ Design (red-teamed 2026-12-16, see card #tm1ktj):
   errors (uncertain state is never silently retried).
 - Nested borrows in one execution context (contextvars, not
   thread-local, so async tasks sharing a thread do not mix stacks)
-  fail fast when the pool is contended instead of hold-and-wait
-  deadlocking the whole pool; depth is capped (default 4).
+  share the outer connection under SAVEPOINT semantics (inner
+  rollback undoes only inner writes; see _ReentrantHandle) instead
+  of taking a second slot; depth is capped (default 4).
 - Returned wrappers are invalidated: using a connection or cursor
   after return raises PoolConnectionReturned instead of silently
   operating on a connection another borrower now owns.
@@ -245,10 +246,19 @@ def reset_route(token):
 
 _hold_lock = threading.Lock()
 _hold_stats = {}  # route -> [count, total_ms, max_ms, over_1s]
+# Route labels are templates (main._tag_db_route), so the key space is
+# the route table; the cap is a hard bound anyway so a bad label
+# source can never grow this dict (and /health) without limit (B1).
+_HOLD_STATS_MAX_KEYS = 512
+_HOLD_OVERFLOW_ROUTE = "(other)"
 
 
 def _record_hold(route, held_ms):
+    route = (route or "")[:200]
     with _hold_lock:
+        if route not in _hold_stats \
+                and len(_hold_stats) >= _HOLD_STATS_MAX_KEYS:
+            route = _HOLD_OVERFLOW_ROUTE
         row = _hold_stats.setdefault(route, [0, 0.0, 0.0, 0])
         row[0] += 1
         row[1] += held_ms
@@ -727,7 +737,7 @@ class PooledConnection:
         self._cursors = []
         self._held_token = None
         self._on_commit = []
-        self._rollback_only = False
+        self._savepoint_seq = 0
         self._borrowed_at = time.monotonic()
         self._route = _route.get()
 
@@ -740,7 +750,7 @@ class PooledConnection:
         if self._returned:
             return False
         try:
-            if exc_type is None and not self._rollback_only:
+            if exc_type is None:
                 self.commit()
             else:
                 self.rollback()
@@ -769,6 +779,10 @@ class PooledConnection:
         long-poll waiters only once a delivery row is visible."""
         self._check()
         self._on_commit.append(callback)
+
+    def _next_savepoint_name(self):
+        self._savepoint_seq += 1
+        return f"octopus_nested_{self._savepoint_seq}"
 
     def _run_on_commit(self):
         callbacks, self._on_commit = self._on_commit, []
@@ -975,46 +989,145 @@ class PooledConnection:
 class _ReentrantHandle:
     """Nested borrow in the same context: shares the outer borrow's
     single pooled connection instead of taking a second one (one
-    request, one connection). Inner commit is deferred to the outer
-    exit; inner rollback marks the whole borrow rollback-only.
-    Attribute access delegates to the outer PooledConnection."""
+    request, one connection), with SAVEPOINT transaction semantics
+    (B3, 2026-12-19):
+
+    - Inner entry inside an open outer transaction sets a savepoint.
+      Inner commit RELEASEs it (writes merge into the outer
+      transaction; the outer exit still decides commit/rollback).
+      Inner rollback / exception ROLLBACKs TO the savepoint and
+      RELEASEs it: only the inner writes are undone, outer writes
+      before and after survive. (The old rollback-only flag silently
+      discarded the whole outer transaction when an inner failure
+      was caught and swallowed, e.g. prune inside the lease sweep.)
+    - Inner entry with no open outer transaction sets no savepoint:
+      a savepoint there would be the outermost one and RELEASE would
+      commit early. Inner writes open the transaction themselves, so
+      an inner rollback rolls back exactly those writes; an inner
+      commit then fences later inner writes behind a fresh savepoint.
+    - on_commit callbacks registered inside a rolled-back inner scope
+      are discarded with it; outer-scope callbacks still fire.
+    - After close() any use raises PoolConnectionReturned (M1),
+      mirroring the outer wrapper. Bare close() without commit /
+      rollback merges inner writes into the outer transaction
+      (RELEASE), leaving the decision to the outer exit.
+
+    Attribute access otherwise delegates to the outer
+    PooledConnection."""
 
     def __init__(self, wrapper, token):
         object.__setattr__(self, "_wrapper", wrapper)
         object.__setattr__(self, "_token", token)
         object.__setattr__(self, "_closed", False)
+        object.__setattr__(self, "_savepoint", None)
+        object.__setattr__(self, "_on_commit_mark",
+                           len(wrapper._on_commit))
+        self._fence()
 
+    # -- internals ---------------------------------------------------
+    def _w(self):
+        return object.__getattribute__(self, "_wrapper")
+
+    def _check_open(self):
+        if object.__getattribute__(self, "_closed"):
+            raise PoolConnectionReturned(
+                "nested connection handle used after close")
+
+    def _fence(self):
+        """Set a savepoint for subsequent inner writes, if a
+        transaction is open to nest it in."""
+        wrapper = self._w()
+        conn = wrapper._entry.conn
+        if object.__getattribute__(self, "_savepoint") is None \
+                and conn.in_transaction:
+            name = wrapper._next_savepoint_name()
+            conn.execute(f"SAVEPOINT {name}")
+            object.__setattr__(self, "_savepoint", name)
+
+    def _release_savepoint(self, *, rollback=False):
+        name = object.__getattribute__(self, "_savepoint")
+        if name is None:
+            return False
+        object.__setattr__(self, "_savepoint", None)
+        conn = self._w()._entry.conn
+        try:
+            if rollback:
+                conn.execute(f"ROLLBACK TO {name}")
+            conn.execute(f"RELEASE {name}")
+        except sqlite3.OperationalError as exc:
+            if "no such savepoint" not in str(exc).lower():
+                raise
+            # Outer handle committed/rolled back while this inner
+            # scope was open; the savepoint died with that
+            # transaction and there is nothing left to undo/merge.
+            log.warning("nested savepoint %s already gone (%s)",
+                        name, exc)
+        return True
+
+    # -- delegation --------------------------------------------------
     def __getattr__(self, name):
-        return getattr(object.__getattribute__(self, "_wrapper"), name)
+        if name.startswith("__"):
+            raise AttributeError(name)
+        self._check_open()
+        return getattr(self._w(), name)
 
     def __setattr__(self, name, value):
-        setattr(object.__getattribute__(self, "_wrapper"), name, value)
+        self._check_open()
+        setattr(self._w(), name, value)
 
+    # -- lifecycle ---------------------------------------------------
     def __enter__(self):
+        self._check_open()
         return self
 
     def __exit__(self, exc_type, exc, tb):
-        if exc_type is not None:
-            object.__getattribute__(self, "_wrapper")._rollback_only = True
-        self.close()
+        try:
+            if exc_type is None:
+                self.commit()
+            else:
+                self.rollback()
+        finally:
+            self.close()
         return False
 
     def commit(self):
-        # Deferred: the outermost borrow commits everything at once.
-        return None
+        """Merge inner writes into the outer transaction (RELEASE
+        savepoint). The outermost borrow still commits for real."""
+        self._check_open()
+        self._release_savepoint()
+        # Callbacks registered so far belong to the outer scope now.
+        object.__setattr__(self, "_on_commit_mark",
+                           len(self._w()._on_commit))
+        self._fence()
 
     def rollback(self):
-        object.__getattribute__(self, "_wrapper")._rollback_only = True
+        """Undo only this inner scope's writes (ROLLBACK TO
+        savepoint); outer writes survive."""
+        self._check_open()
+        wrapper = self._w()
+        mark = object.__getattribute__(self, "_on_commit_mark")
+        del wrapper._on_commit[mark:]
+        if not self._release_savepoint(rollback=True):
+            conn = wrapper._entry.conn
+            if conn.in_transaction:
+                # No savepoint was set at entry (no outer transaction
+                # then), so this transaction holds only inner writes.
+                conn.rollback()
+        object.__setattr__(self, "_on_commit_mark",
+                           len(wrapper._on_commit))
+        self._fence()
 
     def close(self):
         if object.__getattribute__(self, "_closed"):
             return
-        object.__setattr__(self, "_closed", True)
         try:
-            _held.reset(object.__getattribute__(self, "_token"))
-        except (ValueError, LookupError):
-            pass
-
+            self._release_savepoint()
+        finally:
+            object.__setattr__(self, "_closed", True)
+            try:
+                _held.reset(object.__getattribute__(self, "_token"))
+            except (ValueError, LookupError):
+                pass
 
 def connect(path):
     """Borrow a connection for ``path`` (pooled unless disabled).
@@ -1089,3 +1202,5 @@ def _reset_for_tests(**overrides):
         pool.close_idle()
     _CONFIG = _Config(**overrides)
     _held.set(())
+    with _hold_lock:
+        _hold_stats.clear()

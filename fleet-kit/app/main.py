@@ -339,12 +339,33 @@ from octopus.fleet.constants import RESERVED_AGENT_IDS
 app = FastAPI(title="Octopus Hub", version="1.0.0-fleet-kit")
 
 
+def _route_template_label(request):
+    """Route template (e.g. /deliveries/{delivery_id}/ack) for hold
+    attribution, resolved by matching the app route table ourselves:
+    middleware runs before routing, so scope["route"] is always None
+    here and falling back to the raw path leaked raw ids into
+    /health and grew hold stats per id (B1, 2026-12-19). Unmatched
+    paths get one fixed label, never the raw path."""
+    partial = None
+    for route in request.app.routes:
+        try:
+            match, _child = route.matches(request.scope)
+        except Exception:
+            continue
+        if match == Match.FULL:
+            return getattr(route, "path", None) or "(unmatched)"
+        if match == Match.PARTIAL and partial is None:
+            # Path matched, method did not (405): template still
+            # identifies the route family without leaking ids.
+            partial = getattr(route, "path", None)
+    return partial or "(unmatched)"
+
+
 @app.middleware("http")
 async def _tag_db_route(request, call_next):
     # Borrow hold-time attribution (pool.hold_stats): which route
     # keeps pool connections longest. Path template, never raw ids.
-    route = request.scope.get("route")
-    label = getattr(route, "path", None) or request.url.path
+    label = _route_template_label(request)
     token = _db_pool.set_route(f"{request.method} {label}")
     try:
         return await call_next(request)

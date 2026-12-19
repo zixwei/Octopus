@@ -9,7 +9,7 @@ import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from app import config, delivery_wake, storage
+from app import config, delivery_wake, storage, wake_notify
 from app.identity.keyhash import hash_key_map
 from app.storage import pool
 
@@ -21,6 +21,7 @@ AGENT = "g1"
 @pytest.fixture(autouse=True)
 def fresh_db(tmp_path, monkeypatch):
     delivery_wake.reset_for_tests()
+    wake_notify.reset_for_tests()
     db_path = str(tmp_path / "hub.sqlite3")
     monkeypatch.setenv("AI_FLEET_DB", db_path)
     monkeypatch.setenv(
@@ -35,6 +36,7 @@ def fresh_db(tmp_path, monkeypatch):
     storage.init_db()
     yield db_path
     delivery_wake.reset_for_tests()
+    wake_notify.reset_for_tests()
 
 
 def _get(row, key):
@@ -56,6 +58,7 @@ def _seed_delivery(
     status="pending",
     level="normal",
     created_at=None,
+    updated_at=None,
     acked_at=None,
     attempts=0,
     tenant_id=TENANT,
@@ -82,7 +85,7 @@ def _seed_delivery(
             created,
             acked_at,
             created,
-            created,
+            updated_at or created,
         ),
     )
 
@@ -298,26 +301,30 @@ def test_pool_reentrant_single_connection(fresh_db):
 
 
 # ---------------------------------------------------------------------------
-# Test 6: inner rollback marks outer rollback-only
+# Test 6: inner rollback undoes only inner writes (savepoint, B3;
+# was rollback-only before 2026-12-19)
 # ---------------------------------------------------------------------------
 
 
-def test_pool_inner_rollback_rolls_back_outer(fresh_db):
+def test_pool_inner_rollback_keeps_outer_writes(fresh_db):
     _ensure_scratch(fresh_db)
     with pool.connect(fresh_db) as outer:
         outer.execute("INSERT INTO scratch (name) VALUES ('C')")
         with pool.connect(fresh_db) as inner:
             inner.execute("INSERT INTO scratch (name) VALUES ('D')")
             inner.rollback()
-    assert _scratch_names(fresh_db) == []
+        outer.execute("INSERT INTO scratch (name) VALUES ('C2')")
+    assert _scratch_names(fresh_db) == ["C", "C2"]
 
 
 # ---------------------------------------------------------------------------
-# Test 7: exception inside inner borrow marks outer rollback-only
+# Test 7: exception inside inner borrow undoes only inner writes
 # ---------------------------------------------------------------------------
 
 
-def test_pool_inner_exception_rolls_back_outer(fresh_db):
+def test_pool_inner_exception_keeps_outer_writes(fresh_db):
+    # Probe P3g shape: outer write -> inner failure swallowed ->
+    # outer keeps writing -> outer writes kept, inner write gone.
     _ensure_scratch(fresh_db)
     with pool.connect(fresh_db) as outer:
         outer.execute("INSERT INTO scratch (name) VALUES ('E')")
@@ -327,9 +334,9 @@ def test_pool_inner_exception_rolls_back_outer(fresh_db):
                 raise ValueError("boom")
         except ValueError:
             pass
-        # still inside the outer borrow, but rollback-only now
-        assert outer.execute("SELECT COUNT(*) FROM scratch").fetchone()[0] == 2
-    assert _scratch_names(fresh_db) == []
+        assert outer.execute("SELECT COUNT(*) FROM scratch").fetchone()[0] == 1
+        outer.execute("INSERT INTO scratch (name) VALUES ('G')")
+    assert _scratch_names(fresh_db) == ["E", "G"]
 
 
 # ---------------------------------------------------------------------------
@@ -338,20 +345,24 @@ def test_pool_inner_exception_rolls_back_outer(fresh_db):
 
 
 def test_pool_hold_stats_records_route(fresh_db):
-    token = pool.set_route("GET /test-route")
+    # B2: must not depend on top-20 ranking -- pollute with 30 routes
+    # holding far longer first (the full-suite failure shape), then
+    # check this route's own entry in the stats dict.
+    for i in range(30):
+        pool._record_hold(f"GET /polluter-{i}", 60_000.0)
     try:
-        with pool.connect(fresh_db) as conn:
-            conn.execute("SELECT 1").fetchone()
+        token = pool.set_route("GET /test-route")
+        try:
+            with pool.connect(fresh_db) as conn:
+                conn.execute("SELECT 1").fetchone()
+        finally:
+            pool.reset_route(token)
+        entry = pool._hold_stats["GET /test-route"]
+        assert entry[0] >= 1
+        assert entry[2] >= 0
+        assert entry[1] >= 0
     finally:
-        pool.reset_route(token)
-
-    stats = pool.hold_stats()
-    entries = [s for s in stats if _get(s, "route") == "GET /test-route"]
-    assert entries, stats
-    entry = entries[0]
-    assert _get(entry, "borrows") >= 1
-    assert _get(entry, "max_hold_ms") >= 0
-    assert _get(entry, "total_hold_ms") >= 0
+        pool._reset_for_tests()
 
 
 # ---------------------------------------------------------------------------
@@ -371,12 +382,357 @@ def test_pool_on_commit_callback_runs_after_outer_exit(fresh_db):
 
 
 def test_pool_on_commit_callback_discarded_on_rollback(fresh_db):
+    # Inner-scope callback dies with the inner rollback; the outer
+    # callback and outer write survive (savepoint semantics, B3).
     _ensure_scratch(fresh_db)
     events = []
     with pool.connect(fresh_db) as conn:
-        conn.on_commit(lambda: events.append("commit"))
+        conn.on_commit(lambda: events.append("outer"))
         conn.execute("INSERT INTO scratch (name) VALUES ('ocr')")
         with pool.connect(fresh_db) as inner:
+            inner.on_commit(lambda: events.append("inner"))
+            inner.execute("INSERT INTO scratch (name) VALUES ('icr')")
             inner.rollback()
+    assert events == ["outer"]
+    assert _scratch_names(fresh_db) == ["ocr"]
+
+
+def test_pool_on_commit_callback_discarded_on_outer_rollback(fresh_db):
+    _ensure_scratch(fresh_db)
+    events = []
+    with pytest.raises(ValueError):
+        with pool.connect(fresh_db) as conn:
+            conn.on_commit(lambda: events.append("commit"))
+            conn.execute("INSERT INTO scratch (name) VALUES ('ocr2')")
+            with pool.connect(fresh_db) as inner:
+                inner.execute("INSERT INTO scratch (name) VALUES ('icr2')")
+                inner.commit()
+            raise ValueError("outer fails")
     assert events == []
     assert _scratch_names(fresh_db) == []
+
+# ---------------------------------------------------------------------------
+# B-TEST matrix (2026-12-19 FAIL返修): middleware template, hold order,
+# prune updated_at, nesting depth 3-5, batched latency, prune-poison,
+# cursor boundaries
+# ---------------------------------------------------------------------------
+
+@pytest.fixture
+def client():
+    """(TestClient, agent headers): agent credential is live only
+    while the agent is registered Active, so redeem a connect code."""
+    from fastapi.testclient import TestClient
+
+    from app.main import app
+
+    c = TestClient(app)
+    code = c.post("/connect-codes", headers={"X-API-Key": "key-a"},
+                  json={"agent_id": AGENT, "name": AGENT}).json()["code"]
+    agent_key = c.post("/connect/redeem",
+                       json={"code": code}).json()["agent_key"]
+    return c, {"X-API-Key": agent_key}
+
+
+# B1: middleware resolves the route template, never the raw id;
+# hold-stat keys do not grow with distinct ids.
+def test_route_template_label_no_raw_id_in_health(client):
+    client, agent_headers = client
+    pool._reset_for_tests()
+    uuids = [
+        "11111111-2222-3333-4444-555555555555",
+        "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+        "01234567-89ab-cdef-0123-456789abcdef",
+    ]
+    try:
+        r = client.post(f"/deliveries/{uuids[0]}/ack", headers=agent_headers)
+        assert r.status_code in (403, 404), r.text
+        health = client.get("/health").json()
+        routes = [h["route"] for h in health["db_pool"]["hold_by_route"]]
+        assert "POST /deliveries/{delivery_id}/ack" in routes, routes
+        assert uuids[0] not in str(health["db_pool"]["hold_by_route"])
+        keys_before = len(pool._hold_stats)
+        for uid in uuids[1:]:
+            client.post(f"/deliveries/{uid}/ack", headers=agent_headers)
+        health = client.get("/health").json()
+        blob = str(health["db_pool"]["hold_by_route"])
+        for uid in uuids:
+            assert uid not in blob
+        assert len(pool._hold_stats) == keys_before
+    finally:
+        pool._reset_for_tests()
+
+
+def test_route_template_unmatched_is_fixed_label():
+    from app.main import _route_template_label, app
+
+    class _Req:
+        pass
+
+    for path in ("/nope/11111111-2222-3333-4444-555555555555",
+                 "/other/aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"):
+        req = _Req()
+        req.app = app
+        req.scope = {"type": "http", "method": "GET", "path": path,
+                     "headers": [], "root_path": ""}
+        assert _route_template_label(req) == "(unmatched)"
+
+
+def test_hold_stats_keys_bounded():
+    pool._reset_for_tests()
+    try:
+        for i in range(pool._HOLD_STATS_MAX_KEYS + 100):
+            pool._record_hold(f"GET /junk-{i}", 1.0)
+        assert len(pool._hold_stats) <= pool._HOLD_STATS_MAX_KEYS + 1
+        assert pool._HOLD_OVERFLOW_ROUTE in pool._hold_stats
+    finally:
+        pool._reset_for_tests()
+
+
+# B2: reset clears hold stats (full-suite pollution guard).
+def test_reset_for_tests_clears_hold_stats(fresh_db):
+    pool._record_hold("GET /stale", 5.0)
+    assert pool.hold_stats()
+    pool._reset_for_tests()
+    assert pool.hold_stats() == []
+
+
+# B3: nesting depth 3-4 works, innermost rollback is surgical;
+# depth 5 hits the cap and the outer transaction still commits.
+def test_pool_nesting_depth_3_and_4(fresh_db):
+    _ensure_scratch(fresh_db)
+    with pool.connect(fresh_db) as l1:
+        l1.execute("INSERT INTO scratch (name) VALUES ('l1')")
+        with pool.connect(fresh_db) as l2:
+            l2.execute("INSERT INTO scratch (name) VALUES ('l2')")
+            with pool.connect(fresh_db) as l3:
+                l3.execute("INSERT INTO scratch (name) VALUES ('l3')")
+                try:
+                    with pool.connect(fresh_db) as l4:
+                        l4.execute(
+                            "INSERT INTO scratch (name) VALUES ('l4')")
+                        raise ValueError("deep boom")
+                except ValueError:
+                    pass
+                l3.execute("INSERT INTO scratch (name) VALUES ('l3b')")
+    assert _scratch_names(fresh_db) == ["l1", "l2", "l3", "l3b"]
+
+
+def test_pool_nesting_depth_5_hits_cap_outer_commits(fresh_db):
+    _ensure_scratch(fresh_db)
+    with pool.connect(fresh_db) as l1:
+        l1.execute("INSERT INTO scratch (name) VALUES ('a1')")
+        with pool.connect(fresh_db) as l2:
+            with pool.connect(fresh_db) as l3:
+                with pool.connect(fresh_db) as l4:
+                    with pytest.raises(pool.NestedPoolExhausted):
+                        pool.connect(fresh_db)
+                    l4.execute("INSERT INTO scratch (name) VALUES ('a4')")
+    assert _scratch_names(fresh_db) == ["a1", "a4"]
+
+
+def test_pool_inner_commit_then_rollback_only_post_commit(fresh_db):
+    _ensure_scratch(fresh_db)
+    with pool.connect(fresh_db) as outer:
+        outer.execute("INSERT INTO scratch (name) VALUES ('A')")
+        with pool.connect(fresh_db) as inner:
+            inner.execute("INSERT INTO scratch (name) VALUES ('B')")
+            inner.commit()
+            inner.execute("INSERT INTO scratch (name) VALUES ('C')")
+            inner.rollback()
+            inner.execute("INSERT INTO scratch (name) VALUES ('D')")
+    assert _scratch_names(fresh_db) == ["A", "B", "D"]
+
+
+def test_pool_inner_rollback_without_outer_txn(fresh_db):
+    # Outer has written nothing when the inner scope starts: inner
+    # failure must not poison the outer write that follows.
+    _ensure_scratch(fresh_db)
+    with pool.connect(fresh_db) as outer:
+        try:
+            with pool.connect(fresh_db) as inner:
+                inner.execute("INSERT INTO scratch (name) VALUES ('X')")
+                raise ValueError("boom")
+        except ValueError:
+            pass
+        outer.execute("INSERT INTO scratch (name) VALUES ('Y')")
+    assert _scratch_names(fresh_db) == ["Y"]
+
+
+def test_pool_inner_commit_deferred_outer_rollback_wins(fresh_db):
+    _ensure_scratch(fresh_db)
+    with pytest.raises(ValueError):
+        with pool.connect(fresh_db) as outer:
+            with pool.connect(fresh_db) as inner:
+                inner.execute("INSERT INTO scratch (name) VALUES ('Z')")
+                inner.commit()
+            raise ValueError("outer fails")
+    assert _scratch_names(fresh_db) == []
+
+
+# M1: inner handle use after close raises.
+def test_pool_inner_close_then_use_raises(fresh_db):
+    _ensure_scratch(fresh_db)
+    with pool.connect(fresh_db) as outer:
+        outer.execute("INSERT INTO scratch (name) VALUES ('M')")
+        inner = pool.connect(fresh_db)
+        inner.execute("INSERT INTO scratch (name) VALUES ('N')")
+        inner.close()
+        inner.close()  # idempotent
+        with pytest.raises(pool.PoolConnectionReturned):
+            inner.execute("SELECT 1")
+        with pytest.raises(pool.PoolConnectionReturned):
+            inner.commit()
+        with pytest.raises(pool.PoolConnectionReturned):
+            inner.rollback()
+    assert _scratch_names(fresh_db) == ["M", "N"]
+
+
+# B3+M3: prune failure inside an outer borrow keeps outer writes,
+# rolls back prune's own writes, and logs.
+def test_prune_failure_does_not_poison_outer(fresh_db, monkeypatch, caplog):
+    import logging
+
+    from app import orchestration
+
+    _ensure_scratch(fresh_db)
+
+    def boom_prune():
+        with storage.connect() as conn:
+            conn.execute("INSERT INTO scratch (name) VALUES ('prune')")
+            raise RuntimeError("prune exploded")
+
+    monkeypatch.setattr(storage, "prune_deliveries", boom_prune)
+    monkeypatch.setattr(orchestration, "_last_delivery_prune", -10000.0)
+    with caplog.at_level(logging.ERROR,
+                         logger="agent_fleet_hub.orchestration"):
+        with pool.connect(fresh_db) as outer:
+            outer.execute("INSERT INTO scratch (name) VALUES ('sweep')")
+            orchestration._prune_deliveries_hourly()
+            outer.execute("INSERT INTO scratch (name) VALUES ('retry')")
+    assert _scratch_names(fresh_db) == ["retry", "sweep"]
+    assert any("prune" in r.getMessage() for r in caplog.records), caplog.text
+
+
+# Prune: undelivered retention keys on updated_at, not created_at.
+def test_prune_undelivered_uses_updated_at():
+    now = datetime.now(timezone.utc)
+    old = (now - timedelta(days=100)).isoformat()
+    recent = (now - timedelta(days=10)).isoformat()
+    with storage.connect() as conn:
+        # created long ago but touched recently: keep
+        _seed_delivery(conn, "undel-touched", status="undelivered",
+                       created_at=old, updated_at=recent, attempts=5)
+        # created recently, untouched since long ago: prune
+        _seed_delivery(conn, "undel-stale", status="undelivered",
+                       created_at=recent, updated_at=old, attempts=5)
+    assert storage.prune_deliveries() == 1
+    remaining = set(_ids(storage.list_deliveries(TENANT, limit=50)))
+    assert remaining == {"undel-touched"}
+
+
+# B4: batched-only wake (no delivery row) returns the watch fast.
+def test_batched_wake_returns_watch_fast(client):
+    _client, agent_headers = client
+    from fastapi.testclient import TestClient
+
+    from app.main import app
+
+    result = {}
+
+    def hang():
+        with TestClient(app) as c:
+            started = time.monotonic()
+            r = c.get("/deliveries/watch?wait=10&since=0",
+                      headers=agent_headers)
+            result["elapsed"] = time.monotonic() - started
+            result["data"] = r.json()
+
+    thread = threading.Thread(target=hang, daemon=True)
+    thread.start()
+    time.sleep(0.5)
+    notified_at = time.monotonic()
+    assert wake_notify.notify(TENANT, AGENT, "message",
+                              level="normal") == "batched"
+    thread.join(timeout=10)
+    assert not thread.is_alive()
+    assert time.monotonic() - notified_at < 1.5
+    assert result["data"]["events"] == []
+    batched = result["data"]["batch"]["batched_wakes"]
+    assert batched and batched["count"] >= 1
+
+
+def test_budget_downgrade_batched_wake_notifies(monkeypatch):
+    monkeypatch.setattr(config, "WAKE_BUDGET_MAX", 0)
+    monkeypatch.setattr(
+        wake_notify.db, "get_wake_channel",
+        lambda tenant_id, agent_id: {"webhook_url": "https://example.invalid/hook"})
+    before = delivery_wake.generation(TENANT, AGENT)
+    assert wake_notify.notify(TENANT, AGENT, "message",
+                              level="urgent") == "downgraded"
+    assert delivery_wake.generation(TENANT, AGENT) > before
+    assert wake_notify.peek_batched(TENANT, AGENT)["count"] >= 1
+
+
+def test_flush_downgrade_batched_wake_notifies(monkeypatch):
+    monkeypatch.setattr(config, "WAKE_BUDGET_MAX", 0)
+    batch = wake_notify._new_batch()
+    wake_notify._merge_into(batch, "message", "urgent", "task-9",
+                            None, None)
+    wake_notify._pending[(TENANT, AGENT)] = batch
+    before = delivery_wake.generation(TENANT, AGENT)
+    wake_notify._flush_one((TENANT, AGENT))
+    assert delivery_wake.generation(TENANT, AGENT) > before
+    assert wake_notify.peek_batched(TENANT, AGENT)["count"] >= 1
+
+
+# Cursor boundaries: 0 / oversize / insert-between-pages /
+# delete-between-pages / limit clamping.
+def _seed_five():
+    base = datetime.now(timezone.utc)
+    with storage.connect() as conn:
+        for i in range(1, 6):
+            created = (base - timedelta(seconds=(10 - i))).isoformat()
+            _seed_delivery(conn, "c%d" % i, created_at=created)
+
+
+def test_cursor_zero_and_oversize():
+    _seed_five()
+    assert storage.list_deliveries(
+        TENANT, recipient_agent_id=AGENT, before_cursor=0) == []
+    rows = storage.list_deliveries(
+        TENANT, recipient_agent_id=AGENT, before_cursor=10 ** 18)
+    assert _ids(rows) == ["c5", "c4", "c3", "c2", "c1"]
+    assert _ids(storage.list_deliveries(
+        TENANT, recipient_agent_id=AGENT, limit=0)) == ["c5"]
+
+
+def test_cursor_insert_between_pages_no_dup_no_miss():
+    _seed_five()
+    page1 = storage.list_deliveries(TENANT, recipient_agent_id=AGENT,
+                                    limit=2)
+    assert _ids(page1) == ["c5", "c4"]
+    with storage.connect() as conn:
+        _seed_delivery(conn, "c6-new")
+    page2 = storage.list_deliveries(
+        TENANT, recipient_agent_id=AGENT, limit=2,
+        before_cursor=_get(page1[-1], "cursor"))
+    page3 = storage.list_deliveries(
+        TENANT, recipient_agent_id=AGENT, limit=2,
+        before_cursor=_get(page2[-1], "cursor"))
+    assert _ids(page2) == ["c3", "c2"]
+    assert _ids(page3) == ["c1"]
+    seen = _ids(page1) + _ids(page2) + _ids(page3)
+    assert len(seen) == len(set(seen)) == 5
+
+
+def test_cursor_delete_between_pages_no_dup():
+    _seed_five()
+    page1 = storage.list_deliveries(TENANT, recipient_agent_id=AGENT,
+                                    limit=2)
+    with storage.connect() as conn:
+        conn.execute("DELETE FROM deliveries WHERE delivery_id = 'c3'")
+    page2 = storage.list_deliveries(
+        TENANT, recipient_agent_id=AGENT, limit=2,
+        before_cursor=_get(page1[-1], "cursor"))
+    assert _ids(page2) == ["c2", "c1"]
+    assert not set(_ids(page1)) & set(_ids(page2))
