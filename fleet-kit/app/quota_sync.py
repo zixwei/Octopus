@@ -69,6 +69,7 @@ import os
 import re
 import unicodedata
 from datetime import datetime, timedelta, timezone
+from functools import lru_cache
 from urllib.parse import unquote
 
 from app import storage as db
@@ -1468,6 +1469,205 @@ _QUAD_TIER = lzma.decompress(base64.b85decode(
     "wr{;|v7R^2RAygm#=mD;==Cy7=KHGx4ugD?5;dGyvnBvbX&{A+00000u5L}3GP=a=00HK?0>H2d@"
     "D3ojvBYQl0ssI200dcD"))
 
+# Whole-token attestation classes for short tokens (r23):
+# at len 3-4 a token carries only 4-5 framed quadgrams, so
+# sublexical density cannot separate a doubled-final or
+# vowel-final non-word (racc, cabb) from a real word (ball,
+# cake) - both have clean quadgram profiles.  Judgment for
+# short tokens therefore also uses whole-token attestation:
+# packed class bits over the 26^3 / 26^4 token space, derived
+# from a public-domain English lexicon (dwyl/english-words,
+# Unlicense), lzma + base85 like the quadgram tier map.
+# This is a corpus attestation class, not an example list:
+# every short token is judged by the same class membership.
+_ATTESTED3 = lzma.decompress(base64.b85decode(
+    "{Wp48S^xk9=GL@E0stWa8~^|S5YJf5;0Tli#9aVDh5Unxtk;oe*gm;)+v4u)qhD0d|CF`FK$Q^Zm"
+    "~fDQRQJ?{S+lp^74NAh7c50-RkuH~=H<H_TO!5IM}R2V6z6R&2r_)t!I}MvSO%K^2AhlD7~WSqZT"
+    "y?&jMs<B#(-$U>bQp|r>k^inxc(ZEMxI(e&)~l_BNRfeE{+e3FOq{+7S6V-yZ{ZTk0+}o5@y3Dcc"
+    "5Y9)Lfh{+#6TDKpf+avGt~?SLm^al~pI$VD#QJTX?PL}#LFSB2AOcBJPm)0O6b{*~%<W#y>2h%q0"
+    "kKZ+xTC9a2~*29Vjpu<*S&SR2TzI;hJj)WC)`5IcNtHyc}4c~o)&7g`edM<LvHBSfI{appp1l$fO"
+    "6R%=UauAJYstq|$j~Ny-jBI5mbh8v&fh{l9dXJ|S9p$A2if3aT2leTke&3n@bQ4zyajZ#XToGQJe"
+    "!K4&gz{1cyG{3qTl$-PsqX*v|HKa{pY1n6Zp+TCD%Dw@5XFTr^{IIRO)ehI|C5#HJN2?Za*l>l1K"
+    "w*@f9iC^w5kw;t4zU&piFebMoze`o4#Nd$rr2^6f-NPD2^Y>MXC%yj>ch*HeGV-h#9;>WcmG_dnY"
+    "o!xW?3Y{pFe@+;O4FQXe`=PQ-*>uly6!5~1^N+Ior;6i5f}0!0|+d^J*`e+9=MJ>S}>Vk43D3t}h"
+    "W+pl_F%I!^7t!xrDLCa*cvIkW0CXCB(VGnufed>a4vQEWbgh&O@tFL*I0c;2^VF}=^kq~;RaLsrH"
+    "P=cm9fd%feq^+ClIM+8Q+g;)lnEb3U^78gXT^9d3Ncm2Nw(KG<<S|%?$6x3*9(HVQ`xf@5QbIEoj"
+    "u=m)IMz2_B|(luYl9D13{&lbRMK|FoQ$+B9{#Uu>EI>xf%~+a-ecveC7q_<X{+v}kMj(aKmFdk%R"
+    "cBD6_%<LPLXol1Bm=d;LlzbGUsM+CD|~dHq!o>*tlc&n)%}t<@|JTNEW|w<^r}$QbYM7FNpqR=(s"
+    "F+%s+cq<Y8~&Yy_PiFl~qm4hw(MnJ`T^6|s6RICVGUUyRG!5mrfE?p<e4{5~rBta$+2aasyEyxWv"
+    "ONP@?Bwe+|0l9k#9pvPzFi5zj>Ylp$h)Za`gy7^7?s5NsA<Zb#s-etkk<si|8V5a18t0}U>&lzb9"
+    "cSH}P(4}YhfCMe{H26dMD1@jUJqX4QeazD2=#^rPKi3E+D@9iB!RrNeS@EO-2GI)>U1YbkStVI%F"
+    "td~-O)tkf(k)IxADtaH2rqXn@Jv2;3nE)Hz9-oG{no2$e1-DLep8tt+d$G!&AH{fJY_8Pj}G5@p>"
+    "wPN<wAZpbx_3o8A}3F%OM!KOOsc^=tVZ6;xUiO6+sFs3aei}FU_8%tr+v^=d%%kK1JF}gbGVde|@"
+    "J1MWurg)=*-iT;$~agOSQq^%77((q$q0?&{T6pM=!kAlts3a|r-9>3No?|1Z6vNpE56kpKh5s}0h"
+    "H?kat3GA6ijOgAC!X2B0Ge9{q1J-(wpWbpK-7)YJ%+^5lUdXn*QTy;BM9#gCP3afU#sZ02EfL{DX"
+    "Sx=504RymR2fy1a8_b9SwsKXt!+c?h2B!0B%MW&KH&6fo4<}!woK90R00H0$l@R~{|8;v$vBYQl0"
+    "ssI200dcD"))
+_ATTESTED4 = lzma.decompress(base64.b85decode(
+    "{Wp48S^xk9=GL@E0stWa8~^|S5YJf5;NKw_1zi9DZVE|$F-+L#U%PQTAe5kv$O=<5b7fojgv-${V"
+    "Oc%^dm_0}OW2ZcfRZjPlkS9z&0=^8{U}?*Tc$l_t8zPoSYv}J4PfXH7Q_mjsLb(xd>=LC)R3WHi%"
+    "NAJ*}=G=Q`B2Wco3CPBPNb;6Mf|4&-3OZ-{<1R_ucW<TmRkor$z8P8u<oiw|E~I_p7G9)giUgw*j"
+    "_!R`bX=RG9uXlc^u7a(Z9nDPwFIu@lGN7Pf_JRVf&Cx`oFe0MbSV1NKdLV04mPwmjh1^s4@ut~UK"
+    "{QeyrC5ndTW$`X%hD)?E}98nqbcKMEJQ;xg2Hy@S0bekOKEk1kPOCfnQSwC_2da4U^@<cm_Twf~f"
+    "37l2x1K?120#Zlt%~3o>{yeSPT&v&Tcy55TswJ+SiU5GXj%q-Yt8RCsfin(7Y{H9<v3>3A8rgRtF"
+    ";!k0ha^@e7WyhEyMW@qI{jT8P7fQr<Hh{<^eEy9PDc7%u$%Kz=_HX3bjf|O8vV13S99x6R6zKUIf"
+    "_8q)7_Es0dMsi)GpOOe<l6#X$TB6ePe&6#a0CttW*G?p$<#Phx@yF`nrNH8titDP@TGB9@EYV>kd"
+    "Xueve!kza(rj-UNk3GwS^orXXe#+~<6QhtN@{#(B7%*rxUH_o!tF7_-ZZ>>Bi^aPDe%sn8+KC{l;"
+    "g3a|P+C+DPGtS1_IqZ^Clf%Bd?ab~O?dNRS{>Fvb7##Fk#CsY}0hYeh+P2U+<e}**d7GjlKlevi3"
+    "`gc%JY1;rYsRRbI#`TKf?wdtoEZ?BX?~BmF=}n->5GW-@#9}@uSdl6h3c{(yej5Gu4pZ6q3x7kEj"
+    "*hD=#)Aov<LpuM>)ost{}pj}6aDPILvk8`WM*@6eN{d3EAb+F?H{7s%vYd0zz`WI2)7+&GH1v^ti"
+    "ZXF-!4vo`@4jlXT(FoxSp3w`ws-0v9m~BE3snl=T=fDB7wnU`2PeoIrbx&);is;Awk|+fX2Xh9-W"
+    "@td>WjW_Q7<Va>ZgC2}oL)xh^4Dd4Lh?XQd%+J2NLQyU^@m@M+9le!j*%;UUwW&{~&!nG@B5!Hf="
+    "n6<u6H8m|@MYqL^6EK7cppinY|mcx9aGkzof(=|5=H)@)<u0Bo!J-#T1KmtfQ?Xm(GiIhu;fOsv$"
+    "ZTI|a)bs*pPGia<Q6$;pJtQ4P{$7DgD=hQmTln?7bmlKI>&L!tO$FPR=|aR@zy(*mMSVcyxq;GIc"
+    "sr7AKsTXye~8KQjF?nr&xe#X+2<az#{GFDTn9jp1#8}e|4W0DB%(O$TB^h;6<&C{S4;9$WuvxX%{"
+    "?BF!$K}ACd(g8m{w)X1IhUt-QfXUK2G8OAdUbWsupBoxM3-%^<vrW-EaH2<PdWm@Iei)q$l8d;TT"
+    "f*pVW_IWBd&hYl-lqKL)wOy}YbPM>$2jA~L#U`3UfjpqehiJT%&kA9)JzKrp!T2lK8t3RRRku(K("
+    "Fk5Pby($39gTxA^NpR`!uB(YhO#wKT}Ig*h^`t&0ON89qOE49K>V=BqfczHuyU^gRAqGT+w$JXy}"
+    "C}r;-iO*|t7SI*}^R!Ha-4XkAU)(Gg`7bQGKVsib&C#2UyiGLBum|?E^xU6Zm4fjY_dgK)&2l+FW"
+    "q~acy>h8o(o#S_k?aoqoa|i-rzZ@^_!eokrQ4E1r!5+UATs-v$9R-8M0Hbz(Zyk)$L98=oH7rA#T"
+    "L((Tc__b12T3jN<@S!`0v@FvuyzxnaZB#R&1lKVADJ8us9G4)SLuBO5|92GPX+UIOlCCgsZ%Rk|l"
+    "?+RfOBI&^Gv^qo>O9ni*ff##i+F3KBwf;@Of4n>VJ<pB+kKlu@E`jU&6uUdb#_uNWq+Y_ov-Crg)"
+    "#FzpW^JQAaZFpp^Vnhlnlrj2Y6Y>N~0E!j@PFOQ}NB80K2a%&G?k{t5)vjum}>|L4VSJzl=ER*!C"
+    "0kIUA@8fig%<98VW3CFpVW*tfppEsA@M-7f^6<bzthF64PSCZ?r-;)a4#}P1V0wewwwQ6jpPEQTP"
+    "d5enSBB-=gyENf=k(eI;sc?4;%Q30NF#QhPxVK<0;~2dgt_eTtV^+fM4kswG}ERPO90_*(-{0<Fe"
+    "o%qVh*wGt2GeIJx2HW%#TUbN-Q_&gmMNYJ0s%r0tTMj>tu7tC3|nD8(LPz-skdR#+zq$-*SW~f+A"
+    "~V`F{a#i00hq@eDo_aTniG>7_EAFV8w#Tgv;u;?dIV=B#7kH1<O`+PPgH313-3AGix<&f*llZ_q1"
+    "``71JD8*YgHN}+X_*m3~@ACNK+M*#5J-^P^x<d3ng76Z<O{OT#T1z)Ls9{K@k8Yq7^RnIOkKcMR-"
+    "ipaC2nGtX)G{-}-=^8@>N}pa~QV&GjJ?Ok+U-T|5p^6gZ$${$?*@iPwjOVQYKu}4`0ptb3(Vd$72"
+    "P}nL&7G%LHu+mk@F!#Zu#Gmphir@$WyG07%LShdkOEIRy@<W?aW~m9K!>9kXba=X8x<OLoB~KmNa"
+    "La<9H)bHje%C<U{IB?rTsH<^WE}{sZ_e=^gR%ulB5StY;@nemzD#M&26>~<R8O<J!XIuBm|vw2qf"
+    "S(#Gfy2r3rdWKlMay>R<k^>FMq|e<h&R5WglLc>lkV`K6#`4T92P#ua1HnpL({LF9VQI%>{mi~@T"
+    "n=FMiK>`HMZ{aiZ7&Wb^-qHTU=5DhbFDZnkm59#7hbdvOO7oRT~7?KMHF2lJ-Wybp4+CY)IZ|Xz_"
+    ")_?I%H@81-oI9mL!|gN$f<y+eGB53wKD4;PReiBH+f{T1Eul7SDvU+j@&0~JFcflFUeKp?UE@E><"
+    "PX(1;$6*3F4z(l_ByeN)de4pF5zwB20-;%rvssONfm#rtm!4t3H~TG2}e~1Da@OU(%U!$Ii(AIK$"
+    "rEL?;EwC?A?jUALGZ08fQxFBfNFyroSqqnrd+V{n#bx(KL&)Q*-hU+H;nW)HX_-P=)Pi4_uFAuu;"
+    "h9R(e(c_+8^L?IxadetyWt9ayr{vr%Nx$AAl!T@I~=s5TOozpyG4EcoH7ihaVo+>uQIMjeXYQ~iJ"
+    "R7G2d3+Uy1$OF{qOwa#qjTxh)Ar_^!r0BJaxF}7rC1CXe=9d`672b6_KLWqSK9ixdG`$|2NI{)jN"
+    "(JMn#K~l2%nVBfZ07MXWDj3DYy{&w=fhnR>;`!{o9gVhFmVUefFbo0)0U@u_<9V8{1-hhXiTGRFR"
+    ";JRmtruz~V3)lX$_{++FCBrEnkqr<{BVME9#L(#aj*EDOY*4as~0uP6~RYKU1iBdrOQm*x3fJmmd"
+    "OJ27=v3ZT=qK*l9XqF%^=T2KxLwGg;$R~Yh|4t@K+`I1!wmq)s6%3)T64%0pHtO?M#|XehLyZtq7"
+    "X@tN*|}VlEohNI@B<na^%WL@zDO2}RCAY-Oz+W}Nd?1hQb`ANK1+rXNB73f>meJt?o?cg&^y9xq0"
+    "wHKcX|AzaDI_FGiZ+-4KAUJxMDYP{RRPdaGCC<ldi$v2)}UgNa+rt|A!aOOg#&QBLJXpz;kIK>ra"
+    "OS>ma2tOzMjP5(K`08ep=7wS^-UY`J>1En4fMuH~TI@eSDdl)Q0L^*HdNz<AsCraxr1R}eu02Wk|"
+    "3Ws#lUI!N5d`Xktag=K*^}wxIZX8qvj7uk9AAj`7R<58k<Bc|cTS92^JJR>8#<zQx0|YS+v9R$6d"
+    "*G{hNJai0g|+mt)YAWbc`*hM!f6MXf_wyFnhTCL9b8|uFp{?Bg-VO`RhI1yec3(Syg@S$q~8!-pV"
+    "Zp@VYmEc9-Og@@crl{#5U}L_OHFNPLHk0*D!{w}+2b<dZ%_1t>K+pd4r_h0B|bPD#pgB<@&2dyy$"
+    "6_#wk^2M3i`xj=^`5Aidl>CPlvz69k!SMvzl`31)GWXf2a9|&fG#E<=+`fN<w4V&HpL#9J=rYs23"
+    "(A-6+L>=5_(~9b8k6!I#t3EXX=E3Ug<+mQ=4*mbzsB$TaPSX4j0Uo&5)(%T|O%BPcj|3{_)=9&4Q"
+    "(F3!0Z!}{`6_zPGGd>=Q95Q(`xV!RH+@1rLDL-MSi|N;pLb?j)G|*07<q>ykuxnnF+d0-k8r&_Y|"
+    "G0(LFawUfYPvQERkWxCRIYn4v|d)JOySaDa^&Rhv;-KC?3<rFnWW@Ni<c3DrvNB5|X+tP+*<uekD"
+    "tMm^y&WmY}OJyD7{!<R$&cv?e%0y$=<?ej_ZJuw@;1`seAH>L9!1h7Ew9x~hB3g}=k2D?UqEso@k"
+    "oXE@(=bjlMEJ;Z(2%kTn$=V_aNmwdbbPiSH$p>bxmn7}AwBb;I5)8rHTHx$@JNDexF<(l#AP%6S<"
+    "zGO{qXzXXMzvXQpDtPtoD7L9<ktcGi5@F>tiKGJTgDn)n16R>eHBcN-<Q66<=3I&?xfx`IGjzFc)"
+    "npp{Gb$8kon?aYG*~6phn^%C8A2Xn#LZ?0qd!3gl`FWo3Kn1{9fYKq3}G@na{H~%UN78eqUu3+7?"
+    "P-!qLOzAH3erPTs-0agVZAN-CLd|_43|E>5#L59F*gHpEWQphQevli@Q;QXl{CFalq^sMzv}1+7&"
+    "1SErTqs-88apRLNCMXrZd8gwyDgr<*d64oz;)J;rxrK7wx~!L{v2(|r|Ln;P2%r7qkeN(mLmt>S&"
+    "q!76oRh`7>by>2se_T}A={yB+LE0VpSzxSpaUGv>XInTFYOwiC{zIbYJl%HV;mt9U|(Bph-ubk@O"
+    "S#Kk+F)y(U44L6py;I22w_|+Oy-SZlZT@6Ds71iaIHfzI{PGPX(@f4UVzPu(DwOHT;Pu)(VZMTLY"
+    "6wZ1bkCK&x5l7?RIZ~ftrNXRITx?w7Ew9bZ9=~O65F|9mDMjW3-Ct5lAk(%s{_(h)2*Tr=|*VK-i"
+    "Ab&p#DjW5)rvb^J~fFryps60r7#@KgavTLFnGRmr4f)-+-#+=b2XotV;bMHaSkI8&Y@y8QTZG5lV"
+    "6t@NkarA?x2=*8+#orI&ZXquqcx06KDi%~UiqFRQaA^^t-W){+>N(y54)J{y;h8=K~S>_Z1R3gQ|"
+    "MkE;8DixES@!Whg%(bt+*9=Rwzb&bAIoL4_v(*w~o3%~6s#G$@Qy%;PFGkJ)@`H(S2z?3_2;~bcQ"
+    "zf{NsyLR3s$5Z3p*!8a<Eth=f;a#|D#cn-sWF5W_Q-cqmy8+V6JF6_+IS?+D#>=i381JU(co{8Jh"
+    "k7{xcT&jqz(-3k>;M%N)$2R4{l|;A-T{e!s`vHg3a;H8y@uPGZ=>%g3wS_I)U^d05&cC5$Nor^pS"
+    "6%HSyo+J);elRl*2FOR2hyv;k~G)aO77H0fSMh&=uFoB9pcXm=Fk&w}?xmwK8sKurIahS=+GNk}*"
+    "Ne$H0mBLPpx#Hr1d$1zof_o8flkAU;VDOE8qC;X8E_F0J!Z-lA$t^Q!>8S1hkltXw)dVD%ecKc~Y"
+    "4%R5kSM{_#d;iO=TVjL{fkXE3Z;Xa+9w0Fam!U}T8)UP{)<0GG=99pPuAv#vq@jPM}EDoWJU=dwX"
+    "PR;}wz`?d@MC6%My&byD8G1kU9tw%Ex$e_6hh^wCs8Pd1_O=!@f6fv-1!KT93ZAM_vU(RJ?|?uw_"
+    "Svm=T$j!c_ybh!Ogr;${5FCPIA2=Y6NaPEpZnXaG9z&qRZ$LrEO-jlkc!%G=R5t%k)rghN#zk~<C"
+    "4rq_|#I5-?f-f=i-0D%ccZb!i)V!MA>W`ag-Zn0>ccC|4uP@wY5{ZG77U^?fweF#4r{I?l563tZV"
+    "R%-?0$1_KBS&tC-0Eaa_P0o7Mr71W@80HFj*QtC3P6{HY`+y2NLcc_KqBLx3Gwlb1L;^m6gKJ)Tu"
+    "yNHdWl>0D<Q)(2%}80hrW{bM<N1QyQW1zHKozp!((TndVMh<fsmx3%m;Q|x5(PoWrk(-!c%1zwEn"
+    "p-A{K3fucVUcS9f57*YQ`V-^Y@g4UQLuA6`oD19A82mc!d^94*)=S&nWKa9fJ@Oa2Fj0VKV*75rI"
+    "Y93V!_dKNPYIR8TVoVoJDZVJ+m}FzAt|QzCKhN)XuB<y>~c!KH}qYklREbTVmF$UDuYlYqb8XU4<"
+    "C7Xm`CQL_f*b82thRfhBdgijzGJLBu~b%Yk%@{%7hSqgzSsEm!f8J#x>_w>WF^qy%!}CJKbSeFnL"
+    "29vXpb;7s8KvI>C1P9V0cR*!vZeszhY;K3jG#4IdZlFpfPX;G%gX?Q<IbV`tgP;1l*ghPNQr$B)&"
+    "oeF+Uu10`Bv1s;EoWJ@9FvM9(mIr#j9J&xud@|8aJ+<j<}YRw%(3GTa<*B|6iM7Wo4hAKa>In&)_"
+    "wyl20jy^5A>~H6j$LgC!dY*ggXQwE@14HQaf@IxYDk84|IN(!>0*RFdRpRuCrHz=Z-`0wVoaXo*T"
+    "gVRvxGPf@3V4gG$x&|zjT>%MdXXzroq~N`<{8uuzXC}9bK^Z8$1II(E;NaPH{}!rf|Q#RJ`_BYed"
+    "Svdw`nREtcN_mLsU+-^#EK~Z~_F8m;3m&b1yu=l!j5ZW!==SauyUdK{%~+wOCcLmAS+{WHBu_Lwh"
+    "={nHk7`f4Y0jvSiW&$akr~<s)i1;psU}^+|l+Aev^l&dP4Zg<cgE49J8RS1vFTrCHts4MO1sxoxJ"
+    "R#fSF3NF+FYq_`)MaF#3c?B90e{ZB6h4ycmK_$q<&_>>Np2Hs)bOx(Z{mV@!9>OaESCsyN=hV);H"
+    "xAiCyDgm{+n)x9DXDf7zNcBsu!<#7UkD$$UZ2l7Yf?8O0$z@~!Q0gGcKt)!vdI-ugof`+ZtZ0~qe"
+    "RkzppHt;EOf3>bfzf^ka)ymzii+m)Q=29#xNrrDRUHr_6fbDurZtLvn|wI)RYNBNtC^oVcaxOa))"
+    "UTAfLO;nX~v9vpexBNoCOX=avv_1CTLDP&(CJ&y06khVZq*h;Bbqhd8q(V#XznS3$iBwShTx{HSN"
+    "xYz?K2DLAc{Qxz}EYUuTav?`^N~X4q43-4=nxz)oRyta-HdYcRZEd#<*Px9SuCzR)eW$|3K<;;%^"
+    "2<!W=L1evw1F0$%U<<u#{c83zT5?2>tM?VF2xDEvpasLg{)|s<&$7WenX%C8qOC}`fy&uEq)T?0*"
+    "iHUefG;tU~m%cCf`+Y^vI?f9ClXJu7#)7<k|7zSXuiI-aQi~!eb~6n9aq5gh`oTkdT)Re5%`|@9!"
+    "iLj!hH`<*ts$_HexigB%-9T>Fkkj-v258c`uk^&9(}08t|c5WXI^wpucl_7Bs9UuI1Iy;t~(|>J|"
+    "GMpm(s?f+>+UdIAkcym0qZxydq)vzu%TyLq&~>Ihg!o%O(^9XtH<`3sRD*PteV*ckBF$ef4%6v5k"
+    "ihAC7eW-qD-)b=s2WtK`J9o;E)Nh+f-n%WdhWq!w0)pKY>lS<1B^bqSvxToZR}i9N)$>IZPEaGxP"
+    "T22U>;y!@Dxj|3a{4T4OVoRw;D>y2ME!R^KT3sb1afI09FO^MpR=48;bz209MuMzzD?a>flOPQoH"
+    "_)a?AMtfmJrcSz&<KMnL4j*8>#s!C;MFO6c#?AF`AQBn@=|uhq<@?|@n*Ipv>YW{SepAm}5<YLS_"
+    ";re)O##Lo3bC`15u<no!Ow9UZ`4I~bB5wQbySo2RqwLXAr4D<FB>^Z_sSCtY1c?k<r$iP==_c|^5"
+    "y^k9gibc;;u1GNm|PQ>8NlE$WeuzzSJY3^a1|k7yB{ZwwZT-J^k3sze>YL@=n{4{TbL73Ql|(80j"
+    "$BXXY+CCB%IV*fM(;QglZ+$s#$US{BINivi;I@zVC_&WIeT`B|FyATXYXaESWAbs2(#YDQyquqds"
+    "ZQ>F~aICITLMtMY|5QKe)Vy4VY#vJ8w_wR;J2MMGs2&;LO;UmL9ipOo_Wds6TD2wRC80KK27kl$|"
+    "$Akxu!`ig(9oV{4z!@~Kj=t*(5c4Y&ejvKt8lZET9-vDrXb;SF3OsZpxnDu;ZGG$tvR<&rr#`wqa"
+    "KJvC!5eJDm&W}G!m4r#P|0PGuHAx~zw|}yJLQ0e>`-xAxPz1c00000Y%{a`bFVfv00E&eqP_zFNB"
+    "_ICvBYQl0ssI200dcD"))
+
+def _attested_short(low):
+    """Whole-token attestation class for len-3/4 tokens."""
+    table = {3: _ATTESTED3, 4: _ATTESTED4}.get(len(low))
+    if table is None or not low.isalpha():
+        return False
+    index = 0
+    for ch in low:
+        index = index * 26 + ord(ch) - 97
+    return bool(table[index >> 3] & (1 << (index & 7)))
+
+
+_CLUSTER_ONSETS = (
+    ('schw', 'schm', 'str', 'spr', 'scr', 'spl', 'squ', 'thr', 'shr', 'sch', 'sph', 'chr', 'phr', 'phl', 'psh', 'bl', 'br', 'cl', 'cr', 'dr', 'fl', 'fr', 'gl', 'gr', 'pl', 'pr', 'tr', 'tw', 'dw', 'qu', 'th', 'sh', 'ch', 'ph', 'wh', 'gh', 'kn', 'gn', 'wr', 'ps', 'pt', 'pn', 'mn', 'rh', 'ts', 'tz', 'sw', 'sk', 'sl', 'sm', 'sn', 'sp', 'st', 'sc', 'sq', 'sv', 'fj', 'cz', 'kh', 'zh')
+)
+_CLUSTER_ATTESTED = lzma.decompress(base64.b85decode(
+    "{Wp48S^xk9=GL@E0stWa8~^|S5YJf5;4AR~VqE|LZ~gs829&`g+oqrcozO1|s_(FA^gyE&<)H3U5"
+    ")!Yun+SSPC>V=dGUkamD@?hKF5L<>5VAuSzO!W!ANEquyd(V|%QfuRXc@K`QiMOOri^ti1YzF{$Z"
+    "fK$hwRX%sCl`89kqm2vq+cv{8ah40Z#EdLnRf}Uvj;}bGrh2Dn#8h_}qL-Ce>Um1h|<qHZMn2vI$"
+    "V^GRL}9Lu-~7Hj1S^Bg|FYmf(N}Fuh~~9xkFtj&EJU^^IIQXzC<A|F)53Y8i#m7boZYxCel2X=M8"
+    "e99DnQA8{hD<HLYl;n9KN0c5^yH`yA)e7C}$5<1ZwSRq+s!ZR<JDNEr_XgVkl=R8pK&<v_sqCbR6"
+    "KjQ*F*aYmWbe(bWId+|Cr>DZ52E`ytG(|w0`7IE#raYJdv!DAA=Ur<0T~aby!95wEnA*Jw31WZbb"
+    "=ct1DQ+xtOYm07y5sA;uL4Kr#sB~SCrlC7c48RY00I62@>c)=%^8u?vBYQl0ssI200dcD"))
+
+_CLUSTER_BY_FIRST = {}
+for _onset in _CLUSTER_ONSETS:
+    _CLUSTER_BY_FIRST.setdefault(_onset[0], []).append(_onset)
+
+
+def _cluster_syllables(low):
+    """Parse a token as a sequence of cluster-onset open
+    syllables (shre+fle, tri+schwa), else None.  English
+    words are not built this way outside a small attested
+    class (stable, plasma, blithe); a bare sequence of
+    cluster syllables with no coda is a value shape."""
+    parts = []
+    i = 0
+    while i < len(low):
+        onset = next((o for o in _CLUSTER_BY_FIRST.get(
+            low[i], ()) if low.startswith(o, i)), None)
+        if onset is None:
+            return None
+        j = i + len(onset)
+        if j >= len(low) or low[j] not in _VOWELS:
+            return None
+        parts.append((onset, low[j]))
+        i = j + 1
+    return parts if 2 <= len(parts) <= 3 else None
+
+
+def _cluster_attested(parts):
+    if len(parts) != 2:
+        return False
+    n = len(_CLUSTER_ONSETS)
+    index = ((_CLUSTER_ONSETS.index(parts[0][0]) * 5
+              + "aeiou".index(parts[0][1])) * n
+             + _CLUSTER_ONSETS.index(parts[1][0])) * 5 \
+        + "aeiou".index(parts[1][1])
+    return bool(_CLUSTER_ATTESTED[index >> 3]
+                & (1 << (index & 7)))
+
 
 def _quad_misses(low):
     """(common_miss, attested_miss) quadgram counts for a token."""
@@ -1499,7 +1699,7 @@ _ALPHA_ONSETS_3 = frozenset(
 # native cluster inventory (fjord, czar, khaki, schwa, tsar).
 _LOAN_ONSETS = frozenset(
     "fj cz kh zh ts tz ps pn gn kn wr mn rh sch phl sph chr phr "
-    "thr shr squ schw xr".split())
+    "thr shr squ schw xr psh schm".split())
 
 
 def _kb_step(a, b):
@@ -1631,6 +1831,7 @@ def _word_skeleton_bad(tok):
     return longest_run >= 6
 
 
+@lru_cache(maxsize=16384)
 def _alpha_value_shaped(tok, _depth=0):
     """True when a pure-alpha token in binding position has an
     opaque value shape instead of a descriptive English word
@@ -1679,11 +1880,12 @@ def _alpha_value_shaped(tok, _depth=0):
         (i for i, c in enumerate(low)
          if c in _VOWELS or (c == "y" and i > 0)), n)
     onset = low[:first_vowel]
-    if onset == "xr":
+    if onset in _LOAN_ONSETS or onset == "x":
         # Discount common-quadgram misses attributable to the
-        # loanword onset itself (xr- in xray).  Other loan
-        # onsets (fjord, khaki, schwa) already have clean
-        # quadgram profiles and need no discount.
+        # loanword onset itself (xr- in xray, tz- in tzarina,
+        # xy- in xylem): the onset is a semantic class, so its
+        # own quadgrams are not evidence of an opaque value.
+        # Attested misses are never discounted.
         quad_framed = "^^^" + low + "$"
         for i in range(len(quad_framed) - 3):
             gram = quad_framed[i:i + 4]
@@ -1703,7 +1905,56 @@ def _alpha_value_shaped(tok, _depth=0):
             and low[-2] not in _VOWELS and low[-3] not in _VOWELS
             and low[-3:-1] not in ("sh", "ch", "th", "ph")):
         return True
-    shaped = False
+    if n == 4:
+        # r23: no shape carve-outs.  Doubled-final and
+        # vowel/y-final len-4 tokens escaped at 47% / 13%
+        # under the r22 density bar because their sublexical
+        # profile is clean; whole-token attestation is the
+        # judgment for short tokens (see _attested_short).
+        # Attested doubled-final tokens additionally need a
+        # clean density profile, or the rare-trigram profile
+        # of a lexicalized loan/British form (faff), so
+        # obscure attested strings (sahh, viss) stay shaped.
+        # Unattested tokens pass only as clean-profile
+        # descriptive forms that are neither doubled-final
+        # nor vowel-final (blog, naan class); plural stems
+        # are rescued below (yeps -> yep).
+        if _attested_short(low):
+            if low[-1] == low[-2] and not (
+                    (common_miss == 0 and bg_miss == 0
+                     and tg_miss <= 1 and edge_miss <= 1)
+                    or (common_miss <= 2 and tg_miss >= 1
+                        and edge_miss >= 1)):
+                return True
+            return False
+        if low[-1] == low[-2] or low[-1] in _VOWELS \
+                or low[-1] == "y":
+            return True
+        if attested_miss == 0 and bg_miss == 0 \
+                and common_miss <= 1:
+            return False
+        shaped = True
+        cluster_parts = None
+    else:
+        shaped = False
+        cluster_parts = (_cluster_syllables(low)
+                         if low[-1] in _VOWELS and n <= 12
+                         else None)
+        if cluster_parts and not _cluster_attested(
+                cluster_parts):
+            shaped = True
+    # Exact-repeat gate: a repeated obstruent-coda syllable
+    # (supsup, recrec, cesces) is an opaque value; sonorant-
+    # coda reduplication (murmur, tartar, berber) and the
+    # lexicalized repeats below are the descriptive class.
+    if n == 6 and low[:3] == low[3:]:
+        if low[2] in "rlmn" and attested_miss == 0:
+            return False
+        if not (_attested_short(low[:3])
+                and attested_miss == 0 and bg_miss == 0
+                and tg_miss >= 2):
+            return True
+        return False
     # Reduplicative CVC+CVC gate: no unconditional pass.
     if (n == 6 and low[0] == low[3]
             and low[1] in _VOWELS and low[4] in _VOWELS
@@ -1732,21 +1983,6 @@ def _alpha_value_shaped(tok, _depth=0):
     if (5 <= n <= 6 and common_miss >= 1 and edge_miss >= 1
             and any(c in _VOWELS for c in low)):
         shaped = True
-    if (n == 4 and common_miss >= 1 and tg_miss >= 1
-            and low[-1] not in _VOWELS and low[-1] != "y"
-            and low[-1] != low[-2]
-            and low[1:3] not in ("ow", "aw", "ew")
-            and not low.endswith("x")
-            and onset not in _LOAN_ONSETS):
-        shaped = True
-    if n == 4 and common_miss >= 2 and not (
-            attested_miss == 0 and bg_miss == 0
-            and tg_miss <= 1 and edge_miss <= 1):
-        shaped = True
-    if n == 4 and common_miss == 1 and not (
-            attested_miss == 0 and bg_miss == 0
-            and tg_miss <= 1):
-        shaped = True
     if not shaped:
         return False
     if _depth > 1:
@@ -1766,23 +2002,68 @@ def _alpha_value_shaped(tok, _depth=0):
             not _alpha_value_shaped(stem, _depth + 1)
             for stem in stems if len(stem) >= 3):
         return False
-    # Exact-repeat reduplication with attested quadgram profile
-    # (tomtom, dumdum, pompom): junction misses only.
-    if (n == 6 and low[:3] == low[3:] and attested_miss == 0
-            and bg_miss == 0):
+    # Exact-repeat reduplication (tomtom, dumdum, pompom):
+    # the repeated syllable must be an attested short token
+    # and the whole token must carry the trigram rarity of a
+    # lexicalized repeat; a clean-profile repeat of an
+    # abbreviation syllable (supsup, recrec, cesces) is an
+    # opaque value, not a reduplicative word.  Murmur /
+    # tartar / berber / couscous pass by density above and
+    # never reach this rescue.
+    if (n == 6 and low[:3] == low[3:]
+            and _attested_short(low[:3])
+            and attested_miss == 0 and bg_miss == 0
+            and tg_miss >= 2):
         return False
     # Compounds of two descriptive parts (kiwifruit, homepage):
-    # each part must itself have a clean quadgram profile.
-    for i in range(3, n - 2):
-        if min(i, n - i) == 3 and not (
-                n >= 7 and attested_miss == 0
-                and common_miss <= 3):
-            continue
-        if (_quad_misses(low[:i]) == (0, 0)
-                and _quad_misses(low[i:]) == (0, 0)
-                and not _alpha_value_shaped(low[:i], _depth + 1)
-                and not _alpha_value_shaped(low[i:], _depth + 1)):
-            return False
+    # judged as a whole token first - junction quadgrams and
+    # trigrams count, so an attested-miss or high-common-miss
+    # whole token is never rescued by clean parts.  Short
+    # parts must be attested tokens; longer parts must have
+    # a clean quadgram profile.  A vowel + cluster-onset
+    # junction is a syllable boundary, not a compound
+    # boundary (shrefle, prispla, trischwa), unless both
+    # parts are full words (kiwi + fruit).
+    if not cluster_parts:
+        for i in range(3, n - 2):
+            if min(i, n - i) == 3 and n < 7:
+                continue
+            first, second = low[:i], low[i:]
+            if (low[i - 1] in _VOWELS
+                    and second[:2] in _ALPHA_ONSETS_2
+                    and not (len(first) >= 4
+                             and len(second) >= 5)):
+                continue
+            def _part_ok(part):
+                if _word_skeleton_bad(part):
+                    return False
+                if len(part) <= 4:
+                    return _attested_short(part)
+                return (_quad_misses(part) == (0, 0)
+                        and not _alpha_value_shaped(
+                            part, _depth + 1))
+            if not (_part_ok(first) and _part_ok(second)):
+                continue
+            # Junction discount: quadgram misses attributable
+            # to the compound junction itself (kiwi+fruit)
+            # do not count against the whole token; every
+            # other gram is judged as a whole token.
+            quad_framed = "^^^" + low + "$"
+            j_common = j_attested = 0
+            for k in range(i, i + 3):
+                gram = quad_framed[k:k + 4]
+                index = 0
+                for ch in gram:
+                    index = index * 28 + _NGRAM_ALPHABET.index(ch)
+                tier = (_QUAD_TIER[index >> 2]
+                        >> ((index & 3) * 2)) & 3
+                if tier < 2:
+                    j_common += 1
+                if tier < 1:
+                    j_attested += 1
+            if attested_miss - j_attested <= 0 \
+                    and common_miss - j_common <= 3:
+                return False
     return True
 
 

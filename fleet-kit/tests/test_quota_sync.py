@@ -1175,3 +1175,111 @@ def test_pr303_r22_len4_broad_baseline_zero_false_blocks():
     blocked = [w for w in _R22_LEN4_BROAD
                if quota_sync._secret_shaped_value(f"password: {w}")]
     assert blocked == [], blocked[:10]
+
+
+# ---------------------------------------------------------------------------
+# PR #303 r23 repair: len-4 shape carve-outs removed (whole-token
+# attestation class for short tokens), compound / exact-repeat
+# rescues judged as whole tokens, tzar loan-onset regression.
+# Generation dimensions are disjoint from the legal baselines:
+# opaque families are drawn from consonant/vowel/onset inventories,
+# never from the attestation tables.
+# ---------------------------------------------------------------------------
+
+_R23_OPAQUE = ["racc", "cabb", "tabb", "jadd", "kegg", "nikk",
+               "sitt", "lazz", "sirr", "toww", "sahh", "woff",
+               "gonn", "viss", "citt", "shrefle", "flasqua",
+               "trischwa", "prispla", "brochro", "tropra",
+               "cetcet", "supsup", "cesces", "recrec"]
+_R23_WORDS = ["tzar", "tzarina", "tsar", "czar", "czarina",
+              "czarist", "murmur", "tartar", "berber", "tomtom",
+              "dumdum", "pompom", "couscous", "beriberi",
+              "homepage", "notebook", "keyboard", "kiwifruit",
+              "stable", "staple", "triple", "trifle", "plasma",
+              "presto", "blithe", "clothe", "cliche", "clique",
+              "plaque", "cheque", "quiche", "fresco", "apron",
+              "cobra", "hydra", "mantra", "ultra", "extra",
+              "contra", "micro", "retro", "intro", "afro",
+              "euro", "hydro", "stereo", "strata", "schema",
+              "stigma", "chroma", "stroma", "trauma", "drama",
+              "flora", "fauna", "sauna", "pshaw", "schmooze",
+              "xylene", "xylitol"]
+
+
+def test_pr303_r23_named_opaque_refuse_all_forms():
+    """B1/B2-R23 named escapes refuse in every binding form."""
+    for value in _R23_OPAQUE:
+        for subject in ("password", "token", "secret"):
+            for form in _B1_FORMS.values():
+                note = form.format(s=subject, v=value)
+                assert quota_sync._secret_shaped_value(note), note
+    assert quota_sync._secret_shaped_value("password-racc")
+
+
+def test_pr303_r23_legal_baseline_passes():
+    """B3-R23: tzar/tzarina and the compound / reduplicative /
+    cluster-syllable legal baseline pass; pre-existing false
+    blocks are reported, not hidden."""
+    false_blocks = [w for w in _R23_WORDS
+                    if quota_sync._alpha_value_shaped(w)]
+    assert false_blocks == [], false_blocks
+    # Pre-existing on all three heads, known limitations:
+    for word in ("xylem", "xylose", "zither", "schwab"):
+        assert quota_sync._alpha_value_shaped(word), word
+
+
+def test_pr303_r23_family_escape_rates_bounded():
+    """B-TEST-R23 generative matrix: len-4 doubled-final /
+    vowel-final subfamilies, cluster-syllable compounds and
+    exact/triple repeats escape only at word-lookalike rates.
+    Two stated seeds; bounds sit above measured rates
+    (doubled ~13%, vowel-final ~2.5%, cluster2 <1%,
+    cluster3 0%, exact ~11%, triple ~15%)."""
+    cons = "bcdfghjklmnpqrstvwxz"
+    onsets = ("bl br cl cr dr fl fr gl gr pl pr tr str spr scr "
+              "spl squ thr shr sch sph chr phr st sp sk sl sm "
+              "sn sw").split()
+    bounds = {"len4_doubled": 0.16, "len4_vowelfinal": 0.05,
+              "len4_uniform": 0.08, "len4_novowel": 0.01,
+              "cluster2": 0.02, "cluster3": 0.02,
+              "exact_repeat": 0.15, "triple_repeat": 0.18}
+    for seed in (20261223, 777001):
+        rnd = random.Random(seed)
+        families = {}
+        doubled = []
+        for _ in range(4000):
+            c = rnd.choice(cons)
+            doubled.append(rnd.choice(cons) + rnd.choice("aeiou")
+                           + c + c)
+        families["len4_doubled"] = doubled
+        families["len4_vowelfinal"] = [
+            "".join(rnd.choice(string.ascii_lowercase)
+                    for _ in range(3)) + rnd.choice("aeiouy")
+            for _ in range(4000)]
+        families["len4_uniform"] = [
+            "".join(rnd.choice(string.ascii_lowercase)
+                    for _ in range(4)) for _ in range(4000)]
+        families["len4_novowel"] = [
+            "".join(rnd.choice(cons) for _ in range(4))
+            for _ in range(2000)]
+        families["cluster2"] = [
+            "".join(rnd.choice(onsets) + rnd.choice("aeiou")
+                    for _ in range(2)) for _ in range(3000)]
+        families["cluster3"] = [
+            "".join(rnd.choice(onsets) + rnd.choice("aeiou")
+                    for _ in range(3)) for _ in range(3000)]
+        exact = []
+        for _ in range(3000):
+            syl = (rnd.choice(cons) + rnd.choice("aeiou")
+                   + rnd.choice(cons))
+            exact.append(syl + syl)
+        families["exact_repeat"] = exact
+        families["triple_repeat"] = [
+            syl * 3 for syl in (
+                rnd.choice(cons) + rnd.choice("aeiou")
+                + rnd.choice(cons) for _ in range(2000))]
+        for name, values in families.items():
+            escaped = [v for v in values
+                       if not quota_sync._alpha_value_shaped(v)]
+            assert len(escaped) / len(values) <= bounds[name], (
+                seed, name, len(escaped), escaped[:5])
