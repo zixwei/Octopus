@@ -2050,4 +2050,17 @@ const Map<String, String> kEnglishStrings = <String, String>{
   'Azure tenant_id 格式不对': 'The Azure tenant_id format is wrong',
   'Azure 没有返回访问令牌, 请确认服务主体配置':
       'Azure returned no access token; check the service principal setup',
+  '新鲜': 'Fresh',
+  '已用完': 'Exhausted',
+  '数据降级': 'Degraded data',
+  '未知单位': 'unknown unit',
+  '未知账号': 'Unknown account',
+  '重置时间已过': 'Reset time passed',
+  '官方额度': 'Official quota',
+  '来源 {0}': 'Source {0}',
+  '数据 {0} 分钟前': 'Data {0} min ago',
+  '数据 {0} 小时前': 'Data {0} h ago',
+  '{0}天{1}小时后重置': 'Resets in {0}d {1}h',
+  '{0}小时{1}分后重置': 'Resets in {0}h {1}m',
+  '{0}分后重置': 'Resets in {0}m',
 };

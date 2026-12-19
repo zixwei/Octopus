@@ -17,12 +17,14 @@ import '../core/errors.dart';
 import '../core/event_stream.dart';
 import '../core/event_stream_fallback.dart';
 import '../core/models.dart';
+import '../core/quota_display.dart';
 import '../core/subscription_status.dart';
 import '../core/third_party_connectors.dart';
 import '../core/tunnel.dart';
 import '../core/vendor_logos.dart';
 import '../theme/app_theme.dart';
 import '../widgets/password_field.dart';
+import '../widgets/quota_snapshot_row.dart';
 import 'global_board_pane.dart';
 import 'group_chat_pane.dart';
 import 'project_dialog.dart';
@@ -292,6 +294,9 @@ class _AgentsPageState extends ConsumerState<AgentsPage> {
   // P0 舰队心跳表 (GET /fleet/board): 单独拉, 失败不挡成员列表。
   FleetBoard _fleet = FleetBoard.empty;
   Map<String, Map<String, dynamic>> _quota = <String, Map<String, dynamic>>{};
+  // 卡4: #303 官方额度快照逐账号行 (只读展示, 失败保持空)。
+  Map<String, List<QuotaSnapshotView>> _dispatchQuota =
+      <String, List<QuotaSnapshotView>>{};
   Map<String, String> _vendorMap = <String, String>{};
   Map<String, String> _roleMap = <String, String>{};
   final Map<String, String> _subscriptionVendor = <String, String>{};
@@ -430,6 +435,7 @@ class _AgentsPageState extends ConsumerState<AgentsPage> {
     unawaited(_refreshProjects());
       unawaited(_refreshFleet());
       unawaited(_refreshQuota());
+      unawaited(_refreshDispatchQuota());
       unawaited(_refreshUnread());
     } catch (e) {
       if (!mounted) return;
@@ -455,6 +461,20 @@ class _AgentsPageState extends ConsumerState<AgentsPage> {
       if (mounted) setState(() => _quota = out);
     } catch (_) {
       // 保持现有额度显示。
+    }
+  }
+
+  /// 卡4 官方额度单独拉: #303 未合入的 Hub 无 /dispatch/quota,
+  /// 失败保持空表不挡成员列表, 也不显假未知行。
+  Future<void> _refreshDispatchQuota() async {
+    try {
+      final Map<String, dynamic> data =
+          await ref.read(apiClientProvider).getDispatchQuota();
+      final Map<String, List<QuotaSnapshotView>> out =
+          quotaByAgent(parseQuotaSnapshots(data));
+      if (mounted) setState(() => _dispatchQuota = out);
+    } catch (_) {
+      // 旧 Hub 无此接口时保持无官方额度显示。
     }
   }
 
@@ -1138,6 +1158,13 @@ class _AgentsPageState extends ConsumerState<AgentsPage> {
                 heartbeat?.toLocal().toString() ?? tr('未上报')),
             row(tr('可派活给其他成员'),
                 agent.canDispatch ? tr('是') : tr('否')),
+            if ((_dispatchQuota[agent.agentId] ??
+                    const <QuotaSnapshotView>[])
+                .isNotEmpty) ...<Widget>[
+              const SizedBox(height: 8),
+              QuotaSnapshotList(
+                  views: _dispatchQuota[agent.agentId]!),
+            ],
           ],
         ),
         actions: <Widget>[
