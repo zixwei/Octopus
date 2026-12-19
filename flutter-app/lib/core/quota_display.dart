@@ -149,31 +149,194 @@ class QuotaSnapshotView {
   }
 }
 
-/// 强形凭据清单, 对齐 #303 quota_sync._SECRET_VALUE_PATTERNS
-/// (B2.3: 去掉 {40,} 兜底长串, 合法 40/45 位字母数字引用、
-/// UUID 照显零误拦; 带签名前缀/结构的真形不回退)。
+/// 强形凭据清单, 逐项对齐 #303 quota_sync._SECRET_VALUE_PATTERNS
+/// + _AWS_PREFIXES (B3, head b97eb5b): 无 scheme userinfo 两形、
+/// AWS 12 前缀含分组/拆分形。B2.3 合法基线不回退: 无 {40,}
+/// 兜底长串, 合法 40/45 位引用、UUID、描述性 ASIA-PACIFIC 照显。
+/// Bearer 收紧为令牌形尾巴 (M-a): 描述性 "Bearer <redacted> ..."
+/// 不降级, Bearer + >=16 位令牌字符才命中。
+String _awsPrefixPattern(String prefix) =>
+    prefix.split('').join(r'[-_.\s]?');
+
 final RegExp _secretShaped = RegExp(
   r'(-----begin [a-z ]*private key-----|'
   r'\b(?:sk|rk|pk)[-_](?:live|test|proj)?[-_]?[A-Za-z0-9]{8,}|'
   r'\bsk-(?:ant|proj)-[A-Za-z0-9_\-]{8,}|'
   r'\bgh[pousr]_[A-Za-z0-9]+|\bgithub_pat_[A-Za-z0-9_]+|'
   r'\bxox[baprs]-[A-Za-z0-9\-]{10,}|'
-  r'\b(?:AKIA|ASIA)[0-9A-Z]{12,}|\bAIza[0-9A-Za-z_\-]{20,}|'
+  '(?:^|[^A-Za-z0-9])(?:'
+  '${<String>['ABIA', 'ACCA', 'AGPA', 'AIDA', 'AIPA', 'AKIA', 'ANPA', 'ANVA', 'APKA', 'AROA', 'ASCA', 'ASIA'].map(_awsPrefixPattern).join('|')}'
+  r')[-_.\s]?(?:[0-9A-Z]{16}'
+  r'|(?:[0-9A-Z]{4}[-_.\s]){3}[0-9A-Z]{4}'
+  r'|[0-9A-Z]{8}[-_.\s][0-9A-Z]{8})(?![A-Za-z0-9])|'
+  r'\bAIza[0-9A-Za-z_\-]{20,}|'
   r'\bgl(?:pat|rt|so|cbt)[-_][A-Za-z0-9_\-]{8,}|'
   r'\bnpm[-_][A-Za-z0-9]{8,}|\bpypi[-_][A-Za-z0-9_\-]{8,}|'
   r'\bdo(?:p[-_]v1|o[-_]v1)[-_][A-Za-z0-9]{8,}|\bdopt_[A-Za-z0-9]{8,}|'
   r'\bhf[-_][A-Za-z0-9]{8,}|\bwhsec[-_][A-Za-z0-9]{8,}|'
   r'\bya29\.[A-Za-z0-9_\-]{8,}|\bSG\.[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,}|'
   r'AWS4-HMAC|://[^/@\s]*:[^/@\s]+@|'
+  // B3.1 无 scheme userinfo 两形 (冒号/等号), 对齐 #303 L152-155。
+  r'(?:^|[^A-Za-z0-9_.\-])[^/@\s:=]{1,64}[:=][^/@\s]{1,128}@[A-Za-z0-9.\-]+|'
   r'\beyJ[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{4,}|'
-  r'\bfw_[A-Za-z0-9_\-]{8,}|\bBearer\s+\S+)',
+  r'\bfw_[A-Za-z0-9_\-]{8,}|\bBearer\s+[A-Za-z0-9._~+/=\-]{16,})',
   caseSensitive: false,
 );
 
+/// B3.3 单管线规范化 (筛查专用, 显示原文不改写): 全角折叠、
+/// 格式/零宽/软连字符/组合符剥离、同形字折叠, 再有界解码
+/// (百分号/%u/\\u/\\x/HTML 数值实体, 固定点最多 4 轮) 后重折叠。
+/// 与 #303 _normalize/_screen_variants 同口径 (Dart 无 NFKD,
+/// 以全角区+连字表+同形表覆盖强形相关折叠面)。
+const Map<int, String> _confusableFold = <int, String>{
+  // Cyrillic
+  0x0410: 'A', 0x0412: 'B', 0x0421: 'C', 0x0415: 'E', 0x041D: 'H',
+  0x041A: 'K', 0x041C: 'M', 0x041E: 'O', 0x0420: 'P', 0x0422: 'T',
+  0x0425: 'X', 0x0405: 'S', 0x0406: 'I', 0x0408: 'J', 0x0430: 'a',
+  0x0441: 'c', 0x0435: 'e', 0x043E: 'o', 0x0440: 'p', 0x0445: 'x',
+  0x0443: 'y', 0x043A: 'k', 0x043C: 'm', 0x043D: 'h', 0x0455: 's',
+  0x0456: 'i', 0x0458: 'j', 0x0442: 't', 0x0432: 'b', 0x043F: 'n',
+  0x0423: 'Y', 0x042F: 'R', 0x0417: '3',
+  // Greek
+  0x0391: 'A', 0x0392: 'B', 0x0395: 'E', 0x0397: 'H', 0x0399: 'I',
+  0x039A: 'K', 0x039C: 'M', 0x039D: 'N', 0x039F: 'O', 0x03A1: 'P',
+  0x03A4: 'T', 0x03A7: 'X', 0x0396: 'Z', 0x03B1: 'a', 0x03B5: 'e',
+  0x03B9: 'i', 0x03BA: 'k', 0x03BC: 'u', 0x03BD: 'v', 0x03BF: 'o',
+  0x03C1: 'p', 0x03C4: 't', 0x03C7: 'x', 0x03C5: 'u', 0x03C9: 'w',
+  0x03C3: 'o', 0x03C0: 'n', 0x03B8: 'o', 0x03A5: 'Y', 0x03A9: 'W',
+  0x03A3: 'E', 0x03A0: 'N', 0x0398: 'O',
+  // Latin lookalikes / ligatures / sharp s
+  0x0251: 'a', 0x0275: 'o', 0x04E9: 'o', 0x04E8: 'O', 0x0278: 'o',
+  0x0261: 'g', 0x026A: 'I', 0x029F: 'L', 0x0280: 'R', 0x0167: 't',
+  0x0166: 'T', 0x01AD: 't', 0x01AC: 'T', 0x0288: 't', 0x00DF: 'ss',
+  0x01AB: 't', 0x0287: 't', 0x00F8: 'o', 0x00D8: 'O', 0x0142: 'l',
+  0x0111: 'd', 0x0127: 'h', 0x0131: 'i', 0x014B: 'n', 0x0192: 'f',
+  0x028F: 'Y', 0x0299: 'B', 0x029C: 'H', 0x0274: 'N', 0x1D0F: 'O',
+  0x1D18: 'P', 0x1D1B: 'T', 0x1D20: 'V', 0x1D21: 'W', 0x1D22: 'Z',
+  0x1D04: 'C', 0x1D05: 'D', 0x1D07: 'E', 0xA730: 'F', 0x1D33: 'K',
+  0x1D0D: 'M', 0xA731: 'S',
+  0xFB00: 'ff', 0xFB01: 'fi', 0xFB02: 'fl', 0xFB03: 'ffi',
+  0xFB04: 'ffl', 0xFB05: 'st', 0xFB06: 'st',
+  // Armenian
+  0x0561: 'a', 0x0565: 'e', 0x056B: 'i', 0x056F: 'k', 0x0574: 'm',
+  0x0576: 'n', 0x0578: 'o', 0x057A: 'p', 0x057D: 'u', 0x057F: 't',
+  0x0580: 'r', 0x0581: 'g', 0x0582: 'w', 0x0583: 'p', 0x0584: 'q',
+  0x0585: 'o', 0x0586: 'f', 0x0570: 'h', 0x0571: 'j', 0x0572: 'n',
+  0x0569: 'j', 0x0575: 'j', 0x0577: '2', 0x0579: '9', 0x057B: '9',
+  0x057C: 'n', 0x057E: 'v', 0x056D: 'x', 0x056E: 'o', 0x056C: 'k',
+  0x0531: 'A', 0x0532: 'B', 0x0535: 'E', 0x0537: 'E', 0x053B: 'I',
+  0x053F: 'K', 0x0544: 'M', 0x0546: 'N', 0x0548: 'O', 0x054A: 'P',
+  0x054F: 'T', 0x0550: 'R', 0x0555: 'O', 0x0556: 'F', 0x0540: 'H',
+  0x0541: 'J', 0x0542: 'N', 0x0543: 'J', 0x0545: 'Y', 0x0547: '2',
+  0x0549: '9', 0x054B: '9', 0x054C: 'N', 0x054E: 'V', 0x053D: 'X',
+  0x053E: 'O', 0x053C: 'K',
+};
+
+bool _isStrippedRune(int r) =>
+    r == 0x00AD ||
+    r == 0x061C ||
+    r == 0x180E ||
+    r == 0xFEFF ||
+    (r >= 0x0300 && r <= 0x036F) ||
+    (r >= 0x0483 && r <= 0x0489) ||
+    (r >= 0x0591 && r <= 0x05BD) ||
+    (r >= 0x0610 && r <= 0x061A) ||
+    (r >= 0x064B && r <= 0x065F) ||
+    r == 0x0670 ||
+    (r >= 0x06D6 && r <= 0x06DC) ||
+    (r >= 0x0E31 && r <= 0x0E3A) ||
+    (r >= 0x0E47 && r <= 0x0E4E) ||
+    (r >= 0x1AB0 && r <= 0x1AFF) ||
+    (r >= 0x1DC0 && r <= 0x1DFF) ||
+    (r >= 0x200B && r <= 0x200F) ||
+    (r >= 0x202A && r <= 0x202E) ||
+    (r >= 0x2060 && r <= 0x2064) ||
+    (r >= 0x2066 && r <= 0x206F) ||
+    (r >= 0x20D0 && r <= 0x20FF) ||
+    (r >= 0xFE00 && r <= 0xFE0F) ||
+    (r >= 0xFE20 && r <= 0xFE2F) ||
+    (r >= 0xE0100 && r <= 0xE01EF);
+
+String _foldForScreen(String text) {
+  final StringBuffer out = StringBuffer();
+  for (final int r in text.runes) {
+    if (_isStrippedRune(r)) continue;
+    if (r >= 0xFF01 && r <= 0xFF5E) {
+      out.writeCharCode(r - 0xFEE0);
+    } else if (r == 0x3000) {
+      out.write(' ');
+    } else {
+      out.write(_confusableFold[r] ?? String.fromCharCode(r));
+    }
+  }
+  return out.toString();
+}
+
+String _decodeOnce(String text) {
+  String s = text;
+  s = s.replaceAllMapped(
+    RegExp(r'%[uU]([0-9a-fA-F]{4})'),
+    (Match m) => String.fromCharCode(int.parse(m.group(1)!, radix: 16)),
+  );
+  s = s.replaceAllMapped(
+    RegExp(r'%(?:25)+([0-9a-fA-F]{2})'),
+    (Match m) => String.fromCharCode(int.parse(m.group(1)!, radix: 16)),
+  );
+  s = s.replaceAllMapped(
+    RegExp(r'%([0-9a-fA-F]{2})'),
+    (Match m) => String.fromCharCode(int.parse(m.group(1)!, radix: 16)),
+  );
+  s = s.replaceAllMapped(
+    RegExp(r'\\+[uU]\{([0-9a-fA-F]+)\}'),
+    (Match m) {
+      final int v = int.parse(m.group(1)!, radix: 16);
+      return v <= 0x10FFFF ? String.fromCharCode(v) : m.group(0)!;
+    },
+  );
+  s = s.replaceAllMapped(
+    RegExp(r'\\+[uU]([0-9a-fA-F]{4})'),
+    (Match m) => String.fromCharCode(int.parse(m.group(1)!, radix: 16)),
+  );
+  s = s.replaceAllMapped(
+    RegExp(r'\\+[xX]([0-9a-fA-F]{2})'),
+    (Match m) => String.fromCharCode(int.parse(m.group(1)!, radix: 16)),
+  );
+  s = s.replaceAllMapped(
+    RegExp(r'&#[xX]([0-9a-fA-F]+);?'),
+    (Match m) {
+      final int v = int.parse(m.group(1)!, radix: 16);
+      return v <= 0x10FFFF ? String.fromCharCode(v) : m.group(0)!;
+    },
+  );
+  s = s.replaceAllMapped(
+    RegExp(r'&#(\d+);?'),
+    (Match m) {
+      final int v = int.parse(m.group(1)!);
+      return v <= 0x10FFFF ? String.fromCharCode(v) : m.group(0)!;
+    },
+  );
+  return s.replaceAll('&amp;', '&');
+}
+
+String _normalizeForScreen(String text) {
+  String s = _foldForScreen(text);
+  for (int i = 0; i < 4; i++) {
+    final String next = _foldForScreen(_decodeOnce(s));
+    if (next == s) break;
+    s = next.length > 1024 ? next.substring(0, 1024) : next;
+  }
+  return s;
+}
+
+/// M-b 扫描长度上限: 显示只截 64 字, 扫前 1024 字足够且防极端
+/// 长文本二次扫描耗时; 原文与规范化形双查 (B3.3)。
 bool _isSecretShaped(Object? value) {
   if (value == null) return false;
-  final String text = value.toString().trim();
-  return text.isNotEmpty && _secretShaped.hasMatch(text);
+  String text = value.toString().trim();
+  if (text.isEmpty) return false;
+  if (text.length > 1024) text = text.substring(0, 1024);
+  return _secretShaped.hasMatch(text) ||
+      _secretShaped.hasMatch(_normalizeForScreen(text));
 }
 
 String _safeText(Object? value) {
@@ -181,7 +344,7 @@ String _safeText(Object? value) {
   final String text = value.toString().trim();
   if (text.isEmpty) return '';
   // 显示层最后一道: 凭据形状的值永不回显 (#303 已脱敏, 这里防旧 Hub/直连数据)。
-  if (_secretShaped.hasMatch(text)) return '[redacted]';
+  if (_isSecretShaped(text)) return '[redacted]';
   // 过长文本截断, 防把整段日志/令牌塞进紧凑行。
   return text.length > 64 ? '${text.substring(0, 64)}…' : text;
 }

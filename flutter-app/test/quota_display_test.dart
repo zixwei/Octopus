@@ -537,6 +537,108 @@ void main() {
     });
   });
 
+  group('wuse #331 attempt2 FAIL 返修矩阵 B3', () {
+    test('B3.1 无 scheme userinfo 两形降级, 合法基线不降级', () {
+      for (final String field in <String>['account_ref', 'source']) {
+        for (final String value in <String>[
+          'user:hunter2@db.internal',
+          'admin=hunter2@db.internal',
+          'https://user:pass@host.example/x',
+        ]) {
+          final QuotaSnapshotView v = one(<String, dynamic>{field: value});
+          expect(v.status, QuotaDisplayStatus.degraded,
+              reason: '$field $value');
+          expect(v.amountText, '未知', reason: '$field $value');
+          expect(v.compactLine(now: now), isNot(contains('hunter2')),
+              reason: '$field $value');
+        }
+      }
+      for (final String ok in <String>[
+        'user@example.com',
+        'https://example.com/path',
+        'official_api',
+      ]) {
+        expect(one(<String, dynamic>{'account_ref': ok}).status,
+            QuotaDisplayStatus.fresh,
+            reason: ok);
+      }
+    });
+
+    test('B3.2 AWS 12 前缀连写/分组/拆分全降级, 描述基线照显', () {
+      const List<String> prefixes = <String>[
+        'ABIA', 'ACCA', 'AGPA', 'AIDA', 'AIPA', 'AKIA',
+        'ANPA', 'ANVA', 'APKA', 'AROA', 'ASCA', 'ASIA',
+      ];
+      for (final String p in prefixes) {
+        for (final String value in <String>[
+          '${p}IOSFODNN7EXAMPLE',
+          '$p IOSF ODNN 7EXA MPLE',
+          '$p IOSFODNN 7EXAMPLE',
+          '${p.split('').join('-')}IOSFODNN7EXAMPLE',
+          '${p.split('').join(' ')} IOSFODNN7EXAMPLE',
+        ]) {
+          final QuotaSnapshotView v =
+              one(<String, dynamic>{'account_ref': value});
+          expect(v.status, QuotaDisplayStatus.degraded, reason: value);
+          expect(v.accountText, '[redacted]', reason: value);
+        }
+      }
+      for (final String ok in <String>[
+        'ASIA-PACIFIC',
+        'ASIA-PACIFIC-REGION-1',
+        'AKIA-REGION',
+      ]) {
+        final QuotaSnapshotView v =
+            one(<String, dynamic>{'account_ref': ok});
+        expect(v.status, QuotaDisplayStatus.fresh, reason: ok);
+        expect(v.accountText, ok, reason: ok);
+      }
+    });
+
+    test('B3.3 编码/同形变体规范化后筛查, 合法基线零误拦', () {
+      for (final String value in <String>[
+        'ｓｋ-1234567890abcdef', // 全角 sk-
+        'ＧＨＰ_1234567890abcdef', // 全角 GHP_
+        's\u200Bk-1234567890abcdef', // 零宽插入
+        'sk\u00AD-1234567890abcdef', // 软连字符插入
+        'ѕk-1234567890abcdef', // 西里尔 ѕ
+        'ghр_1234567890abcdef', // 西里尔 р
+        'sk%2D1234567890abcdef', // 百分号编码
+        'sk%252D1234567890abcdef', // 双重百分号编码
+        r'sk\u002D1234567890abcdef', // 转义
+        'sk&#45;1234567890abcdef', // HTML 数值实体
+        'ＡＫＩＡ1234567890ABCDEF', // 全角 AWS 前缀
+      ]) {
+        final QuotaSnapshotView v =
+            one(<String, dynamic>{'account_ref': value});
+        expect(v.status, QuotaDisplayStatus.degraded, reason: value);
+        expect(v.accountText, '[redacted]', reason: value);
+        expect(v.amountText, '未知', reason: value);
+      }
+      // M-a 描述性 Bearer 文本不降级; 令牌形尾巴仍降级。
+      for (final String ok in <String>[
+        'Bearer token required',
+        'bearer authentication news',
+        'acct-ｆｕｌｌｗｉｄｔｈ',
+      ]) {
+        expect(one(<String, dynamic>{'source': ok}).status,
+            QuotaDisplayStatus.fresh,
+            reason: ok);
+      }
+      expect(
+          one(<String, dynamic>{'source': 'Bearer abcdefghijklmnop'})
+              .status,
+          QuotaDisplayStatus.degraded);
+    });
+
+    test('M-b 极端长文本截断扫描不抛错', () {
+      final QuotaSnapshotView v =
+          one(<String, dynamic>{'account_ref': 'a' * 5000});
+      expect(v.status, QuotaDisplayStatus.fresh);
+      expect(v.accountText.length, lessThanOrEqualTo(65));
+    });
+  });
+
   group('widget', () {
     testWidgets('紧凑行渲染百分比条与一行文案', (WidgetTester tester) async {
       await tester.pumpWidget(MaterialApp(
