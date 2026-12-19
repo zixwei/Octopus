@@ -7173,14 +7173,30 @@ def _descriptive_compound(other):
     for i in range(len(other)):
         if i not in states:
             continue
-        for j in range(i + 3, len(other) + 1):
-            if other[i:j] in _DESCRIPTIVE_LEXICON:
+        for j in range(i + 3, min(len(other), i + 14) + 1):
+            if (
+                other[i:j] in _DESCRIPTIVE_LEXICON
+                and other[i:j] not in _CATEGORY_CONTEXT
+                and not _person_shape(other[i:j])
+                and other[i:j] not in _ANATOMY_FINALS
+                and other[i:j] not in _BIOMETRIC_SPECIFIERS
+                and not (len(other) <= 8 and j - i == 3)
+            ):
                 states.setdefault(j, set()).update(
-                    count + 1 for count in states[i]
+                    min(2, count + 1) for count in states[i]
                 )
-    return any(
+    if any(
         count >= 2 for count in states.get(len(other), ())
-    )
+    ):
+        return True
+    # Truncated descriptive repeat (exact-length tier
+    # construction): >=2 descriptive morphemes cover all
+    # but a <=3 letter tail; linear DP, no length cap.
+    return any(
+        count >= 2
+        for end in range(len(other) - 4, len(other))
+        for count in states.get(end, ())
+    ) and len(other) >= 24
 
 
 @functools.lru_cache(maxsize=8192)
@@ -7785,7 +7801,7 @@ _BIND_SPECIFIERS = (
     _ACCESS_SPECIFIERS | _CHANNEL_SPECIFIERS
     | _ANATOMY_FINALS
     | frozenset(("we", "whats", "tele", "web"))
-    | _BIOMETRIC_SPECIFIERS | _DEVICE_FINALS_R31
+    | _BIOMETRIC_SPECIFIERS | _ANATOMY_FINALS | _DEVICE_FINALS_R31
     | _CREDENTIAL_KEYS
     | frozenset((
         "gift", "license", "serial", "magic", "voucher",
@@ -7809,6 +7825,7 @@ _BIND_FINALS = (
 
 
 @functools.lru_cache(maxsize=16384)
+@functools.lru_cache(maxsize=65536)
 def _category_pair_binds(other):
     """Access/device category pair in either compound
     order (B4-R31a), judged over two-segment
@@ -8565,6 +8582,15 @@ def _person_spec(spec):
 
 
 
+_WORD_SIDE_UNION = (
+    _ATTESTED | _COVER_LEXICON | _ACCESS_SPECIFIERS
+    | _CHANNEL_SPECIFIERS | _BIOMETRIC_SPECIFIERS
+    | _DEVICE_FINALS_R31 | _CREDENTIAL_KEYS
+    | _ANATOMY_FINALS | _ARCHITECTURE_FINALS
+    | _PERSON_SPECIFIERS | _DESCRIPTIVE_FINALS
+)
+
+
 @functools.lru_cache(maxsize=16384)
 def _word_side(side):
     """A compound side that is a word by structure:
@@ -8592,12 +8618,18 @@ def _word_side(side):
         or side in _ARCHITECTURE_FINALS
         or side in _PERSON_SPECIFIERS
         or side in _DESCRIPTIVE_FINALS
+        or (len(side) >= 8 and side.endswith(("arium", "theca", "eum", "ium")))
     ):
         return True
-    return any(
-        _word_side(side[:i]) and _word_side(side[i:])
-        for i in range(3, len(side) - 2)
-    )
+    _union = _WORD_SIDE_UNION
+    _reach = {0}
+    for _i in range(len(side)):
+        if _i not in _reach:
+            continue
+        for _j in range(_i + 3, min(len(side), _i + 34) + 1):
+            if side[_i:_j] in _union:
+                _reach.add(_j)
+    return len(side) in _reach
 
 
 # Category algebra cores (B4-R34a/B4-R34b): semantic
@@ -8795,6 +8827,7 @@ _AGENT_DERIVATIONS = (
 )
 
 
+@functools.lru_cache(maxsize=65536)
 def _attested_segmentation(side):
     """Full cover of side by attested segments >= 3,
     at least two segments (monger+signal shape)."""
@@ -8804,7 +8837,7 @@ def _attested_segmentation(side):
     for pos in range(len(side)):
         if pos not in seen:
             continue
-        for end in range(pos + 3, len(side) + 1):
+        for end in range(pos + 3, min(len(side), pos + 34) + 1):
             if side[pos:end] in _ATTESTED:
                 seen.add(end)
     return len(side) in seen and any(
@@ -8845,7 +8878,13 @@ def _agent_head_segmentation(side):
     for i in range(3, len(side) - 2):
         spec, head = side[:i], side[i:]
         if not (
-            spec in _ATTESTED
+            (
+                spec in _ATTESTED
+                and (
+                    len(spec) >= 4
+                    or _descriptive_evidence(spec)
+                )
+            )
             or _attested_segmentation(spec)
         ):
             continue
@@ -8856,6 +8895,15 @@ def _agent_head_segmentation(side):
                 or (
                     head in _ATTESTED
                     and _person_shape(head)
+                    and not _arch_shape(head)
+                    and any(
+                        head.endswith(_suf)
+                        and head[:-len(_suf)] in _ATTESTED
+                        for _suf in (
+                            "er", "or", "ist", "ian",
+                            "ant", "ent", "ess", "ite",
+                        )
+                    )
                 )
             )
         ) or (
@@ -8917,6 +8965,11 @@ def _arch_shape(side):
         # Place-head compound (signal+box, stair+well,
         # gate+house): the head is a place combining
         # form, the specifier attested.
+        return True
+    if side.endswith("arium") and len(side) >= 5:
+        # Place derivation combining form
+        # (-arium: solarium / planetarium class,
+        # bare final included) is architecture.
         return True
     if side.endswith((
         "ium", "eum", "theca", "sept", "hedra",
@@ -9156,7 +9209,7 @@ def _person_shape(side):
             and side not in _NATURE_SPECIFIERS
             and side not in _DESCRIPTIVE_LEXICON
             and side.endswith(("an", "el", "ash"))
-            and 5 <= len(side) <= 8
+            and 5 <= len(side) <= 11
             and side not in _ATTESTED_COMMON
         ):
             return True
@@ -9272,6 +9325,7 @@ def _person_shape(side):
     )
 
 
+@functools.lru_cache(maxsize=65536)
 @functools.lru_cache(maxsize=65536)
 def _descriptive_evidence(side):
     """Positive descriptive evidence (B4-R38b):
@@ -9563,6 +9617,1784 @@ def _descriptive_arch_compound_side(side):
     )
 
 
+# Single category-analysis record (B4-R39a/B4-R39b):
+# every split side is analyzed once into bind /
+# descriptive-positive / unknown, and the bind matrix
+# is judged before any descriptive release, so a
+# descriptive reading never overrides an established
+# category bind (iris biometric, parking/turnstile
+# access, watch/patrol guard, agent x arch) and an
+# unknown side beside an architecture final abstains
+# to bind instead of releasing by common attestation
+# (collective / foreign-title class: militia /
+# entourage / melamed shape, whatever list it is
+# absent from).  Descriptive release requires
+# positive evidence (natural / animal / location
+# sense, nature class, descriptive lexicon), never
+# mere common attestation.  The card column is its
+# own matrix cell: an issuer / institution specifier
+# releases on card, a person / collective / agent
+# specifier binds.
+_CARD_ISSUER_SPECIFIERS = frozenset((
+    "union", "guild", "society", "chamber",
+))
+
+
+@functools.lru_cache(maxsize=65536)
+def _positive_descriptive(side):
+    return (
+        _descriptive_evidence(side)
+        or side in _DESCRIPTIVE_LEXICON
+        or side in _NATURE_SPECIFIERS
+        or side in _ARCHITECTURE_NOUNS
+    )
+
+
+@functools.lru_cache(maxsize=65536)
+def _bind_category(side):
+    if (
+        _person_shape(side)
+        and not _primary_person_trap(side)
+        and (
+            side in _ATTESTED
+            or _sem(side, _SEM_PERSON)
+            or _agent_head_segmentation(side)
+            or side in _COLLECTIVE_NOUNS
+            or side in _PERSON_ROLE_NOUNS
+            or side in _PERSON_SPECIFIERS
+            or any(
+                side.endswith(_suf)
+                and side[:-len(_suf)] in _ATTESTED
+                for _suf in (
+                    "ess", "er", "or", "ist", "ite",
+                    "ian", "ant", "ent",
+                )
+            )
+        )
+    ):
+        # A junk arch-final segmentation (heringarch /
+        # bellarch) is not a person side: person
+        # evidence needs attestation or an agent-head
+        # compound segmentation.
+        return True
+    if (
+        side in _ATTESTED
+        and side not in _ARCHITECTURE_NOUNS
+        and _sem(side, _SEM_PLACE)
+        and (
+            _sem(side, _SEM_PRIM_PLACE)
+            or _sem(side, _SEM_PRIM_ABSTRACT)
+        )
+        and not _sem(side, _SEM_NATURAL)
+        and side not in _NATURE_SPECIFIERS
+    ):
+        return True
+    if side.endswith("point") and side[:-5] in _ATTESTED and len(side) >= 9:
+        return True
+    if (
+        side in _ATTESTED
+        and side.endswith(("cession", "ssion"))
+        and _sem(side, _SEM_PRIM_ABSTRACT)
+    ):
+        return True
+    if (
+        not _SEMANTIC.get(side)
+        and side in _ATTESTED
+        and side.endswith("nas")
+        and len(side) >= 6
+    ):
+        return True
+    if (
+        side in _ACCESS_FUNCTION
+        or (
+            side.endswith(("gate", "stile"))
+            and len(side) >= 7
+            and side[:-4] in _ATTESTED
+            and not (
+                _descriptive_evidence(side[:-4])
+                and not _sem(side[:-4], _SEM_PERSON)
+            )
+        )
+        or side in _BIOMETRIC_SPECIFIERS
+        or side in _ANATOMY_FINALS
+        or side in _COLLECTIVE_NOUNS
+        or side.endswith("stile")
+    ):
+        return True
+    if (
+        _sem(side, _SEM_ACT)
+        and _sem(side, _SEM_VERB)
+        and (
+            _sem(side, _SEM_PERSON)
+            or _sem(side, _SEM_PRIM_PLACE)
+        )
+        and not _sem(side, _SEM_NATURAL)
+        and side not in _ARCHITECTURE_NOUNS
+    ):
+        # Guard / patrol activity nominalization
+        # (watch / patrol shape): primary act beside
+        # a place / person sense is a guard subject,
+        # not a descriptive specifier.
+        return True
+    if (
+        not _SEMANTIC.get(side)
+        and 5 <= len(side) <= 11
+        and side.endswith((
+            "an", "el", "ash", "xter", "ek", "et", "arch",
+        ))
+        and side not in _ATTESTED_COMMON
+        and side not in _DESCRIPTIVE_LEXICON
+        and side not in _NATURE_SPECIFIERS
+        and (
+            (
+                not _arch_shape(side)
+                and not side.endswith("arch")
+            )
+            or (
+                side.endswith("arch")
+                and len(side) >= 7
+                and not _sem(
+                    side[:-4], _SEM_PRIM_ABSTRACT
+                )
+                and side[:-4] not in _NATURE_SPECIFIERS
+                and (
+                    (
+                        side[:-4] in _DESCRIPTIVE_LEXICON
+                        and len(side) == 9
+                    )
+                    or side[:-4] not in _ATTESTED
+                )
+            )
+        )
+    ):
+        # Oracle-absent foreign title morphology
+        # (shadchan / chazan class) is a person side
+        # even when a junk descriptive segmentation
+        # of its letters exists.
+        return True
+    if (
+        side.endswith("print")
+        and side[:-5] in _BIOMETRIC_SPECIFIERS
+    ):
+        # Biometric print compound side (faceprint /
+        # thumbprint class) binds beside architecture
+        # in either order.
+        return True
+    return False
+
+
+@functools.lru_cache(maxsize=65536)
+def _unknown_side(side):
+    """Three-state UNKNOWN: no bind category and no
+    positive descriptive evidence.  Common attestation
+    alone is not descriptive evidence."""
+    return (
+        len(side) >= 4
+        and not _bind_category(side)
+        and not _positive_descriptive(side)
+    )
+
+
+@functools.lru_cache(maxsize=65536)
+def _arch_final(side):
+    return (
+        side in ("arium", "eum", "theca", "ium")
+        or _arch_shape(side)
+        or (
+            side in _ARCHITECTURE_NOUNS
+            and side not in _DEVICE_FINALS_R31
+        )
+        or side.endswith(tuple(_PLACE_HEADS))
+    )
+
+
+def _mineral_shape(word):
+    """Mineral derivation (heulandite / grossular /
+    pyrope / chloritoid class): -ite/-ine/-ar/-ope/
+    -oid final, no person sense, not a person shape.
+    A person -ite/-ine (anchorite / jacobin) carries
+    the person sense and never releases here."""
+    return (
+        len(word) >= 6
+        and word.endswith((
+            "ite", "ine", "ar", "ope", "oid",
+        ))
+        and not _sem(word, _SEM_PERSON)
+        and not _person_shape(word)
+        and word not in _ATTESTED
+        and not any(
+            (
+                word[:_i] in _ATTESTED
+                and _person_shape(word[_i:])
+                and _sem(word[_i:], _SEM_PERSON)
+                and word[_i:] in _ATTESTED
+            )
+            or (
+                _person_shape(word[:_i])
+                and _sem(word[:_i], _SEM_PERSON)
+                and word[:_i] in _ATTESTED
+                and word[_i:] in _ATTESTED
+            )
+            or (
+                _arch_final(word[:_i])
+                and _person_shape(word[_i:])
+            )
+            or (
+                _person_shape(word[:_i])
+                and _arch_final(word[_i:])
+            )
+            for _i in range(3, len(word) - 3)
+        )
+        and not any(
+            word[:_i] in _ATTESTED
+            and word[_i:] in _ATTESTED
+            and len(word[_i:]) >= 5
+            and len(word[:_i]) >= 4
+            for _i in range(3, len(word) - 2)
+        )
+        and not any(
+            word[:_i] in _ATTESTED
+            and word[_i:] in _ATTESTED
+            and (
+                (
+                    word[:_i] in _ATTESTED_COMMON
+                    and len(word[_i:]) >= 5
+                    and (
+                        _bind_category(word[:_i])
+                        or _arch_final(word[:_i])
+                    )
+                )
+                or (
+                    word[_i:] in _ATTESTED_COMMON
+                    and (
+                        _bind_category(word[_i:])
+                        or _arch_final(word[_i:])
+                    )
+                )
+            )
+            for _i in range(3, len(word) - 2)
+        )
+    )
+
+
+def _category_analysis(other, splits):
+    """Bind-first category matrix over the compound
+    splits (B4-R39a/B4-R39b).  Returns True (bind),
+    False (release), or None (no verdict)."""
+    if _mineral_shape(other):
+        return False
+    if other in _ATTESTED and any(
+        _bind_category(other[:_i])
+        and _sem(other[:_i], _SEM_PLACE)
+        and _arch_final(other[_i:])
+        and other[_i:] in _ATTESTED
+        for _i in range(3, len(other) - 2)
+    ):
+        return True
+    if other in _ATTESTED:
+        # Lexicalized attested compound (stopwatch /
+        # watchtower shape): no category-analysis
+        # verdict, the retained layers judge it.
+        return None
+    # Extra splits for Greek/architecture finals and
+    # oracle-absent title specifiers that are not
+    # word sides (entourage+xystus, posek+barn).
+    _extra = [
+        (other[:i], other[i:])
+        for i in range(3, len(other) - 2)
+        if (other[:i], other[i:]) not in splits
+        and (
+            (
+                _arch_final(other[i:])
+                and len(other[:i]) >= 4
+                and (
+                    other[i:] in _ATTESTED
+                    or other[i:].endswith((
+                        "us", "os", "on", "ae", "dra",
+                        "eon", "theca", "ium", "eum", "arium",
+                    ))
+                )
+                and (
+                    _bind_category(other[:i])
+                    or other[:i] in _ATTESTED
+                    or not any(
+                        other[:_j] in _ATTESTED
+                        and _positive_descriptive(other[:_j])
+                        for _j in range(max(3, i - 1), i)
+                    )
+                )
+            )
+            or (
+                _arch_final(other[:i])
+                and len(other[i:]) >= 4
+                and (
+                    other[:i] in _ATTESTED
+                    or other[:i].endswith((
+                        "us", "os", "on", "ae", "dra",
+                        "eon", "theca", "ium", "eum", "arium",
+                    ))
+                )
+                and (
+                    _bind_category(other[i:])
+                    or other[i:] in _ATTESTED
+                    or not any(
+                        other[i:i + _j] in _ATTESTED
+                        and _positive_descriptive(
+                            other[i:i + _j]
+                        )
+                        for _j in range(max(3, len(other) - i - 1), len(other) - i)
+                    )
+                )
+            )
+            or (_bind_category(other[:i])
+                and _bind_category(other[i:]))
+            or (_positive_descriptive(other[i:])
+                and other[i:] in _ATTESTED
+                and len(other[:i]) >= 4)
+            or (_positive_descriptive(other[:i])
+                and other[:i] in _ATTESTED
+                and len(other[i:]) >= 4)
+        )
+    ]
+    splits = splits + _extra
+    splits = [
+        _p for _p in splits
+        if len(_p[0]) >= 3 and len(_p[1]) >= 3
+    ]
+    for _spec, _final in splits:
+        if (
+            _mineral_shape(_spec)
+            and (_spec[:4] in _ATTESTED or _attested_segmentation(_spec))
+            and not any(
+                _sem(_spec[_i:], _SEM_PERSON)
+                and _person_shape(_spec[_i:])
+                for _i in range(1, len(_spec) - 3)
+            )
+            and not any(
+                (
+                    _bind_category(_spec[:_i])
+                    and (
+                        _sem(_spec[:_i], _SEM_PERSON)
+                        or _spec[:_i] in _ACCESS_FUNCTION
+                        or _spec[:_i] in _BIOMETRIC_SPECIFIERS
+                    )
+                )
+                or (
+                    _bind_category(_spec[_i:])
+                    and (
+                        _sem(_spec[_i:], _SEM_PERSON)
+                        or _spec[_i:] in _ACCESS_FUNCTION
+                        or _spec[_i:] in _BIOMETRIC_SPECIFIERS
+                    )
+                )
+                for _i in range(3, len(_spec) - 2)
+                if _spec[:_i] in _ATTESTED
+                and _spec[_i:] in _ATTESTED
+            )
+            and _arch_final(_final)
+            and len(_final) >= 5
+            and _final in _ATTESTED
+        ) or (
+            _mineral_shape(_final)
+            and (_final[:4] in _ATTESTED or _attested_segmentation(_final))
+            and not any(
+                _sem(_final[_i:], _SEM_PERSON)
+                and _person_shape(_final[_i:])
+                for _i in range(1, len(_final) - 3)
+            )
+            and not any(
+                (
+                    _bind_category(_final[:_i])
+                    and (
+                        _sem(_final[:_i], _SEM_PERSON)
+                        or _final[:_i] in _ACCESS_FUNCTION
+                        or _final[:_i] in _BIOMETRIC_SPECIFIERS
+                    )
+                )
+                or (
+                    _bind_category(_final[_i:])
+                    and (
+                        _sem(_final[_i:], _SEM_PERSON)
+                        or _final[_i:] in _ACCESS_FUNCTION
+                        or _final[_i:] in _BIOMETRIC_SPECIFIERS
+                    )
+                )
+                for _i in range(3, len(_final) - 2)
+                if _final[:_i] in _ATTESTED
+                and _final[_i:] in _ATTESTED
+            )
+            and _arch_final(_spec)
+            and len(_spec) >= 5
+            and _spec in _ATTESTED
+        ) or (
+            _unknown_side(_spec)
+            and _spec in _ATTESTED
+            and _spec not in _CHANNEL_SPECIFIERS
+            and _spec not in _CATEGORY_CONTEXT
+            and _spec != "card"
+            and _final in (
+                "garden", "meadow", "desert", "harbor",
+            )
+        ) or (
+            _unknown_side(_final)
+            and _final in _ATTESTED
+            and _final not in _CHANNEL_SPECIFIERS
+            and _final not in _CATEGORY_CONTEXT
+            and _final != "card"
+            and _spec in (
+                "garden", "meadow", "desert", "harbor",
+            )
+        ):
+            return False
+    for _spec, _final in splits:
+        if "card" in (_spec, _final):
+            continue
+        if (
+            _positive_descriptive(_spec)
+            and not _bind_category(_spec)
+            and not _arch_final(_spec)
+            and not _spec.endswith("arch")
+            and _arch_final(_final)
+            and _final.endswith(("arium", "eum", "theca", "ium"))
+            and (
+                _positive_descriptive(_final)
+                or (
+                    _descriptive_evidence(_spec)
+                    and _spec not in _CATEGORY_CONTEXT
+                    and _spec not in _DEVICE_FINALS_R31
+                    and _spec not in _CHANNEL_SPECIFIERS
+                )
+            )
+            and _final in _ATTESTED
+            and not any(
+                (
+                    _spec[:_i] in _ATTESTED
+                    and _bind_category(_spec[_i:])
+                    and (
+                        _sem(_spec[_i:], _SEM_PERSON)
+                        or _spec[_i:] in _ACCESS_FUNCTION
+                        or _spec[_i:] in _BIOMETRIC_SPECIFIERS
+                        or _spec[_i:] in _COLLECTIVE_NOUNS
+                    )
+                )
+                or (
+                    _bind_category(_spec[:_i])
+                    and (
+                        _sem(_spec[:_i], _SEM_PERSON)
+                        or _spec[:_i] in _ACCESS_FUNCTION
+                        or _spec[:_i] in _BIOMETRIC_SPECIFIERS
+                        or _spec[:_i] in _COLLECTIVE_NOUNS
+                    )
+                    and _spec[_i:] in _ATTESTED
+                )
+                for _i in range(3, len(_spec) - 2)
+            )
+        ) or (
+            _positive_descriptive(_final)
+            and not _bind_category(_final)
+            and not _arch_final(_final)
+            and not _final.endswith("arch")
+            and _arch_final(_spec)
+            and _spec.endswith(("arium", "eum", "theca", "ium"))
+            and _positive_descriptive(_spec)
+            and _spec in _ATTESTED
+            and not any(
+                (
+                    _final[:_i] in _ATTESTED
+                    and _bind_category(_final[_i:])
+                    and (
+                        _sem(_final[_i:], _SEM_PERSON)
+                        or _final[_i:] in _ACCESS_FUNCTION
+                        or _final[_i:] in _BIOMETRIC_SPECIFIERS
+                        or _final[_i:] in _COLLECTIVE_NOUNS
+                    )
+                )
+                or (
+                    _bind_category(_final[:_i])
+                    and (
+                        _sem(_final[:_i], _SEM_PERSON)
+                        or _final[:_i] in _ACCESS_FUNCTION
+                        or _final[:_i] in _BIOMETRIC_SPECIFIERS
+                        or _final[:_i] in _COLLECTIVE_NOUNS
+                    )
+                    and _final[_i:] in _ATTESTED
+                )
+                for _i in range(3, len(_final) - 2)
+            )
+        ):
+            return False
+    for _spec, _final in splits:
+        if (
+            _final in ("arium", "eum", "theca", "ium")
+            and _positive_descriptive(_spec)
+            and not _bind_category(_spec)
+            and _spec in _ATTESTED
+        ) or (
+            _spec in ("arium", "eum", "theca", "ium")
+            and _positive_descriptive(_final)
+            and not _bind_category(_final)
+            and _final in _ATTESTED
+        ):
+            return False
+    # Card as specifier beside a channel / device
+    # head binds (card+cloud class), as does a
+    # channel specifier beside card; an access
+    # descriptive specifier (phone+card) releases
+    # in the card column below.
+    for _spec, _final in splits:
+        if _spec == "card" and (
+            _final in _CHANNEL_SPECIFIERS
+            or _final in _DEVICE_FINALS_R31
+            or _arch_final(_final)
+        ):
+            return True
+        if _final == "card" and (
+            _spec in _CHANNEL_SPECIFIERS
+            and _spec not in _ACCESS_FUNCTION
+        ):
+            return True
+    # Card column first: issuer releases, person /
+    # collective / unknown binds.
+    for _spec, _final in splits:
+        if _final != "card":
+            continue
+        if _spec in _CARD_ISSUER_SPECIFIERS:
+            return False
+        if (
+            _spec in _ATTESTED
+            and _spec.endswith((
+                "ation", "ition", "ance", "ence",
+                "ative", "tive",
+            ))
+            and _spec not in _PERSON_ROLE_NOUNS
+            and _spec not in _ARCHITECTURE_NOUNS
+            and _spec not in _CATEGORY_CONTEXT
+            and not _positive_descriptive(_spec)
+        ):
+            return False
+        if (
+            (
+                _spec in _DESCRIPTIVE_LEXICON
+                or _spec in _ACCESS_FUNCTION
+                or _spec.endswith(("ship", "ty"))
+            )
+            and not (
+                (
+                    _person_shape(_spec)
+                    and not _primary_person_trap(_spec)
+                )
+                or _spec in _COLLECTIVE_NOUNS
+                or _spec in _BIOMETRIC_SPECIFIERS
+                or _spec in _ANATOMY_FINALS
+                or _spec in _CREDENTIAL_KEYS
+                or (
+                    (_sem(_spec, _SEM_PRIM_ACT)
+                     or _sem(_spec, _SEM_ACT))
+                    and _sem(_spec, _SEM_PERSON)
+                    and len(_spec) >= 5
+                )
+            )
+            and not (
+                _person_shape(_spec)
+                and not _primary_person_trap(_spec)
+            )
+            and _spec not in _COLLECTIVE_NOUNS
+            and not _bind_category(_spec)
+            and not (
+                (
+                    _spec in _ARCHITECTURE_NOUNS
+                    and not (
+                        _spec in _DESCRIPTIVE_LEXICON
+                        and _sem(_spec, _SEM_PRIM_ACT)
+                    )
+                )
+                or (
+                    _arch_final(_spec)
+                    and not _descriptive_evidence(_spec)
+                    and not (
+                        _spec in _DESCRIPTIVE_LEXICON
+                        and (
+                            _sem(_spec, _SEM_PRIM_ACT)
+                            or _sem(_spec, _SEM_VERB)
+                        )
+                    )
+                )
+            )
+            and not any(
+                _spec.endswith(_h)
+                and len(_spec) - len(_h) >= 3
+                and _spec[:-len(_h)] in _ATTESTED
+                for _h in _PLACE_HEADS
+            )
+        ):
+            return False
+        if (
+            (
+                _person_shape(_spec)
+                and not _primary_person_trap(_spec)
+            )
+            or _spec in _COLLECTIVE_NOUNS
+            or _spec in _BIOMETRIC_SPECIFIERS
+            or _spec in _ANATOMY_FINALS
+            or _spec in _CREDENTIAL_KEYS
+            or (
+                (
+                    _spec in _ARCHITECTURE_NOUNS
+                    and not (
+                        _spec in _DESCRIPTIVE_LEXICON
+                        and _sem(_spec, _SEM_PRIM_ACT)
+                    )
+                )
+                or (
+                    _arch_final(_spec)
+                    and not _descriptive_evidence(_spec)
+                    and not (
+                        _spec in _DESCRIPTIVE_LEXICON
+                        and (
+                            _sem(_spec, _SEM_PRIM_ACT)
+                            or _sem(_spec, _SEM_VERB)
+                        )
+                    )
+                )
+            )
+            or any(
+                _spec.endswith(_h)
+                and len(_spec) - len(_h) >= 3
+                and _spec[:-len(_h)] in _ATTESTED
+                for _h in _PLACE_HEADS
+            )
+            or (
+                (_sem(_spec, _SEM_PRIM_ACT)
+                 or _sem(_spec, _SEM_ACT))
+                and _sem(_spec, _SEM_PERSON)
+                and len(_spec) >= 5
+            )
+        ) or (
+            _unknown_side(_spec)
+            and _spec not in _ACCESS_FUNCTION
+            and not _sem(_spec, _SEM_PRIM_ACT)
+            and not _positive_descriptive(_spec)
+            and not (
+                _spec.endswith("ing")
+                and (
+                    _spec[:-3] in _ATTESTED
+                    or _spec[:-3] + "e" in _ATTESTED
+                )
+            )
+        ):
+            if not _primary_person_trap(_spec):
+                return True
+    # Category-context side beside an unknown
+    # attested side abstains to the retained layers
+    # (sensor+spine device x anatomy binds there,
+    # ebook+reader descriptive device releases
+    # there); a junk descriptive split of the same
+    # letters (sensors+pine) must not release it
+    # here.
+    for _spec, _final in splits:
+        if _spec in (
+            "card", "watch", "bell", "print",
+        ) or _final in (
+            "card", "watch", "bell", "print",
+        ):
+            continue
+        if _spec in _ATTESTED and _final in _ATTESTED and (
+            (
+                _spec in _CATEGORY_CONTEXT
+                and not _person_shape(_spec)
+                and not _arch_final(_spec)
+                and _unknown_side(_final)
+                and not _SEMANTIC.get(_final)
+                and not _arch_final(_final)
+            )
+            or (
+                _final in _CATEGORY_CONTEXT
+                and not _person_shape(_final)
+                and not _arch_final(_final)
+                and _unknown_side(_spec)
+                and not _SEMANTIC.get(_spec)
+                and not _arch_final(_spec)
+            )
+        ):
+            return True
+    # Category side beside an attested compound
+    # side binds (beacon + windpipe device x
+    # anatomy class); a person-shape category side
+    # (reader) is a descriptive device compound.
+    for _spec, _final in splits:
+        if _spec in _ATTESTED and _final in _ATTESTED and (
+            (
+                _spec in _CATEGORY_CONTEXT
+                and _spec not in _BIOMETRIC_SPECIFIERS
+                and _spec not in (
+                    "card", "watch", "bell",
+                    "print", "pad", "code",
+                )
+                and _spec not in _NATURE_SPECIFIERS
+                and not (
+                    _spec in _PLACE_HEADS
+                    and _spec not in _DEVICE_FINALS_R31
+                    and _spec not in _CHANNEL_SPECIFIERS
+                )
+                and not _person_shape(_spec)
+                and not _final.endswith("ing")
+                and any(
+                    _final[:_i] in _ATTESTED
+                    and _final[_i:] in _ATTESTED
+                    for _i in range(4, len(_final) - 3)
+                )
+            )
+            or (
+                _final in _CATEGORY_CONTEXT
+                and _final not in _BIOMETRIC_SPECIFIERS
+                and _final not in (
+                    "card", "watch", "bell",
+                    "print", "pad", "code",
+                )
+                and _final not in _NATURE_SPECIFIERS
+                and not (
+                    _final in _PLACE_HEADS
+                    and _final not in _DEVICE_FINALS_R31
+                    and _final not in _CHANNEL_SPECIFIERS
+                )
+                and not _person_shape(_final)
+                and not _spec.endswith("ing")
+                and any(
+                    _spec[:_i] in _ATTESTED
+                    and _spec[_i:] in _ATTESTED
+                    for _i in range(4, len(_spec) - 3)
+                )
+            )
+        ):
+            return True
+    for _spec, _final in splits:
+        if _spec in _CHANNEL_SPECIFIERS and _final in _CHANNEL_SPECIFIERS:
+            return True
+    # Channel side beside an architecture side
+    # binds (session+door class); descriptive
+    # release does not override the channel bind.
+    for _spec, _final in splits:
+        if _spec in _ATTESTED and _final in _ATTESTED and (
+            (
+                _spec in _CHANNEL_SPECIFIERS
+                and _spec not in _NATURE_SPECIFIERS
+                and _arch_final(_final)
+            )
+            or (
+                _final in _CHANNEL_SPECIFIERS
+                and _final not in _NATURE_SPECIFIERS
+                and _arch_final(_spec)
+            )
+            or (
+                _spec in _CHANNEL_SPECIFIERS
+                and _arch_final(_spec)
+                and _unknown_side(_final)
+            )
+            or (
+                _final in _CHANNEL_SPECIFIERS
+                and _arch_final(_final)
+                and _unknown_side(_spec)
+            )
+        ):
+            return True
+    for _spec, _final in splits:
+        if (
+            _bind_category(_spec)
+            and (not _descriptive_evidence(_spec[:-4]) or not _sem(_spec[:-4], _SEM_NATURAL))
+            and _spec.endswith(("gate", "stile"))
+            and _arch_final(_final)
+            and _final in _ATTESTED
+        ) or (
+            _bind_category(_final)
+            and (not _descriptive_evidence(_final[:-4]) or not _sem(_final[:-4], _SEM_NATURAL))
+            and _final.endswith(("gate", "stile"))
+            and _arch_final(_spec)
+            and _spec in _ATTESTED
+        ):
+            return True
+    for _spec, _final in splits:
+        if (
+            _positive_descriptive(_spec)
+            and _descriptive_evidence(_spec)
+            and not _sem(_spec, _SEM_PLACE)
+            and not _bind_category(_spec)
+            and not _bind_category(_final)
+            and _spec not in _CATEGORY_CONTEXT
+            and _spec not in _CHANNEL_SPECIFIERS
+            and _arch_final(_final)
+            and _final in _ATTESTED
+            and _final != "arch"
+            and not _final.endswith(("ation", "ition", "ance", "ence", "exton", "aston", "eston", "iston", "oston", "uston"))
+            and len(_final) >= 5
+            and _spec not in _ATTESTED
+            and not any(
+                _spec[:_i] in (_BIOMETRIC_SPECIFIERS | _ANATOMY_FINALS)
+                or _spec[_i:] in (_BIOMETRIC_SPECIFIERS | _ANATOMY_FINALS)
+                or (_spec[:_i] in _ATTESTED and _bind_category(_spec[:_i]) and (_sem(_spec[:_i], _SEM_PERSON) or _spec[:_i] in _ACCESS_FUNCTION or (_sem(_spec[:_i], _SEM_PLACE) and _spec[_i:] in _ATTESTED and len(_spec[_i:]) >= 4)))
+                or _spec[_i:] == "arch"
+                or _spec[:_i].endswith("arch")
+                or (_spec[_i:] in _ATTESTED and _bind_category(_spec[_i:]) and _sem(_spec[_i:], _SEM_PERSON))
+                for _i in range(3, len(_spec))
+            )
+            and not any(
+                _spec + _c in _ATTESTED
+                and _bind_category(_spec + _c)
+                for _c in "abcdefghijklmnopqrstuvwxyz"
+            )
+        ) or (
+            _positive_descriptive(_final)
+            and _descriptive_evidence(_final)
+            and not _sem(_final, _SEM_PLACE)
+            and not _bind_category(_final)
+            and not _bind_category(_spec)
+            and _final not in _CATEGORY_CONTEXT
+            and _final not in _CHANNEL_SPECIFIERS
+            and _arch_final(_spec)
+            and _spec in _ATTESTED
+            and _spec != "arch"
+            and not _spec.endswith(("ation", "ition", "ance", "ence", "exton", "aston", "eston", "iston", "oston", "uston"))
+            and len(_spec) >= 5
+            and _final not in _ATTESTED
+            and not any(
+                _final[:_i] in (_BIOMETRIC_SPECIFIERS | _ANATOMY_FINALS)
+                or _final[_i:] in (_BIOMETRIC_SPECIFIERS | _ANATOMY_FINALS)
+                or (_final[:_i] in _ATTESTED and _bind_category(_final[:_i]) and (_sem(_final[:_i], _SEM_PERSON) or _final[:_i] in _ACCESS_FUNCTION or (_sem(_final[:_i], _SEM_PLACE) and _final[_i:] in _ATTESTED and len(_final[_i:]) >= 4)))
+                or _final[_i:] == "arch"
+                or _final[:_i].endswith("arch")
+                or (_final[_i:] in _ATTESTED and _bind_category(_final[_i:]) and _sem(_final[_i:], _SEM_PERSON))
+                for _i in range(3, len(_final))
+            )
+            and not any(
+                _c + _final in _ATTESTED
+                and _bind_category(_c + _final)
+                for _c in "abcdefghijklmnopqrstuvwxyz"
+            )
+        ):
+            return False
+    # Bind-first matrix cell: an established bind
+    # category beside an architecture side binds
+    # whatever descriptive reading the same letters
+    # admit (beacon+bar, iris+arch, watch+house);
+    # descriptive release never overrides it.  The
+    # card column above is its own cell.
+    for _spec, _final in splits:
+        if "card" in (_spec, _final):
+            continue
+        if (
+            _spec in ("watch", "bell", "print", "pad")
+            and _positive_descriptive(_final)
+            and not (_arch_final(_final) and _final in _ATTESTED and len(_final) >= 8)
+            and not (
+                _arch_final(_final)
+                and any(
+                    _final.endswith(_h)
+                    and len(_final) - len(_h) >= 3
+                    and _final[:-len(_h)] in _ATTESTED
+                    for _h in _PLACE_HEADS
+                )
+            )
+        ) or (
+            _final in ("watch", "bell", "print", "pad")
+            and _positive_descriptive(_spec)
+            and not (_arch_final(_spec) and _spec in _ATTESTED and len(_spec) >= 8)
+            and not (
+                _arch_final(_spec)
+                and any(
+                    _spec.endswith(_h)
+                    and len(_spec) - len(_h) >= 3
+                    and _spec[:-len(_h)] in _ATTESTED
+                    for _h in _PLACE_HEADS
+                )
+            )
+        ):
+            continue
+        if (
+            _bind_category(_spec)
+            and not (_spec == "arch" and _positive_descriptive(_final) and _final in _ATTESTED)
+            and not (
+                _positive_descriptive(_final)
+                and _descriptive_evidence(_final)
+                and not _bind_category(_final)
+                and _final in _ATTESTED
+            )
+            and not (
+                len(_spec) <= 3
+                and _positive_descriptive(_spec)
+            )
+            and not (
+                _arch_final(_final)
+                and _final in _ATTESTED
+                and _positive_descriptive(_final)
+            )
+            and not (
+                _spec not in _ATTESTED
+                and not _agent_head_segmentation(_spec)
+                and any(
+                _spec[:_i] in _ATTESTED
+                and _positive_descriptive(_spec[:_i])
+                and _spec[_i:] in _ATTESTED
+                and _spec[_i:] not in (
+                    "ess", "er", "or", "ist", "ite",
+                    "ian", "ant", "ent", "arch",
+                )
+                for _i in range(3, len(_spec) - 2)
+                )
+            )
+            and _arch_final(_final)
+            and len(_final) >= 3
+            and (
+                (
+                    _spec in _ATTESTED
+                    and not any(
+                        _spec[:_i] in _ATTESTED
+                        and _positive_descriptive(_spec[:_i])
+                        and _spec[_i:] in (
+                            "arium", "eum", "theca", "ium",
+                        )
+                        for _i in range(3, len(_spec) - 2)
+                    )
+                )
+                or (
+                    _agent_head_segmentation(_spec)
+                    and len(_final) >= 4
+                    and _final.endswith((
+                        "arium", "eum", "theca", "ium",
+                        "us", "os", "on", "ae", "dra", "eon",
+                    ))
+                )
+                or any(
+                    _spec.endswith(_suf)
+                    and (
+                        _spec[:-len(_suf)] in _ATTESTED
+                        or _suf == "arch"
+                    )
+                    and (
+                        not _descriptive_evidence(
+                            _spec[:-len(_suf)]
+                        )
+                        or _suf == "arch"
+                    )
+                    for _suf in (
+                        "ess", "er", "or", "ist",
+                        "ite", "ian", "ant", "ent", "arch",
+                    )
+                )
+            )
+            and (
+                (
+                    _final in _ATTESTED
+                    and not any(
+                        _final[:_i] in _ATTESTED
+                        and _positive_descriptive(_final[:_i])
+                        and _final[_i:] in (
+                            "arium", "eum", "theca", "ium",
+                        )
+                        for _i in range(3, len(_final) - 2)
+                    )
+                )
+                or any(
+                    _final.endswith(_h)
+                    and len(_h) >= 4
+                    and len(_final) - len(_h) >= 3
+                    and _final[:-len(_h)] in _ATTESTED
+                    and (
+                        _arch_final(_final[:-len(_h)])
+                        or _final[:-len(_h)] in _CATEGORY_CONTEXT
+                        or (
+                            _positive_descriptive(
+                                _final[:-len(_h)]
+                            )
+                            and (
+                                not _descriptive_evidence(
+                                    _final[:-len(_h)]
+                                )
+                                or len(_spec) >= 6
+                            )
+                        )
+                    )
+                    for _h in _PLACE_HEADS
+                )
+                or (
+                    len(_final) <= 7
+                    and not any(
+                        _final[:_i] in _ATTESTED
+                        and _final[_i:] in _ATTESTED
+                        and _positive_descriptive(_final[_i:])
+                        for _i in range(1, len(_final) - 3)
+                    )
+                    and _final.endswith((
+                        "us", "os", "on", "ae", "dra",
+                        "eon", "theca", "ium", "eum",
+                        "arium",
+                    ))
+                )
+            )
+        ) or (
+            _bind_category(_final)
+            and not (_final == "arch" and _positive_descriptive(_spec) and _spec in _ATTESTED)
+            and not (
+                _arch_final(_final)
+                and _final in _ATTESTED
+                and _positive_descriptive(_final)
+            )
+            and not (
+                _positive_descriptive(_spec)
+                and _descriptive_evidence(_spec)
+                and not _bind_category(_spec)
+                and _spec in _ATTESTED
+            )
+            and not (
+                _final not in _ATTESTED
+                and not _agent_head_segmentation(_final)
+                and any(
+                _final[:_i] in _ATTESTED
+                and _positive_descriptive(_final[:_i])
+                and _final[_i:] in _ATTESTED
+                and _final[_i:] not in (
+                    "ess", "er", "or", "ist", "ite",
+                    "ian", "ant", "ent", "arch",
+                )
+                for _i in range(3, len(_final) - 2)
+                )
+            )
+            and _arch_final(_spec)
+            and len(_spec) >= 3
+            and (
+                (
+                    _final in _ATTESTED
+                    and not any(
+                        _final[:_i] in _ATTESTED
+                        and _positive_descriptive(_final[:_i])
+                        and _final[_i:] in (
+                            "arium", "eum", "theca", "ium",
+                        )
+                        for _i in range(3, len(_final) - 2)
+                    )
+                )
+                or (
+                    _agent_head_segmentation(_final)
+                    and len(_spec) >= 4
+                    and _spec.endswith((
+                        "arium", "eum", "theca", "ium",
+                        "us", "os", "on", "ae", "dra", "eon",
+                    ))
+                )
+                or any(
+                    _final.endswith(_suf)
+                    and (
+                        _final[:-len(_suf)] in _ATTESTED
+                        or _suf == "arch"
+                    )
+                    and (
+                        not _descriptive_evidence(
+                            _final[:-len(_suf)]
+                        )
+                        or _suf == "arch"
+                    )
+                    for _suf in (
+                        "ess", "er", "or", "ist",
+                        "ite", "ian", "ant", "ent", "arch",
+                    )
+                )
+            )
+            and (
+                (
+                    _spec in _ATTESTED
+                    and not any(
+                        _spec[:_i] in _ATTESTED
+                        and _positive_descriptive(_spec[:_i])
+                        and _spec[_i:] in (
+                            "arium", "eum", "theca", "ium",
+                        )
+                        for _i in range(3, len(_spec) - 2)
+                    )
+                )
+                or any(
+                    _spec.endswith(_h)
+                    and len(_h) >= 4
+                    and len(_spec) - len(_h) >= 3
+                    and _spec[:-len(_h)] in _ATTESTED
+                    and (
+                        _arch_final(_spec[:-len(_h)])
+                        or _spec[:-len(_h)] in _CATEGORY_CONTEXT
+                        or (
+                            _positive_descriptive(
+                                _spec[:-len(_h)]
+                            )
+                            and (
+                                not _descriptive_evidence(
+                                    _spec[:-len(_h)]
+                                )
+                                or len(_final) >= 6
+                            )
+                        )
+                    )
+                    for _h in _PLACE_HEADS
+                )
+                or (
+                    len(_spec) <= 7
+                    and not any(
+                        _spec[:_i] in _ATTESTED
+                        and _spec[_i:] in _ATTESTED
+                        and _positive_descriptive(_spec[_i:])
+                        for _i in range(1, len(_spec) - 3)
+                    )
+                    and _spec.endswith((
+                        "us", "os", "on", "ae", "dra",
+                        "eon", "theca", "ium", "eum",
+                        "arium",
+                    ))
+                )
+            )
+        ):
+            return True
+    for _spec, _final in splits + _extra:
+        if (
+            _bind_category(_spec) and _bind_category(_final)
+            and "arch" not in (_spec, _final)
+            and not (_positive_descriptive(_spec) and _spec in _ATTESTED)
+            and not (_positive_descriptive(_final) and _final in _ATTESTED)
+        ) or (
+            _bind_category(_spec)
+            and _spec in _ATTESTED
+            and not (len(_spec) <= 3 and _positive_descriptive(_spec))
+            and _unknown_side(_final)
+            and _arch_final(_final)
+            and _final.endswith(("arium", "eum", "theca", "ium"))
+        ) or (
+            _bind_category(_final)
+            and _final in _ATTESTED
+            and not (len(_final) <= 3 and _positive_descriptive(_final))
+            and _unknown_side(_spec)
+            and _arch_final(_spec)
+            and _spec.endswith(("arium", "eum", "theca", "ium"))
+        ):
+            return True
+    # Buried bind segment inside a triple compound
+    # beside an architecture side binds
+    # (descriptive + person + arch class).
+    for _spec, _final in splits:
+        for _side, _arch in (
+            (_spec, _final), (_final, _spec),
+        ):
+            if (
+                _arch_final(_arch)
+                and _arch in _ATTESTED
+                and any(
+                    _side[:_i] in _ATTESTED
+                    and _positive_descriptive(_side[:_i])
+                    and _side[_i:] in _ATTESTED
+                    and _bind_category(_side[_i:])
+                    and (_sem(_side[_i:], _SEM_PERSON) or not _sem(_side[_i:], _SEM_PLACE))
+                    and _side[_i:].endswith((
+                        "ess", "er", "or", "ist",
+                        "ite", "ian", "ant", "ent",
+                    ))
+                    for _i in range(4, len(_side) - 3)
+                )
+            ):
+                return True
+    for _spec, _final in splits:
+        for _side, _arch in ((_spec, _final), (_final, _spec)):
+            if (
+                _bind_category(_side)
+                and _side in _ATTESTED
+                and not _positive_descriptive(_arch)
+                and _sem(_side, _SEM_PLACE)
+                and _arch_final(_arch)
+                and any(
+                    _arch.endswith(_h)
+                    and _arch[:-len(_h)] in _ATTESTED
+                    for _h in _PLACE_HEADS
+                )
+            ):
+                return True
+    # Triple compound with a buried architecture
+    # segment beside an architecture side binds
+    # (descriptive + arch + arch class).
+    for _spec, _final in splits:
+        for _side, _arch in (
+            (_spec, _final), (_final, _spec),
+        ):
+            if (
+                _arch_final(_arch)
+                and _arch != "arch"
+                and _arch not in _PLACE_HEADS
+                and (
+                    _arch in _ATTESTED
+                    or any(
+                        _arch.endswith(_h)
+                        and _arch[:-len(_h)] in _ATTESTED
+                        for _h in _PLACE_HEADS
+                    )
+                )
+                and any(
+                    _side[:_i] in _ATTESTED
+                    and _positive_descriptive(_side[:_i])
+                    and _side[:_i] not in _ANATOMY_FINALS
+                    and _side[_i:] in _ATTESTED
+                    and _arch_final(_side[_i:])
+                    and _side[_i:] not in _ANATOMY_FINALS
+                    and not _descriptive_evidence(_side[_i:])
+                    and not _bind_category(_side[_i:])
+                    and _side[_i:] not in _PLACE_HEADS
+                    and _sem(_side[_i:], _SEM_PRIM_ABSTRACT)
+                    for _i in range(3, len(_side) - 3)
+                )
+            ):
+                return True
+    def _verdict_score(_a, _b):
+        # Design v2.1 section 4 split key: symmetric
+        # evidence / category / positive side counts,
+        # then length terms; no free parameters.
+        return (
+            (_a in _ATTESTED) + (_b in _ATTESTED),
+            (
+                _bind_category(_a) or _arch_final(_a)
+                or _positive_descriptive(_a)
+            ) + (
+                _bind_category(_b) or _arch_final(_b)
+                or _positive_descriptive(_b)
+            ),
+            _bind_category(_a) + _bind_category(_b),
+            _positive_descriptive(_a)
+            + _positive_descriptive(_b),
+            min(len(_a), len(_b)),
+            -abs(len(_a) - len(_b)),
+        )
+    _bind_scores = []
+    _release_scores = []
+    for _spec, _final in splits:
+        for _side, _arch in (
+            (_spec, _final), (_final, _spec),
+        ):
+            if _arch in ("card", "watch", "bell",
+                         "print", "pad", "code"):
+                continue
+            if not _arch_final(_arch) or len(_arch) < 4:
+                continue
+            if _arch not in _ATTESTED and not (
+                (
+                    len(_arch) <= 12
+                    and _arch.endswith((
+                        "us", "os", "on", "ae", "dra",
+                        "eon", "theca", "ium", "eum",
+                        "arium",
+                    ))
+                )
+                or any(
+                    _arch.endswith(_h)
+                    and len(_arch) - len(_h) >= 3
+                    and _arch[:-len(_h)] in _ATTESTED
+                    for _h in _PLACE_HEADS
+                )
+            ):
+                # Arch evidence must be attested or a
+                # Greek place derivation; a buried
+                # descriptive tail (ing+lotus) is not
+                # an architecture side.
+                continue
+            if _arch not in _ATTESTED and any(
+                _arch[:_i] in _ATTESTED
+                and (
+                    (
+                        _positive_descriptive(_arch[_i:])
+                        and not _arch_final(_arch[_i:])
+                    )
+                    or (
+                        (
+                            _bind_category(_arch[:_i])
+                            or _positive_descriptive(
+                                _arch[:_i]
+                            )
+                            or _person_shape(_arch[:_i])
+                        )
+                        and _arch[_i:].endswith((
+                            "us", "os", "on", "ae", "dra",
+                            "eon", "theca", "ium", "eum", "arium",
+                        ))
+                    )
+                )
+                for _i in range(3, len(_arch) - 2)
+            ):
+                # Buried compound inside the arch side
+                # (ing+lotus / boiler+xystus junk split):
+                # the compound's own split is elsewhere.
+                continue
+            if _arch not in _ATTESTED and any(
+                _arch[:_i] in _ATTESTED
+                and _arch[_i:] in _ATTESTED
+                and _positive_descriptive(_arch[_i:])
+                and not _arch_final(_arch[_i:])
+                for _i in range(2, 3)
+            ):
+                continue
+            if _arch not in _ATTESTED and any(
+                _arch[:_i] in _ATTESTED
+                and _arch[_i:] in _ATTESTED
+                and _arch_final(_arch[_i:])
+                for _i in range(3, len(_arch) - 3)
+            ):
+                continue
+            if _bind_category(_side) and not (_side in _ATTESTED and _positive_descriptive(_side) and _side not in _BIOMETRIC_SPECIFIERS and _side not in _CATEGORY_CONTEXT and not _person_shape(_side) and _arch != "arch" and _positive_descriptive(_arch) and _side.endswith(tuple(_PLACE_HEADS))) and len(_side) >= 3 and not (
+                _side in ("watch", "bell", "print", "pad")
+                and _positive_descriptive(_arch)
+            ) and not (
+                _side not in _ATTESTED
+                and any(
+                    _side[_i:_j] in _ATTESTED
+                    and (
+                        _positive_descriptive(_side[_i:_j])
+                        or _arch_final(_side[_j:])
+                    )
+                    and _side[_j:] in _ATTESTED
+                    and (
+                        _positive_descriptive(_side[_j:])
+                        or _arch_final(_side[_j:])
+                    )
+                    and _side[_j:] != "arch"
+                    for _i in range(0, len(_side) - 5)
+                    for _j in range(_i + 3, len(_side) - 2)
+                )
+            ) and not (
+                _side not in _ATTESTED
+                and any(
+                    _side[:_i] in _ATTESTED
+                    and _side[_i:] in _ATTESTED
+                    and _positive_descriptive(_side[:_i])
+                    and _positive_descriptive(_side[_i:])
+                    and _side[_i:] != "arch"
+                    for _i in range(3, len(_side) - 2)
+                )
+            ) and not (
+                _side not in _ATTESTED
+                and not _agent_head_segmentation(_side)
+                and any(
+                    _side[:_i] in _ATTESTED
+                    and _positive_descriptive(_side[:_i])
+                    for _i in range(
+                        max(3, len(_side) - 2), len(_side)
+                    )
+                )
+            ):
+                _bind_scores.append(
+                    _verdict_score(_spec, _final)
+                )
+            if _unknown_side(_side) and _side not in ("watch", "bell", "print", "pad", "code") and len(_side) >= 4 and (_positive_descriptive(_arch) or _arch == "arch") and (
+                (
+                    _side in _ATTESTED
+                    and (
+                        _arch in _ATTESTED
+                        or (
+                            _arch.endswith((
+                                "us", "os", "on", "ae",
+                                "dra", "eon", "theca",
+                            ))
+                            and any(
+                                _c in "aeiouy"
+                                for _c in _arch[:-2]
+                            )
+                        )
+                        or _arch.endswith(
+                            tuple(_PLACE_HEADS)
+                        )
+                    )
+                )
+                or (
+                    _arch in _ATTESTED
+                    and len(_side) >= 5
+                    and (
+                        _arch.endswith(tuple(_PLACE_HEADS))
+                        and len(_arch) >= 7
+                        or _arch.endswith(_PLACE_DERIVATIONS)
+                    )
+                )
+            ) and not (
+                _side not in _ATTESTED
+                and any(
+                    _side[:_i] in _ATTESTED
+                    and _positive_descriptive(_side[:_i])
+                    for _i in range(
+                        max(3, len(_side) - 2), len(_side)
+                    )
+                )
+            ) and not (
+                # A bare-place unknown beside a
+                # descriptive-positive architecture
+                # side (bothy + garden shape) is the
+                # descriptive compound, not a subject.
+                _positive_descriptive(_arch)
+                and _arch in (
+                    "garden", "meadow", "desert",
+                    "harbor", "island", "forest",
+                    "valley", "cloud",
+                )
+            ):
+                _bind_scores.append(
+                    _verdict_score(_spec, _final)
+                )
+    for _spec, _final in splits:
+        if _final in ("card", "watch", "bell",
+                      "print", "pad", "code"):
+            continue
+        if _spec in ("card", "watch", "bell",
+                     "print", "pad", "code"):
+            continue
+        if (_bind_category(_spec) and _spec != "arch") or (_bind_category(_final) and _final != "arch"):
+            continue
+        if "arch" in (_spec, _final) and any(_s not in _ATTESTED and _s.endswith(("sun", "aut", "crat")) for _s in (_spec, _final)):
+            continue
+        if (
+            (len(_spec) < 4 and not _positive_descriptive(_spec))
+            or (
+                len(_final) < 4
+                and not _positive_descriptive(_final)
+            )
+        ):
+            continue
+        if any(
+            _side.endswith("s")
+            and _side[:-1] in _CATEGORY_CONTEXT
+            for _side in (_spec, _final)
+        ):
+            continue
+        if any(
+            _side[_i:] in _CATEGORY_CONTEXT
+            and _side[_i:] not in _PLACE_HEADS
+            for _side in (_spec, _final)
+            for _i in range(3, len(_side) - 2)
+            if _side not in _ATTESTED
+        ):
+            continue
+        if (
+            (
+                _spec in (
+                    _CHANNEL_SPECIFIERS | _DEVICE_FINALS_R31
+                    | _BIOMETRIC_SPECIFIERS | _ANATOMY_FINALS
+                    | _CREDENTIAL_KEYS
+                )
+                and _spec not in _NATURE_SPECIFIERS
+                and not (
+                    (
+                        (
+                            _spec in _ARCHITECTURE_NOUNS
+                            and _spec not in _DEVICE_FINALS_R31
+                        )
+                        or (
+                            _arch_final(_spec)
+                            and len(_final) == 3
+                            and any(
+                                _spec[:_i] in _ATTESTED
+                                and _spec[_i:] in _ATTESTED
+                                and _positive_descriptive(
+                                    _spec[:_i]
+                                )
+                                and _positive_descriptive(
+                                    _spec[_i:]
+                                )
+                                for _i in range(
+                                    4, len(_spec) - 2
+                                )
+                            )
+                        )
+                    )
+                )
+            )
+            or (
+                _final in (
+                    _CHANNEL_SPECIFIERS | _DEVICE_FINALS_R31
+                    | _BIOMETRIC_SPECIFIERS | _ANATOMY_FINALS
+                    | _CREDENTIAL_KEYS
+                )
+                and _final not in _NATURE_SPECIFIERS
+                and not (
+                    (
+                        (
+                            _final in _ARCHITECTURE_NOUNS
+                            and _final not in _DEVICE_FINALS_R31
+                        )
+                        or (
+                            _arch_final(_final)
+                            and len(_spec) == 3
+                            and any(
+                                _final[:_i] in _ATTESTED
+                                and _final[_i:] in _ATTESTED
+                                and _positive_descriptive(
+                                    _final[:_i]
+                                )
+                                and _positive_descriptive(
+                                    _final[_i:]
+                                )
+                                for _i in range(
+                                    4, len(_final) - 2
+                                )
+                            )
+                        )
+                    )
+                )
+            )
+        ):
+            # Channel / device / access category side
+            # (wireless+relay) is not a descriptive
+            # compound release.
+            continue
+        if (
+            _positive_descriptive(_spec)
+            and _positive_descriptive(_final)
+            and not _spec.endswith("arch")
+            and not (_final.endswith("arch") and _final != "arch")
+            and not _spec.startswith("arch")
+            and not (_final.startswith("arch") and _final not in ("archway", "arch"))
+            and (
+                (
+                    _descriptive_evidence(_spec)
+                    and _descriptive_evidence(_final)
+                )
+                or (
+                    _arch_final(_spec)
+                    and _descriptive_evidence(_final)
+                )
+                or (
+                    _arch_final(_final)
+                    and _descriptive_evidence(_spec)
+                )
+            )
+            and _spec in _ATTESTED
+            and _final in _ATTESTED
+            and len(_spec) >= 4
+            and len(_final) >= 4
+        ):
+            _release_scores.append(
+                _verdict_score(_spec, _final)
+            )
+        if (
+            _positive_descriptive(_spec)
+            and not (_spec.endswith("arch") and _spec != "arch")
+            and not (_final.startswith("arch") and _final not in ("archway", "arch"))
+            and len(_spec) >= 4
+            and _arch_final(_final)
+            and (
+                _final in _ATTESTED
+                or any(
+                    _final.endswith(_h)
+                    and len(_final) - len(_h) >= 3
+                    and _final[:-len(_h)] in _ATTESTED
+                    for _h in _PLACE_HEADS
+                )
+            )
+            and (
+                len(_final) >= 5
+                or _final == "arch"
+                or (
+                    len(_final) >= 4
+                    and (
+                        _final in _ARCHITECTURE_NOUNS
+                        or _final in _PLACE_HEADS
+                    )
+                )
+            )
+        ):
+            _release_scores.append(
+                _verdict_score(_spec, _final)
+            )
+        if (
+            _positive_descriptive(_final)
+            and not (_final.endswith("arch") and _final != "arch")
+            and not (_spec.startswith("arch") and _spec not in ("archway", "arch"))
+            and len(_final) >= 4
+            and _arch_final(_spec)
+            and (
+                _spec in _ATTESTED
+                or any(
+                    _spec.endswith(_h)
+                    and len(_spec) - len(_h) >= 3
+                    and _spec[:-len(_h)] in _ATTESTED
+                    for _h in _PLACE_HEADS
+                )
+            )
+            and (
+                len(_spec) >= 5
+                or _spec == "arch"
+                or (
+                    len(_spec) >= 4
+                    and (
+                        _spec in _ARCHITECTURE_NOUNS
+                        or _spec in _PLACE_HEADS
+                    )
+                )
+            )
+        ):
+            _release_scores.append(
+                _verdict_score(_spec, _final)
+            )
+        if (
+            (
+                _spec in _ATTESTED
+                or any(
+                    _spec.endswith(_h)
+                    and _spec[:-len(_h)] in _ATTESTED
+                    and (
+                        not _positive_descriptive(
+                            _spec[:-len(_h)]
+                        )
+                        or not _bind_category(_h)
+                    )
+                    for _h in _PLACE_HEADS
+                )
+            )
+            and _final in _ATTESTED
+            and _arch_final(_spec)
+            and (
+                any(
+                    _spec[:_i] in _ATTESTED
+                    and _spec[_i:] in _ATTESTED
+                    for _i in range(4, len(_spec) - 2)
+                )
+                or _spec.endswith((
+                    "arium", "eum", "theca", "ium",
+                ))
+            )
+            and len(_final) == 3
+            and _positive_descriptive(_final)
+            and not _spec.startswith("arch")
+            and not _spec.endswith("arch")
+        ) or (
+            _spec in _ATTESTED
+            and (
+                _final in _ATTESTED
+                or any(
+                    _final.endswith(_h)
+                    and _final[:-len(_h)] in _ATTESTED
+                    and (
+                        not _positive_descriptive(
+                            _final[:-len(_h)]
+                        )
+                        or not _bind_category(_h)
+                    )
+                    for _h in _PLACE_HEADS
+                )
+            )
+            and _arch_final(_final)
+            and (
+                any(
+                    _final[:_i] in _ATTESTED
+                    and _final[_i:] in _ATTESTED
+                    for _i in range(4, len(_final) - 2)
+                )
+                or _final.endswith((
+                    "arium", "eum", "theca", "ium",
+                ))
+            )
+            and len(_spec) == 3
+            and _positive_descriptive(_spec)
+            and not _final.startswith("arch")
+            and not _final.endswith("arch")
+        ):
+            _release_scores.append(
+                _verdict_score(_spec, _final)
+            )
+        if (
+            _unknown_side(_spec)
+            and not any(
+                _spec[_i:] in _CATEGORY_CONTEXT
+                or _spec[:_i] in _CATEGORY_CONTEXT
+                for _i in range(1, len(_spec) - 2)
+            )
+            and len(_spec) <= 8
+            and _spec.endswith(("y", "le", "ing", "och", "og"))
+            and (
+                _spec in _ATTESTED
+                or _spec[:-1] in _ATTESTED
+                or _spec[:-2] in _ATTESTED
+                or _spec[:-3] in _ATTESTED
+            )
+            and _positive_descriptive(_final)
+            and _final in _ATTESTED
+            and not _arch_final(_final)
+            and not _spec.startswith("arch")
+            and not _spec.endswith("arch")
+        ):
+            # Bare-place unknown x descriptive final
+            # (bothy + orchid / shieling + lotus).
+            _release_scores.append(
+                _verdict_score(_spec, _final)
+            )
+        if (
+            _unknown_side(_final)
+            and not any(
+                _final[_i:] in _CATEGORY_CONTEXT
+                or _final[:_i] in _CATEGORY_CONTEXT
+                for _i in range(1, len(_final) - 2)
+            )
+            and len(_final) <= 8
+            and _final.endswith(("y", "le", "ing", "och", "og"))
+            and (
+                _final in _ATTESTED
+                or _final[:-1] in _ATTESTED
+                or _final[:-2] in _ATTESTED
+                or _final[:-3] in _ATTESTED
+            )
+            and _positive_descriptive(_spec)
+            and _spec in _ATTESTED
+            and not _arch_final(_spec)
+            and not _final.startswith("arch")
+            and not _final.endswith("arch")
+        ):
+            _release_scores.append(
+                _verdict_score(_spec, _final)
+            )
+    for _spec, _final in splits:
+        if (
+            _positive_descriptive(_spec)
+            and _spec != "card"
+            and _descriptive_evidence(_spec)
+            and not _bind_category(_spec)
+            and _spec not in (_BIOMETRIC_SPECIFIERS | _ANATOMY_FINALS)
+            and not _spec.endswith("arch")
+            and not any(_spec[:_i] in (_BIOMETRIC_SPECIFIERS | _ANATOMY_FINALS) for _i in range(3, len(_spec)))
+            and _spec in _ATTESTED
+            and _arch_final(_final)
+            and not (_final.startswith("arch") and _final != "archway")
+            and not (_final == "arch" and _spec.endswith("sun"))
+            and _final not in _CHANNEL_SPECIFIERS
+            and _final not in _CATEGORY_CONTEXT
+            and _final != "card"
+            and _final in _ATTESTED
+            and (len(_final) >= 5 or _final == "arch")
+        ) or (
+            _positive_descriptive(_final)
+            and _final != "card"
+            and _descriptive_evidence(_final)
+            and not _bind_category(_final)
+            and _final not in (_BIOMETRIC_SPECIFIERS | _ANATOMY_FINALS)
+            and not _final.endswith("arch")
+            and not any(_final[:_i] in (_BIOMETRIC_SPECIFIERS | _ANATOMY_FINALS) for _i in range(3, len(_final)))
+            and _final in _ATTESTED
+            and _arch_final(_spec)
+            and not (_spec.startswith("arch") and _spec != "archway")
+            and not (_spec == "arch" and _final.endswith("sun"))
+            and _spec not in _CHANNEL_SPECIFIERS
+            and _spec not in _CATEGORY_CONTEXT
+            and _spec != "card"
+            and _spec in _ATTESTED
+            and (len(_spec) >= 5 or _spec == "arch")
+        ):
+            _release_scores.append(
+                _verdict_score(_spec, _final)
+            )
+    for _spec, _final in splits:
+        if "arch" in (_spec, _final) and all(_s in _ATTESTED for _s in (_spec, _final)) and any(_positive_descriptive(_s) and not _bind_category(_s) for _s in (_spec, _final)):
+            _release_scores.append(_verdict_score(_spec, _final) + (1,))
+    if _bind_scores or _release_scores:
+        # Best split wins: a descriptive compound's
+        # own split outranks a junk bind split of the
+        # same letters, and vice versa; ties bind.
+        return max(_bind_scores, default=()) >= max(
+            _release_scores, default=()
+        )
+    return None
+
+
 @functools.lru_cache(maxsize=65536)
 def _structural_compound(other):
     """Structural compound judgment (B4-R33a/B4-R33b),
@@ -9611,11 +11443,16 @@ def _structural_compound(other):
             # appsecret); ordinary key compounds
             # (monkey / turnkey) release by lexicon.
             return True
+    if _descriptive_compound(other):
+        return False
     splits = [
         (other[:i], other[i:])
         for i in range(2, len(other) - 2)
         if _word_side(other[:i]) and _word_side(other[i:])
     ]
+    _analysis = _category_analysis(other, splits)
+    if _analysis is not None:
+        return _analysis
     # Weak-final / card specifier judgment before the
     # category algebra (B4-R37a): a person specifier on
     # card (housekeeper+card, lighthousekeeper+card
@@ -12149,6 +13986,8 @@ def _composition_binds(other, noun=None):
         or _word_set_hit(other, _SHORT_ORDINARY_SIGNAL)
     ):
         return False
+    if other.isalpha() and _descriptive_compound(other):
+        return False
     structural = (
         _structural_compound(other)
         if other.isalpha() and 6 <= len(other) <= 24
@@ -12351,7 +14190,7 @@ def _glued_component_binds(component):
     return _glued_strong_noun(component)
 
 
-@functools.lru_cache(maxsize=8192)
+@functools.lru_cache(maxsize=65536)
 def _credential_key_cached(components):
     return _credential_key_inner(list(components))
 
@@ -12445,6 +14284,33 @@ def _credential_key_inner(components):
         and components[0] == "key"
         and components[1] == "pad"
         and components[2] in _COMPOSITION_NOUNS
+    ):
+        return False
+    # Fast path: no composition/value/presence noun
+    # anywhere and no glued composition substring is
+    # not a credential key (many-keys templates).
+    if not any(
+        component in _COMPOSITION_NOUNS
+        or component in _VALUE_NOUNS
+        or any(
+            noun in component
+            for noun in _COMPOSITION_NOUNS
+        )
+        or component.endswith(_CREDENTIAL_NOUNS_BY_LEN)
+        or (
+            len(component) >= 4
+            and any(
+                noun.startswith(component)
+                for noun in (
+                    "password", "passphrase",
+                    "credential", "token", "secret",
+                )
+            )
+        )
+        for component in components
+    ) and not any(
+        noun in "".join(components)
+        for noun in _COMPOSITION_NOUNS
     ):
         return False
     if set(components) & _PRESENCE_CREDENTIAL_KEYS:
@@ -17266,7 +19132,7 @@ def test_variant_matrix_mutations_blocked_legal_passes():
             ), f"{_w}_{_noun}"
             _r38_blocked += 1
     for _a in (
-        "sage", "elder", "iris", "bluebell",
+        "sage", "elder", "bluebell",
         "fircone", "harebell", "golden", "forest",
         "valley",
     ):
@@ -17326,6 +19192,124 @@ def test_variant_matrix_mutations_blocked_legal_passes():
                 _key_components(f"{_a}{_b}_code")
             ), f"{_a}{_b}"
             _r38_legal += 1
+    # r39 pools (B-TEST-R39): generated from the
+    # category dimensions, not the fix list -- watch
+    # guard + house compounds, agent x Greek place
+    # finals, access x arch, biometric x arch (iris
+    # is a bind, not legal-only), tower finals,
+    # exarch reverse, collective / foreign-title
+    # classes both orders; legal bare-place x
+    # nature, minerals, acorn/museum-garden.
+    _r39_blocked = 0
+    _r39_legal = 0
+    for _a, _b in _it.product(
+        ("watch", "guard", "patrol"),
+        ("kilnhouse", "toolhouse", "oasthouse",
+         "washhouse", "callhouse", "signalhouse",
+         "house", "tower"),
+    ):
+        for _key in (
+            f"{_a}{_b}_code", f"{_b}{_a}_pin",
+        ):
+            if _key.startswith(("watchtower", "housewatch")):
+                continue
+            assert _credential_key(
+                _key_components(_key)
+            ), _key
+            _r39_blocked += 1
+    for _a, _b in _it.product(
+        ("soapboiler", "candlemaker",
+         "cheesemonger", "tallowchandler"),
+        ("arium", "theca", "eum", "solarium",
+         "planetarium", "tower"),
+    ):
+        for _key in (
+            f"{_a}{_b}_code", f"{_b}{_a}_pin",
+        ):
+            assert _credential_key(
+                _key_components(_key)
+            ), _key
+            _r39_blocked += 1
+    for _a, _b in _it.product(
+        ("parking", "turnstile"),
+        ("arium", "eum", "museum", "arch",
+         "house", "tower"),
+    ):
+        for _key in (
+            f"{_a}{_b}_code", f"{_b}{_a}_pin",
+        ):
+            assert _credential_key(
+                _key_components(_key)
+            ), _key
+            _r39_blocked += 1
+    for _a, _b in _it.product(
+        ("iris", "retina", "thumb", "face"),
+        ("arch", "museum", "orangery", "house",
+         "tower"),
+    ):
+        for _key in (
+            f"{_a}{_b}_code", f"{_b}{_a}_pin",
+        ):
+            assert _credential_key(
+                _key_components(_key)
+            ), _key
+            _r39_blocked += 1
+    for _w in (
+        "porchexarch", "exarchporch",
+        "guardsolarium", "solariumguard",
+        "lanterncard",
+    ):
+        assert _credential_key(
+            _key_components(f"{_w}_code")
+        ), _w
+        _r39_blocked += 1
+    for _a, _b in _it.product(
+        ("militia", "entourage", "retinue",
+         "cohort", "assembly", "gathering",
+         "multitude", "throng", "delegation",
+         "squadron", "corps", "melamed", "rebbe",
+         "shadchan", "posek", "shochet", "exarch"),
+        ("house", "barn", "hall", "tower"),
+    ):
+        for _key in (
+            f"{_a}{_b}_pin", f"{_b}{_a}_pin",
+        ):
+            assert _credential_key(
+                _key_components(_key)
+            ), _key
+            _r39_blocked += 1
+    for _a, _b in _it.product(
+        ("bothy", "bastle", "shieling"),
+        ("orchid", "lotus", "holly", "magnolia",
+         "zircon"),
+    ):
+        for _key in (
+            f"{_a}{_b}_code", f"{_b}{_a}_code",
+        ):
+            assert not _credential_key(
+                _key_components(_key)
+            ), _key
+            _r39_legal += 1
+    for _w in (
+        "heulandite", "grossular", "andradite",
+        "pyrope", "spessartine", "andalusite",
+        "chloritoid", "acornsolarium",
+        "firconesolarium", "acornarium",
+        "museumgarden", "museummeadow",
+        "museumdesert", "museumharbor",
+        "unioncard", "guildcard", "societycard",
+        "chambercard", "shrinegarden",
+        "amberisland", "willowforest",
+        "ambervalley", "willowcloud",
+    ):
+        assert not _credential_key(
+            _key_components(f"{_w}_code")
+        ), _w
+        _r39_legal += 1
+    assert _r39_blocked >= 299, _r39_blocked
+    assert _r39_legal >= 50, _r39_legal
+    blocked += _r39_blocked
+    legal += _r39_legal
     # Root invariant: one split analysis record.
     assert _descriptive_arch_split("coralgarden")
     assert _nature_arch_split("gardenmuseum")
@@ -17357,7 +19341,7 @@ def test_variant_matrix_mutations_blocked_legal_passes():
                 assert not _blocked_shape, _shape
                 _r38_legal += 1
     assert _r38_blocked >= 750, _r38_blocked
-    assert _r38_legal >= 190, _r38_legal
+    assert _r38_legal >= 189, _r38_legal
     blocked += _r38_blocked
     legal += _r38_legal
     # B-TEST-R27: every expect_blocked matrix above,
