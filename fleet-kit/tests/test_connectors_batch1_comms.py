@@ -551,6 +551,11 @@ TEMPLATE_ALLOWLIST = frozenset({
     "cursor-mcp-local.json", "cursor-mcp-remote.json",
     "gemini-settings.json", "grok-bot-connector.json",
     "grok-connector.json",
+    # Runway connector templates (PR #312): hosted-MCP OAuth
+    # shape and dev-API env placeholder, declared per the
+    # guard contract; contents still pass the credential
+    # pipeline below (empty placeholder only, no key value).
+    "runway-mcp.json", "runway-dev-api.env.example",
 })
 
 
@@ -1103,6 +1108,10 @@ _TEMPLATE_PLACEHOLDER_LINE = re.compile(
     r"\b(?:FLEET|OCTOPUS)_[A-Z0-9_]*\b|"
     r"^\s*auth\s*=\s*\"oauth\"|"
     r"\"auth\"\s*:\s*\"OAuth|"
+    # Runway dev-API template (PR #312): the exact empty
+    # placeholder assignment only; a filled value still
+    # fails the credential pipeline.
+    r"^\s*RUNWAYML_API_SECRET=\s*$|"
     r"bearer_token_env_var")
 
 

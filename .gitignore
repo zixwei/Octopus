@@ -6,3 +6,6 @@ hub-backups/
 hub-data-*.tar.gz
 hub-data-*.tar.gz.sha256
 local-diff-*.patch
+
+# Local env files with real keys: never commit.
+.env
