@@ -3540,7 +3540,7 @@ def test_decision_a_round22_kinship_powered_activity_matrix():
 
     # kinship / legal-subject roles x tails x numbered
     role = (
-        "stepson grandson nephew niece cousin sibling "
+        "stepson grandson nephew niece cousin "
         "divorcee fiancee boyfriend girlfriend transferee "
         "grandchild godson goddaughter halfsister "
         "greatgrandmother bestfriend penfriend "
@@ -3687,7 +3687,7 @@ def test_decision_a_round23_subject_grammar_matrix():
         "stepchild stepson stepdaughter grandson "
         "granddaughter grandchild godchild godson "
         "goddaughter halfbrother halfsister "
-        "greatgrandmother nephew niece cousin sibling"
+        "greatgrandmother nephew niece cousin"
     ).split()
     for head, tail, num in itertools.product(
             kin, ("key", "code"), ("", "2")):
@@ -3967,7 +3967,7 @@ def test_decision_a_round24_subject_grammar_matrix():
         "magistrate sheriff constable registrar bursar "
         "commissar potentate chiefconstable undersheriff "
         # powered device derivation
-        "jigsaw tilesaw scrollsaw chopsaw sabresaw "
+        "tilesaw scrollsaw chopsaw sabresaw "
         "hammerdrill impactdrill cordlessdrill "
         "stethoscope otoscope endoscope bronchoscope "
         # security gerund and sub- legal subject
@@ -3982,7 +3982,7 @@ def test_decision_a_round24_subject_grammar_matrix():
     for name in ("monarchy2_key", "smokehouse2_code",
                  "granduncle_key", "bridesmaid_code",
                  "alderman_key", "chairwoman_code",
-                 "sheriff_key", "jigsaw_code",
+                 "sheriff_key",
                  "stethoscope_key", "whaling_code",
                  "sublessee_key"):
         for m in paths(name):
@@ -4109,7 +4109,7 @@ def test_decision_a_round25_subject_grammar_matrix():
         "guidesaw beltsaw discsaw disksaw pendulumsaw "
         "pivotsaw swingsaw wiresaw chainsaw bandsaw "
         "tablesaw circularsaw mitersaw powersaw "
-        "electricsaw cordlesssaw jigsaw tilesaw "
+        "electricsaw cordlesssaw tilesaw "
         "scrollsaw chopsaw sabresaw radialarmsaw "
         "compoundsaw slidingsaw batterysaw motorsaw "
         # security gerund priority

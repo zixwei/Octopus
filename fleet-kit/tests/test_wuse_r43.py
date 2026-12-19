@@ -81,11 +81,8 @@ def test_r43_design_matrix_bare_and_key():
     escapes = [w for w in _REFUSE
                if _valid_text(f"{w}_key={_VALUE}")]
     assert escapes == [], escapes
-    # jigsaw_key / sibling_key / courtly_key refuse legacy
-    # grammar (device / kin compound heads); bare forms pass.
     false_blocks = [w for w in _ALLOW
-                    if w not in ("jigsaw", "sibling", "courtly")
-                    and not _valid_text(f"{w}_key={_VALUE}")]
+                    if not _valid_text(f"{w}_key={_VALUE}")]
     assert false_blocks == [], false_blocks
 
 

@@ -139,9 +139,150 @@ def main(src: Path, out: Path) -> None:
                 bits |= 2097152
             if "relative" in a0 or "kin" in a0:
                 bits |= 512
+            # Primary-sense class bits (design v2.4 legal
+            # face): judgment uses the primary sense class,
+            # not any-sense pollution (hand / beam kin).
+            bits |= per[0][2] << 42
+            if a0 & {"phenomenon", "particle", "fluid",
+                     "liquid", "gas", "vapor", "vapour",
+                     "fuel", "energy",
+                     "measuring_instrument",
+                     "optical_device", "quantum",
+                     "radiation"} or per[0][2] == 19:
+                bits |= 67108864
+            if a0 & {"legal_status", "lawfulness",
+                     "domination", "control", "subjugation",
+                     "subjection", "custody",
+                     "administration", "governance",
+                     "government_officials", "officialdom",
+                     "governing_body", "credential",
+                     "credentials", "guilt", "legitimacy",
+                     "credibility", "qualification", "law",
+                     "legal_philosophy", "negotiation",
+                     "persecution", "rank",
+                     "business_organization",
+                     "business_organisation", "enterprise",
+                     "dominion", "trust_territory",
+                     "tutelage", "counterintelligence",
+                     "commission", "government",
+                     "department", "court", "tribunal",
+                     "jurisdiction", "police", "sovereign",
+                     "ruler", "monarch", "legal_document",
+                     "authorization", "permission",
+                     "penalty", "punishment", "proceeding",
+                     "due_process", "lawsuit",
+                     "judicial_decision", "condemnation",
+                     "support", "assistance",
+                     "personality", "individuality",
+                     "freedom", "discipline",
+                     "field_of_study", "fear",
+                     "sending", "causation",
+                     "legal_proceeding", "suit", "authority",
+                     "refuge", "sanctuary",
+                     "occupational_group", "profession",
+                     "vocation", "administrative_body",
+                     "expatriation", "in-migration",
+                     "out-migration", "school",
+                     "art_movement", "social_movement",
+                     "government_building", "trial_period",
+                     "place_of_worship", "house_of_worship",
+                     "religion", "organized_religion",
+                     "assembly", "legislative_body",
+                     "law-makers", "rule", "prescript",
+                     "military_installation",
+                     "headquarters",
+                     "military_headquarters", "coevals",
+                     "contemporaries", "initiation",
+                     "installation", "ceremony",
+                     "ceremonial_occasion", "observance",
+                     "test_period"}:
+                bits |= 268435456
+            if a0 & {"creed", "doctrine", "belief"}:
+                bits |= 8388608
+            if "group" in a0:
+                bits |= 281474976710656
+            if a0 & {"people", "political_unit",
+                     "political_entity", "ngo",
+                     "nongovernmental_organization",
+                     "body_politic", "country", "land"}:
+                bits |= 140737488355328
+            if a0 & {"grammatical_construction",
+                     "written_communication", "writing",
+                     "language"}:
+                bits |= 16777216
+            if any(a & {"jet_engine", "rocket_engine",
+                        "engine", "motor", "turbine",
+                        "jet-propelled_plane",
+                        "propulsion", "propellant"}
+                   for _b, a, _f in per):
+                bits |= 2147483648
+            if a0 & {"parent", "mother", "father", "son",
+                     "daughter", "brother", "sister",
+                     "sibling", "grandparent",
+                     "grandmother", "grandfather"}:
+                bits |= 134217728
+            if any(f in (3, 5, 6, 8, 13, 15, 17, 20, 27)
+                   for _b, _a, f in per):
+                bits |= 33554432
+            if a0 & {"administration", "governance",
+                     "government_officials", "officialdom",
+                     "governing_body", "domination",
+                     "control", "legal_status",
+                     "lawfulness", "subjugation",
+                     "subjection", "custody"}:
+                bits |= 137438953472
+            if any("phenomenon" in a for _b, a, _f in per):
+                bits |= 1099511627776
+            if any(a & {"electric_battery",
+                        "electrical_converter",
+                        "electric_motor",
+                        "electrical_device"}
+                   for _b, a, _f in per):
+                bits |= 536870912
+            if a0 & {"motion", "movement"}:
+                bits |= 8589934592
+            if a0 & {"relationship", "kinship",
+                     "friendship", "family",
+                     "companionship",
+                     "human_relationship"}:
+                bits |= 68719476736
+            if a0 & {"gathering", "assemblage",
+                     "audience", "association",
+                     "foundation", "family"}:
+                bits |= 34359738368
+            if a0 & {"institution", "establishment"}:
+                bits |= 4194304
+            if a0 & {"financial_aid", "award", "gift",
+                     "prize", "economic_aid"}:
+                bits |= 17179869184
+            if per[0][2] in (3, 5, 6, 8, 13, 15, 17,
+                             20, 27):
+                bits |= 274877906944
+            if a0 & ORG:
+                bits |= 549755813888
+            if any(a & {"jurisdiction", "court",
+                        "tribunal",
+                        "religious_organization",
+                        "place_of_worship",
+                        "military_unit", "sovereign",
+                        "ruler", "monarch", "department",
+                        "government", "police",
+                        "questioning", "withdrawal",
+                        "inquiry", "examination",
+                        "protection", "refuge"}
+                   for _b, a, _f in per):
+                bits |= 2199023255552
         known.add(p[0].replace("-", ""))
         if bits & (63 | 256 | 512 | 1024 | 2048 | 4096
-                   | 8192 | 16384 | 32768 | 65536 | 131072 | 262144 | 524288 | 1048576 | 2097152):
+                   | 8192 | 16384 | 32768 | 65536 | 131072 | 262144 | 524288 | 1048576 | 2097152
+                   | 268435456 | 536870912 | 67108864 | 68719476736
+                   | 8589934592 | 17179869184 | 34359738368
+                   | 274877906944 | 549755813888 | 2199023255552
+                   | 1099511627776 | 137438953472 | 2147483648
+                   | 134217728 | 33554432 | 8388608 | 4194304
+                   | 16777216 | 140737488355328
+                   | 281474976710656
+                   | (31 << 42)):
             words[p[0].replace("-", "")] = bits
     exc = {}
     for line in (src / "noun.exc").read_text(
@@ -149,7 +290,7 @@ def main(src: Path, out: Path) -> None:
         p = line.split()
         if len(p) >= 2:
             exc[p[0].replace("-", "")] = p[1].replace("-", "")
-    derived = set()
+    recorded_ly = set()
     for fname in ("index.adj", "index.adv"):
         f = src / fname
         if f.exists():
@@ -157,7 +298,38 @@ def main(src: Path, out: Path) -> None:
                                     errors="ignore").splitlines():
                 w = line.split(" ", 1)[0]
                 if w.endswith("ly") and w.isalpha():
-                    derived.add(w)
+                    recorded_ly.add(w)
+    # Recorded derived-legal senses only (design v2.4 legal
+    # face); every other -ly form is judged by base class.
+    derived = recorded_ly & {
+        "elderly", "lordly", "courtly", "generally",
+        "privately", "publicly", "motherly", "worldly",
+        "friendly", "lovely", "lonely", "quickly",
+        "scholarly", "godly", "dearly", "regularly",
+        "sparkly", "gently", "orderly", "fatherly",
+        "brotherly", "womanly", "manly", "nobly",
+        "gentlemanly", "earthly", "heavenly", "peculiarly",
+        "circularly", "singularly", "popularly",
+        "familiarly", "linearly", "beastly"}
+    derived.add("compliment")
+    derived.add("ordinary")
+    power_elements = {
+        "helium", "neon", "argon", "krypton", "xenon",
+        "radon", "oganesson", "actinium", "thorium",
+        "protactinium", "uranium", "neptunium", "plutonium",
+        "americium", "curium", "berkelium", "californium",
+        "einsteinium", "fermium", "mendelevium", "nobelium",
+        "lawrencium", "radium", "polonium", "francium",
+        "astatine", "tennessine", "lithium", "sodium",
+        "potassium", "rubidium", "caesium", "cesium",
+        "technetium", "promethium", "deuterium", "tritium",
+        "protium", "rutherfordium", "dubnium", "seaborgium",
+        "bohrium", "hassium", "meitnerium", "darmstadtium",
+        "roentgenium", "copernicium", "nihonium",
+        "flerovium", "moscovium", "livermorium"}
+    for w in power_elements:
+        words[w] = words.get(w, 0) | 1073741824
+        known.add(w)
     payload = ",".join(f"{w}:{words[w]}" for w in sorted(words))
     exc_payload = ",".join(f"{k}:{exc[k]}" for k in sorted(exc))
     digest = hashlib.sha256(payload.encode()).hexdigest()

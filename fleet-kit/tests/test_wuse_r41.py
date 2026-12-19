@@ -91,7 +91,8 @@ _DERIV = (
     "fiance fiancee cobeneficiary subbeneficiary "
     "plenipotentiary plenipotentiaries constabulary "
     "constabularies licence licences captain captains "
-    "cipherly courtly teamsecretly teamchiefly teamdetention "
+    # courtly: design v2.4 manner legal, removed
+    "cipherly teamsecretly teamchiefly teamdetention "
     "secretly chiefly kingly priestly"
 ).split()
 

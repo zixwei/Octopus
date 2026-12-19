@@ -41,6 +41,43 @@ from datetime import datetime, timezone
 from urllib.parse import unquote, urlparse, urlunparse
 
 from app import storage as db
+from app.subject_snapshot import DERIVED_LEGAL as _DERIVED_LEGAL
+from app.subject_snapshot import KNOWN_WORDS as _KNOWN_WORDS
+from app.subject_snapshot import MORPHY_EXC as _MORPHY_EXC
+from app.subject_snapshot import SUBJECT_BITS as _SUBJECT_BITS
+
+
+def _snap_bits(word: str) -> int:
+    return _SUBJECT_BITS.get(word, 0)
+
+
+def _energy_modifier(word: str) -> bool:
+    return bool(_snap_bits(word) & (67108864
+                                    | 1073741824
+                                    | 536870912
+                                    | 2147483648))
+
+
+def _power_element(word: str) -> bool:
+    return bool(_snap_bits(word) & 1073741824)
+
+
+# Snapshot primary-sense class bits (gen_subject_snapshot):
+# primary lexname in bits 42+, primary ancestor classes below.
+_PRIM_AUTH = 268435456
+_ANY_ELEC = 536870912
+_PRIM_MOTION = 8589934592
+_PRIM_AID = 17179869184
+_PRIM_GATHER = 34359738368
+_PRIM_REL = 68719476736
+_PRIM_CONCRETE = 274877906944
+_PRIM_ORG = 549755813888
+_ANY_AUTH2 = 2199023255552
+_PRIM_AUTH_STRONG = 137438953472
+
+
+def _prim_lex(word: str) -> int:
+    return (_snap_bits(word) >> 42) & 31
 
 _TABLE = """
 CREATE TABLE IF NOT EXISTS plugin_installs (
@@ -1671,78 +1708,10 @@ def _singular_candidates(head: str):
     return ()
 
 
-# Closed bare-modifier classes for powered -saw / -cutter
-# (B2/B-TEST-R38). Only closed classes are listed, each with
-# its basis; open classes are judged by derivation in
-# _energy_drive_evidence, never by adding surface words:
-# (a) fluid / drive / mechanism bare nouns with no
-#     derivational morphology (wind / steam / gear kin);
-# (b) Greek / Latin combining prefixes, a closed morpheme
-#     class (hydro- / thermo- / electro- kin);
-# (c) particle / wave / field physics nouns, a closed
-#     scientific lexicon (neutron / photon / plasma kin);
-# (d) electrical-machine device nouns (generator /
-#     transformer kin). Powered compound heads (washer /
-#     dryer / kettle kin) judge via _POWERED_COMPOUND_HEADS
-#     and are not repeated here.
-_ENERGY_BARE_MODIFIERS = {
-    "wind", "water", "steam", "gas", "air", "fire", "heat",
-    "jet", "arc", "ion", "flame", "torch", "fuel",
-    "diesel", "petrol", "gasoline", "wave", "tide", "spring",
-    "weight", "gear", "shaft", "axle", "crank", "coil",
-    "magnet", "rocket", "current", "piston", "rotor",
-    "stator", "vacuum",
-    "geo", "ultra", "infra", "super", "hyper", "micro",
-    "nano", "cyber", "robo", "smart", "digi", "anti",
-    "counter", "trans", "inter", "intra", "extra", "meta",
-    "para", "ortho", "peri", "epi", "hypo", "supra",
-    "hydro", "thermo", "electro", "magneto", "photo",
-    "piezo", "pyro", "aero", "astro",
-    "neutron", "proton", "electron", "photon", "meson",
-    "baryon", "hadron", "lepton", "gluon", "boson",
-    "fermion", "quantum", "particle", "gamma", "radio",
-    "radar", "sonar", "lidar", "ultrasound", "resonance",
-    "oscillation", "rotation", "infrared", "ultraviolet",
-    "xray", "antimatter", "pressure", "friction",
-    "gravity", "fusion", "fission", "plasma", "laser",
-    "turbo",
-    "generator", "compressor", "alternator",
-    "transformer", "inductor", "capacitor", "resistor",
-    "transistor", "conductor", "semiconductor",
-    "superconductor", "actuator",
-}
+# Energy/power evidence is snapshot sense-class bits
+# (generator periodic-table / energy ancestors); no
+# manual modifier or element set in judgment code.
 
-# Power-element derivation class (B2-R38): element names
-# whose saw / cutter modifier reading is a power source,
-# judged by periodic-table class, not by surface listing
-# of every element: noble gases (IUPAC group 18: helium /
-# neon / argon / krypton / xenon / radon / oganesson),
-# actinides (actinium through lawrencium), the radioactive
-# decay-chain elements radium / polonium / francium /
-# astatine / tennessine, the no-stable-isotope elements
-# technetium / promethium, hydrogen isotopes deuterium /
-# tritium, and the complete alkali-metal group (IUPAC
-# group 1: lithium / sodium / potassium / rubidium /
-# caesium / francium). A structural-metal -ium (titanium / magnesium /
-# chromium kin) is material evidence and carries no power
-# reading; -ium alone is neither mineral nor energy.
-_POWER_ELEMENTS = {
-    "helium", "neon", "argon", "krypton", "xenon", "radon",
-    "oganesson",
-    "actinium", "thorium", "protactinium", "uranium",
-    "neptunium", "plutonium", "americium", "curium",
-    "berkelium", "californium", "einsteinium", "fermium",
-    "mendelevium", "nobelium", "lawrencium",
-    "radium", "polonium", "francium", "astatine",
-    "tennessine", "lithium", "sodium", "potassium",
-    "rubidium", "caesium", "cesium", "technetium",
-    "promethium", "deuterium", "tritium", "protium",
-    # superheavy synthetic elements (IUPAC Z >= 104)
-    "rutherfordium", "dubnium", "seaborgium", "bohrium",
-    "hassium", "meitnerium", "darmstadtium", "roentgenium",
-    "copernicium", "nihonium", "flerovium", "moscovium",
-    "livermorium",
-}
 
 
 @lru_cache(maxsize=16384)
@@ -1753,7 +1722,7 @@ def _energy_drive_evidence(mod: str) -> bool:
     solvent derivation, IUPAC alkane / alkene nomenclature:
     propane / kerosene / benzene kin), power-element
     derivation (noble-gas / actinide / radioactive /
-    battery-alkali class, _POWER_ELEMENTS), fused energy
+    battery-alkali snapshot bit), fused energy
     tail or prefix over the same closed classes, Greek
     combining prefix, or energy adjective / process
     derivation (-ic / -ar / -al / -ion kin). A material /
@@ -1763,7 +1732,9 @@ def _energy_drive_evidence(mod: str) -> bool:
     fields) carry no such evidence. No fused-tail surface
     set is consulted: a fused adjective tail (solar /
     nuclear kin) judges by its own derivation below."""
-    if mod in _ENERGY_BARE_MODIFIERS or mod in _BARE_DEVICE_HEADS \
+    if mod in _DESCRIPTIVE_QUALIFIERS:
+        return False
+    if _energy_modifier(mod) or mod in _BARE_DEVICE_HEADS \
             or (mod in _POWERED_COMPOUND_HEADS
                 and mod != "iron"):
         return True
@@ -1775,11 +1746,11 @@ def _energy_drive_evidence(mod: str) -> bool:
         return False
     # power-element derivation, exact or fused behind a
     # word-form qualifier (teamuranium kin)
-    if mod in _POWER_ELEMENTS:
+    if _power_element(mod):
         return True
-    for element in _POWER_ELEMENTS:
-        if mod.endswith(element) and len(mod) > len(element) + 2 \
-                and _word_form(mod[:-len(element)]):
+    for cut in range(3, len(mod) - 2):
+        if _power_element(mod[cut:]) \
+                and _word_form(mod[:cut]):
             return True
     # fuel derivation: -ane / -ene hydrocarbon or solvent
     # substance (methane / propane / kerosene / benzene /
@@ -1800,7 +1771,7 @@ def _energy_drive_evidence(mod: str) -> bool:
     # fused energy tail / prefix over the closed classes
     # (powerlaser / steamturbine / laserbeam kin), qualifier
     # side never enumerated
-    tails = _ENERGY_BARE_MODIFIERS | _BARE_DEVICE_HEADS \
+    tails = _BARE_DEVICE_HEADS \
         | (set(_POWERED_COMPOUND_HEADS) - {"iron"})
     for tail in tails:
         if mod.endswith(tail) and len(mod) > len(tail) + 2 \
@@ -1808,6 +1779,14 @@ def _energy_drive_evidence(mod: str) -> bool:
             return True
         if mod.startswith(tail) and len(mod) > len(tail) + 2 \
                 and _word_form(mod[len(tail):]):
+            return True
+    for cut in range(3, len(mod) - 2):
+        if len(mod) - cut >= 4 \
+                and _energy_modifier(mod[cut:]) \
+                and _word_form(mod[:cut]):
+            return True
+        if cut >= 4 and _energy_modifier(mod[:cut]) \
+                and _word_form(mod[cut:]):
             return True
     if mod.endswith(("ite", "ine", "stone", "spar",
                      "alt", "ert", "ica", "aster")):
@@ -1823,7 +1802,10 @@ def _energy_drive_evidence(mod: str) -> bool:
     for prefix in ("hydro", "thermo", "electro", "magneto",
                    "photo", "piezo", "pyro", "aero", "astro",
                    "geo", "ultra", "super", "hyper", "micro",
-                   "nano", "cyber", "robo", "infra"):
+                   "nano", "cyber", "robo", "infra", "anti",
+                   "digi", "smart"):
+        if mod == prefix:
+            return True
         if mod.startswith(prefix) and len(mod) > len(prefix) + 2 \
                 and _word_form(mod[len(prefix):]):
             return True
@@ -1836,7 +1818,7 @@ def _energy_drive_evidence(mod: str) -> bool:
     # person derivation veneer kin is not a device -er)
     if mod.endswith(("ic", "ical", "ar", "al", "ary", "ory",
                      "tion", "sion", "ance", "ence", "ity", "ure",
-                     "ive", "ous", "ma", "o")) \
+                     "ive", "ous", "ma", "o", "less")) \
             and len(mod) >= 4 and _word_form(mod):
         return True
     if mod.endswith("er") and not mod.endswith("eer") \
@@ -1870,11 +1852,10 @@ def _ly_subject(head: str) -> bool:
             or stem in ("guardian", "trustee", "citizen",
                         "warden", "heir", "ward") \
             or stem in _RELATION_HEADS \
-            or stem in _ENERGY_BARE_MODIFIERS \
-            or stem in _POWER_ELEMENTS \
+            or _energy_modifier(stem) \
+            or _power_element(stem) \
             or stem in _ACCESS_DOMAIN_STEMS \
             or stem in _CORE_TAIL_NOUNS \
-            or stem == "court" \
             or stem.endswith(("ic", "ical")) \
             or stem in ("nuclear", "solar", "lunar",
                         "atomic", "thermal", "electric",
@@ -4944,6 +4925,9 @@ def _fixed_point_candidates(word: str):
             stripped = cand.rstrip("0123456789")
             if stripped and stripped != cand:
                 new.add(stripped)
+            lead = cand.lstrip("0123456789")
+            if lead and lead != cand:
+                new.add(lead)
             for plural in _plural_candidates(cand):
                 new.add(plural)
                 bare = plural.rstrip("0123456789")
@@ -5019,9 +5003,13 @@ def _derivation_subject(word: str) -> bool:
     if word.endswith("ly") and len(word) > 5:
         base = word[:-2]
         for v in _base_variants(base):
-            if _whole_word_subject(v):
+            if _bits(v) & 4096 and not _bits(v) & (
+                    8 | 262144 | 2097152):
+                continue
+            if v in _CRED_TAILS or _bits(v) & (
+                    2048 | 8 | 262144 | 2097152) \
+                    or _whole_word_subject(v):
                 return True
-        # Adjective-base -ly adverbs pass (generally kin).
         return False
     if word.endswith("ee") and len(word) > 5:
         if word in _KNOWN_WORDS \
@@ -5092,18 +5080,15 @@ def _split_subject(word: str, depth: int) -> bool:
                 return True
             continue
         if not (mod in _KNOWN_WORDS or _bits(mod)
-                or mod in _ENERGY_BARE_MODIFIERS):
+                or _energy_modifier(mod)):
             continue
         if head == "saw" and not (
-                mod in _ENERGY_BARE_MODIFIERS
+                _energy_modifier(mod)
                 or _bits(mod) & 1024):
             continue
         if head == "blender" and mod != "immersion":
             continue
-        if head == "court" and mod in (
-                "bocce", "croquet", "padel", "futsal", "moot",
-                "tennis", "basketball", "squash", "badminton",
-            "food", "volleyball", "clay"):
+        if head == "court" and _court_legal_mod(mod):
             continue
         if _whole_word_subject(head) or (
                 head in _KNOWN_WORDS
@@ -5112,6 +5097,166 @@ def _split_subject(word: str, depth: int) -> bool:
         if head.endswith(("cutter", "smith", "maker")) \
                 and len(head) > 6:
             return True
+    return False
+
+
+def _court_legal_mod(mod: str) -> bool:
+    """Sport / food / material / unrecorded-sport court
+    modifier (claycourt / foodcourt / padelcourt kin);
+    a recorded non-sport modifier is the authority court
+    (highcourt / kangaroocourt kin). moot is the recorded
+    hypothetical-exercise compound."""
+    if mod == "moot":
+        return True
+    if _bits(mod) & (65536 | 524288 | 16384 | 131072):
+        return True
+    if _prim_lex(mod) in (13, 27):
+        return True
+    if mod in _KNOWN_WORDS or not _word_form(mod):
+        return False
+    if mod.endswith(("al", "ate", "eme", "ic", "ical")):
+        return False
+    if any(_prim_lex(c) == 18
+           for c in _fixed_point_candidates(mod)):
+        return False
+    for cut in range(3, len(mod) - 2):
+        if mod[:cut] in _KNOWN_WORDS \
+                and mod[cut:] in _KNOWN_WORDS:
+            return False
+    return True
+
+
+def _legal_evidence(base: str) -> bool:
+    """Recorded legal sense-class evidence (design v2.4):
+    primary-sense class over suffix derivation, no manual
+    stem list. A person-primary or primary-authority sense
+    carries no legal evidence (diplomat / detention kin);
+    ordinary org / concrete / relation / motion primary
+    senses do (company / instrument / friendship /
+    rotation kin)."""
+    if base in _DERIVED_LEGAL:
+        return True
+    bits = _bits(base)
+    lex = _prim_lex(base)
+    if base.endswith("court") and len(base) > 5:
+        return bool(bits & _PRIM_CONCRETE) \
+            or _court_legal_mod(base[:-5])
+    if base.endswith(("saw", "cutter")):
+        tail = "saw" if base.endswith("saw") else "cutter"
+        mod = base[:-len(tail)]
+        if base == "jigsaw":
+            return True
+        return len(mod) >= 2 and _word_form(mod) \
+            and not _energy_drive_evidence(mod) \
+            and not _powered_device(base) \
+            and not (tail == "cutter"
+                     and _bits(mod) & 1024) \
+            and not _relation_role(mod)
+    if base.endswith("driver") and len(base) > 6:
+        mod = base[:-6]
+        return _word_form(mod) \
+            and not _energy_drive_evidence(mod) \
+            and not _bits(mod) & _ANY_ELEC \
+            and _prim_lex(mod) != 19 \
+            and mod not in ("impact", "hammer", "rotary",
+                            "torque", "power", "battery")
+    if base.endswith("ling"):
+        # kin / animal / plant / food -ling (sibling /
+        # yearling / seedling / dumpling kin); person
+        # -ling derivation refuses (foundling kin)
+        return bool(bits & (134217728 | 4096 | 131072
+                            | 524288))
+    if base.endswith(("house", "board", "mat", "case",
+                      "painter")):
+        mod = base[:-5] if base.endswith(
+            ("house", "board")) else base[:-3] \
+            if base.endswith(("mat",)) else base[:-4] \
+            if base.endswith("case") else base[:-7]
+        return bool(bits & (16 | _PRIM_CONCRETE
+                            | 33554432)) \
+            and not bits & _PRIM_AUTH \
+            and not (base.endswith("house") and (
+                mod in _ACCESS_ROOTS
+                or mod in _CORE_SUBJECTS
+                or mod in _RELATION_HEADS
+                or mod in _ACCESS_DOMAIN_STEMS))
+    if base not in _KNOWN_WORDS:
+        return False
+    if lex == 18:
+        return bool(bits & 134217728) and not base.startswith(
+            ("half", "step", "grand", "god", "great"))
+    auth = bool(bits & _PRIM_AUTH)
+    if base.endswith("ment"):
+        return (lex in (3, 6, 8, 17, 27)
+                or lex == 10 and bits & 16777216
+                or lex == 9 and bits & 8388608) \
+            and not auth
+    if base.endswith(("tion", "sion")):
+        if auth or bits & 262144 and lex == 4 \
+                and not bits & _PRIM_MOTION:
+            return False
+        if bits & _PRIM_MOTION and lex == 4 \
+                and not bits & 262144:
+            return True
+        if lex == 14:
+            return bool(bits & 140737488355328) \
+                and bool(bits & 281474976710656) \
+                and not bits & _ANY_AUTH2
+        return lex in (11, 20, 28) \
+            and not bits & _ANY_AUTH2 \
+            or base.endswith("sion") and lex == 15
+    if base.endswith("ship"):
+        if auth or _derivation_subject(base):
+            return False
+        if bits & (_PRIM_REL | _PRIM_GATHER | _PRIM_AID
+                   | _PRIM_CONCRETE):
+            return True
+        return lex in (15, 24, 26)
+    if base.endswith("ity"):
+        if auth:
+            return False
+        return bool(bits & _PRIM_GATHER) or lex == 7 \
+            or (lex == 26 and len(base) <= 7)
+    if base.endswith("ance"):
+        return not auth and lex in (3, 6, 7, 9)
+    if base.endswith("ence"):
+        return not auth and lex in (9, 26)
+    if base.endswith("ism"):
+        return not auth and lex in (4, 22, 3)
+    if base.endswith("al"):
+        return lex == 5
+    if base.endswith("ary"):
+        return not auth and not _derivation_subject(base) \
+            and lex in (10, 15, 17, 20, 21)
+    if base.endswith(("cy", "ry", "ny")):
+        if lex in (11, 13, 20, 21):
+            return True
+        return lex == 7 and not auth \
+            or lex == 14 and not bits & _PRIM_AUTH_STRONG
+    if base.endswith("ee"):
+        return lex in (13, 17)
+    if base.endswith("ing"):
+        return False
+    # kin / geology / sport / plant / food / concrete
+    # recorded legal face (mother / jasper / padel kin
+    # is unrecorded sport, judged in court compounds;
+    # warsaw / suitcase kin concrete primary)
+    if bits & 16384 and lex == 27 and not auth:
+        return True
+    if bits & (1024 | 32) or base in _BARE_DEVICE_HEADS \
+            or base in _POWERED_COMPOUND_HEADS \
+            or base.endswith(("er", "or")):
+        return False
+    if bits & (512 | 16384 | 65536 | 131072 | 524288):
+        return not auth
+    if bits & _PRIM_GATHER and not auth:
+        return True
+    if bits & _PRIM_REL and not auth:
+        return True
+    if lex in (14,) and bits & _PRIM_ORG \
+            and bits & 4194304 and not auth \
+            and not bits & _ANY_AUTH2:
+        return True
     return False
 
 
@@ -5127,22 +5272,9 @@ def _semantic_base(word: str, depth: int = 0) -> bool:
         return False
     if word == "corps":
         return True
-    if word in ("seesaw", "jigsaw", "instrument",
-                "ambulance", "testament", "vacation",
-                "population", "ordinary", "doormat",
-                "yearling", "fledgling"):
+    if _legal_evidence(word.rstrip("0123456789")):
         return False
     if word.endswith("ing") and not word.endswith("ling"):
-        return False
-    bare0 = word.rstrip("0123456789")
-    if bare0 != word and bare0 in (
-            "instrument", "ambulance", "testament",
-            "vacation", "population", "ordinary", "doormat",
-            "yearling", "fledgling", "university",
-            "township", "salary", "boundary",
-            "summary", "vocabulary", "mortuary",
-            "obituary", "friendship", "community",
-            "charity", "gallery", "company", "agency"):
         return False
     if _derivation_subject(word):
         return True
@@ -5213,8 +5345,15 @@ def _semantic_subject_name(key: str) -> bool:
                 return False
             if joined0 not in ("seesaw", "suitcase", "mootcourt") \
                     and _semantic_base(segments[-1]) \
-                    and (segments[0] in _ENERGY_BARE_MODIFIERS
+                    and (_energy_modifier(segments[0])
                          or _bits(segments[0]) & 1024):
+                return True
+            if segments[-1] == "code" and _semantic_base(
+                    "".join(segments[:-1])) and "".join(
+                    segments[:-1]).endswith(
+                        ("ment", "tion", "sion", "ship",
+                         "ism", "ice", "cession", "truce",
+                         "cutter", "saw", "driver")):
                 return True
             return False
         segments = segments[:-1]
@@ -5240,9 +5379,8 @@ def _semantic_subject_name(key: str) -> bool:
             and not _word_form(joined):
         head = segments[-1]
         if _semantic_base(head):
-            if head == "court" and segments[0] in (
-                    "bocce", "croquet", "padel", "futsal",
-                    "moot", "tennis", "basketball", "food", "volleyball", "clay"):
+            if head == "court" and _court_legal_mod(
+                    segments[0]):
                 return False
             return True
     return False
@@ -5261,57 +5399,57 @@ def _semantic_legal_name(key: str) -> bool:
     segments = [s for s in segments if s]
     tail = "key"
     if len(segments) == 1:
-        if segments[0].endswith("key") \
-                and len(segments[0]) > 5:
-            base = segments[0][:-3]
-        else:
+        base = None
+        for t in ("count", "code", "name", "key"):
+            if segments[0].endswith(t) \
+                    and len(segments[0]) > len(t) + 2:
+                base = segments[0][:-len(t)]
+                tail = t
+                break
+        if base is None:
             return False
-    elif _fixed_point_candidates(segments[-1]) & {"key", "code", "name"}:
+    elif _fixed_point_candidates(segments[-1]) & {
+            "key", "code", "name", "count"}:
         tail = segments[-1].rstrip("0123456789")
         base = "".join(segments[:-1])
     else:
         return False
+    numbered = bool(re.search(r"\d", key))
     base = re.sub(r"\d+$", "", base)
+    if not base or base in _CRED_TAILS \
+            or base in _SUBJECT_QUALIFIERS \
+            or base in _CORE_SUBJECTS \
+            or base in _ACCESS_ROOTS \
+            or base in _ACCESS_DOMAIN_STEMS \
+            or base in _CORE_TAIL_NOUNS \
+            or base.endswith("api"):
+        return False
+    if numbered and base.endswith(
+            ("ory", "ery", "arium", "orium", "house",
+             "hall", "yard", "ium", "ate", "archy",
+             "acracy", "agogue", "hedral", "astery",
+             "ary", "iat", "cracy", "idge", "ing",
+             "dry", "vice", "tle", "er", "or")):
+        return False
+    if numbered and base in (
+            "department", "division", "branch", "zone",
+            "site", "factory", "office", "bank", "school",
+            "hospital", "company", "corporation",
+            "enterprise", "agency", "bureau",
+            "institution", "university", "college",
+            "clinic", "terminal", "relay", "repeater",
+            "extender"):
+        return False
+    if numbered and tail in ("key", "code") \
+            and _bits(base) & _PRIM_ORG \
+            and not base.endswith(
+                ("ship", "ity", "cy", "ry", "tion",
+                 "sion")):
+        return False
     if _semantic_base(base):
         return False
-    if base in ("elderly", "lordly", "generally",
-                "privately", "publicly", "worldly",
-                "motherly", "scholarly", "instrument",
-                "ambulance", "testament", "vacation",
-                "population", "ordinary", "doormat",
-                "yearling", "fledgling", "hatchling",
-                "seedling", "township",
-                "salary", "boundary",
-                "summary", "vocabulary",
-                "obituary", "friendship",
-                "community", "charity", "gallery",
-                "rotation",
-                "migration", "complement", "itinerary",
-                "commentary", "documentary", "cooperate",
-                "coordinate"):
-        # Numbered org/ary legal forms override only on
-        # code/name tails; key tail keeps legacy judgment
-        # (company2_key / sanctuary2_key kin).
-        if tail == "key" and any(c.isdigit() for c in key) \
-                and base in ("company", "sanctuary",
-                             "university", "agency"):
-            return False
+    if _legal_evidence(base):
         return True
-    if base.endswith(("cycling", "storytelling")):
-        return True
-    if base in ("mother", "father"):
-        return True
-    if base.endswith("court") and base[:-5] in (
-            "bocce", "croquet", "padel", "futsal", "moot",
-            "tennis", "basketball", "squash", "badminton",
-            "food", "volleyball", "clay"):
-        return True
-    if base in ("compliment", "teaching", "warsaw",
-                "padel", "futsal", "seesaw", "suitcase",
-                "jasper", "alabaster", "obsidian", "schist",
-                "scree", "instrument", "ambulance", "doormat"):
-        return True
-    # C2 tie forms (axes / houses kin).
     cands = _fixed_point_candidates(base)
     if base.endswith("s") and len(cands) >= 2 and any(
             _bits(c) & 128 for c in cands) and any(
@@ -5319,7 +5457,6 @@ def _semantic_legal_name(key: str) -> bool:
             and not any(_bits(c) & 256 for c in cands):
         return True
     return False
-
 
 def _key_is_credential_name(key: str, context: str = "assign",
                             value=None) -> bool:
