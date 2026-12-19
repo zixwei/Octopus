@@ -24,6 +24,10 @@ enum _ApprovalFilter { all, pending, granted, denied }
 /// 不得宣称「全部处理完了/暂无审批」——成员准入还未知 (B1)。
 enum _MembersState { loading, loaded, failed }
 
+// 批准成功相位: 短暂展示对勾+已批准, 供 AnimatedSwitcher 形变切换。
+// 空闲/处理中由 _decidingIds 表达, 不设未用枚举值 (analyze unused_field)。
+enum _ApprovePhase { success }
+
 class ApprovalsPage extends ConsumerStatefulWidget {
   const ApprovalsPage({super.key, this.eventStream});
 
@@ -60,6 +64,18 @@ class _ApprovalsPageState extends ConsumerState<ApprovalsPage> {
   bool _approvalsLoadedOnce = false;
   bool _approvalsStale = false;
   bool _membersStale = false;
+  // 一键批准进行中: 防重入 + 禁用单个按钮, 免得批内混入手动操作。
+  bool _bulkApproving = false;
+  int _bulkDone = 0;
+  int _bulkTotal = 0;
+  // 批准按钮动画相位: success 态短暂展示约 650ms 后清除。
+  final Map<String, _ApprovePhase> _approvePhase = <String, _ApprovePhase>{};
+  // 已生效的 always-allow 授权, 权限页展示并可撤销。
+  List<ApprovalGrant> _grants = <ApprovalGrant>[];
+  // 正在撤销的授权 id: 防重复点。
+  final Set<String> _revokingGrantIds = <String>{};
+  // 授权列表拉取失败标记 (M6): 显示陈旧提示, 不静默装空。
+  bool _grantsStale = false;
 
   // SSE 驱动刷新 (#yrqyzz); 仅在 SSE 断开超过 eventStreamFallbackAfter
   // 仍未恢复时启用 30s 降级轮询, UI 标"离线-轮询中", 恢复即停。
@@ -151,6 +167,7 @@ class _ApprovalsPageState extends ConsumerState<ApprovalsPage> {
         }
       });
       unawaited(_loadPendingMembers());
+      unawaited(_loadGrants());
       if (approvals.any((Approval a) => a.operation == _actionCardOperation)) {
         unawaited(_loadFleet());
       }
@@ -266,10 +283,33 @@ class _ApprovalsPageState extends ConsumerState<ApprovalsPage> {
     }
   }
 
+  // 一键批准唯一谓词 (B1): 只有例行 8 类动作可批量批准, 与
+  // always-allow 同一集合。操作卡/预算/工作流等 R-01 项必须逐项
+  // 审看, 绝不进一键批准。计数/标签/批量循环/按钮显隐全走此谓词。
+  // 精确集合成员判定: 拼写变体 (MCP.SEND_TASK 等) 不进批量,
+  // fail-safe; 后端对真实行做规范化, 无合法项损失。
+  bool _bulkEligible(Approval a) =>
+      a.status == 'pending' && _alwaysAllowOperations.contains(a.operation);
+
+  // 一键批准的 N: 只数可批量项 (不含 R-01, 不含待接入成员)。
+  int get _pendingApprovalCount => _approvals.where(_bulkEligible).length;
+
+  // 须逐项审看的待处理项数 (R-01 等), 按钮旁提示。
+  int get _individualReviewCount => _approvals
+      .where((Approval a) => a.status == 'pending' && !_bulkEligible(a))
+      .length;
+
   Future<void> _decide(Approval approval, bool approve) async {
-    if (_decidingIds.contains(approval.approvalId)) return;
-    final reason = await _promptReason(approve ? tr('批准审批') : tr('拒绝审批'));
-    if (reason == null || !mounted) return;
+    // 防重复点 + 一键批准进行中不允许手动插队。
+    if (_decidingIds.contains(approval.approvalId) || _bulkApproving) return;
+    // 批准不再弹原因框 (用户 2026-12-19 定: 审批不需要原因);
+    // 拒绝保留原因框, 拒绝理由对申请人更有价值。
+    String reason = '';
+    if (!approve) {
+      final String? input = await _promptReason(tr('拒绝审批'));
+      if (input == null || !mounted) return;
+      reason = input;
+    }
     setState(() => _decidingIds.add(approval.approvalId));
     try {
       final client = ref.read(apiClientProvider);
@@ -277,6 +317,14 @@ class _ApprovalsPageState extends ConsumerState<ApprovalsPage> {
           ? await client.approveApproval(approval.approvalId, reason)
           : await client.denyApproval(approval.approvalId, reason);
       if (!mounted) return;
+      if (approve) {
+        // 先播约 650ms 成功动画 (对勾+已批准), 再把行更新为已批准,
+        // 让用户确认点击生效, 免得行立刻变化把动画截断。
+        setState(() =>
+            _approvePhase[approval.approvalId] = _ApprovePhase.success);
+        await Future<void>.delayed(const Duration(milliseconds: 650));
+        if (!mounted) return;
+      }
       // 成功即时更新本行+提示, 不只靠 SSE 事件 (事件漏收曾表现为
       // 点了确认无反应); 再静默全量刷新对齐徽标与待接入成员。
       setState(() {
@@ -315,9 +363,217 @@ class _ApprovalsPageState extends ConsumerState<ApprovalsPage> {
       }
     } finally {
       if (mounted) {
-        setState(() => _decidingIds.remove(approval.approvalId));
+        setState(() {
+          _decidingIds.remove(approval.approvalId);
+          _approvePhase.remove(approval.approvalId);
+        });
       }
     }
+  }
+
+
+  // 一键批准: 顺序批准全部可批量例行审批 (B1 谓词), 不弹框;
+  // R-01 项不碰。单项失败不中断整批, 失败项留在待处理。
+  Future<void> _approveAll() async {
+    if (_bulkApproving) return;
+    final List<Approval> pending = _approvals.where(_bulkEligible).toList();
+    if (pending.isEmpty) return;
+    setState(() {
+      _bulkApproving = true;
+      _bulkDone = 0;
+      _bulkTotal = pending.length;
+    });
+    final client = ref.read(apiClientProvider);
+    int ok = 0;
+    final List<String> failed = <String>[];
+    for (final Approval approval in pending) {
+      if (!mounted) return;
+      setState(() => _decidingIds.add(approval.approvalId));
+      try {
+        final Approval updated =
+            await client.approveApproval(approval.approvalId, '');
+        if (!mounted) return;
+        setState(() {
+          _approvals = _approvals
+              .map((Approval a) =>
+                  a.approvalId == updated.approvalId ? updated : a)
+              .toList();
+        });
+        ok++;
+      } catch (_) {
+        // 单项失败 (含超时结果未知): 不中断整批, 如实计数并保留卡片。
+        // M5: 失败项带申请人+短 id, 同名动作可区分。
+        failed.add('${approval.operation} · ${approval.requestedBy} · '
+            '${approval.approvalId.length > 8 ? approval.approvalId.substring(0, 8) : approval.approvalId}');
+      } finally {
+        if (mounted) {
+          setState(() {
+            _decidingIds.remove(approval.approvalId);
+            _bulkDone++;
+          });
+        }
+      }
+    }
+    if (!mounted) return;
+    setState(() => _bulkApproving = false);
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(failed.isEmpty
+            ? trf('已全部批准 {0} 项', <Object?>[ok])
+            : trf('已批准 {0} 项, 失败 {1} 项: {2}',
+                <Object?>[ok, failed.length, failed.join(', ')])),
+      ),
+    );
+    unawaited(_load(silent: true));
+  }
+
+  // always-allow 授权列表: 拉取失败不打断主流程, 但标陈旧 (M6),
+  // 页面提示列表可能不是最新, 不静默装空误导撤销判断。
+  Future<void> _loadGrants() async {
+    try {
+      final List<ApprovalGrant> grants =
+          await ref.read(apiClientProvider).listApprovalGrants();
+      if (!mounted) return;
+      setState(() {
+        _grants = grants;
+        _grantsStale = false;
+      });
+    } catch (_) {
+      if (!mounted) return;
+      setState(() => _grantsStale = true);
+    }
+  }
+
+  // 始终允许: 批准这一项, 并给同一申请人+同一动作类型设持久授权,
+  // 以后同类申请自动放行; 权限页授权列表里可撤销。
+  Future<void> _alwaysAllow(Approval approval) async {
+    if (_decidingIds.contains(approval.approvalId) || _bulkApproving) return;
+    setState(() => _decidingIds.add(approval.approvalId));
+    try {
+      final Approval updated = await ref
+          .read(apiClientProvider)
+          .alwaysAllowApproval(approval.approvalId);
+      if (!mounted) return;
+      setState(() =>
+          _approvePhase[approval.approvalId] = _ApprovePhase.success);
+      await Future<void>.delayed(const Duration(milliseconds: 650));
+      if (!mounted) return;
+      setState(() {
+        _approvals = _approvals
+            .map((Approval a) =>
+                a.approvalId == updated.approvalId ? updated : a)
+            .toList();
+      });
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(trf('已设为始终允许: {0} 的 {1}',
+              <Object?>[approval.requestedBy, approval.operation])),
+        ),
+      );
+      unawaited(_loadGrants());
+      unawaited(_load(silent: true));
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+              e is ApiException ? e.message : tr('设置始终允许失败')),
+        ),
+      );
+    } finally {
+      if (mounted) {
+        setState(() {
+          _decidingIds.remove(approval.approvalId);
+          _approvePhase.remove(approval.approvalId);
+        });
+      }
+    }
+  }
+
+  Future<void> _revokeGrant(ApprovalGrant grant) async {
+    if (_revokingGrantIds.contains(grant.grantId)) return;
+    setState(() => _revokingGrantIds.add(grant.grantId));
+    try {
+      await ref.read(apiClientProvider).revokeApprovalGrant(grant.grantId);
+      if (!mounted) return;
+      setState(() =>
+          _grants = _grants.where((g) => g.grantId != grant.grantId).toList());
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(trf('已撤销始终允许: {0} 的 {1}',
+              <Object?>[grant.requestedBy, grant.operation])),
+        ),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(e is ApiException ? e.message : tr('撤销失败')),
+        ),
+      );
+    } finally {
+      if (mounted) {
+        setState(() => _revokingGrantIds.remove(grant.grantId));
+      }
+    }
+  }
+
+  // 与后端 ALWAYS_ALLOW_OPERATIONS 对齐: 只有例行消息/状态动作可
+  // 始终允许, 操作卡/预算/工作流/花钱删除类不出现此按钮。
+  static const Set<String> _alwaysAllowOperations = <String>{
+    'rest.send_task',
+    'rest.group_send',
+    'rest.post_blackboard',
+    'rest.update_task_status',
+    'mcp.send_task',
+    'mcp.group_send',
+    'mcp.post_blackboard',
+    'mcp.update_task_status',
+  };
+
+  Widget _buildGrantsCard(ThemeData theme) {
+    return Card(
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(AppRadius.md),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.all(AppSpacing.md),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: <Widget>[
+            Text(tr('始终允许'), style: theme.textTheme.titleMedium),
+            const SizedBox(height: AppSpacing.xs),
+            Text(
+              tr('以下申请人+动作以后自动放行, 不限目标与内容, 不再逐项批准。撤销后恢复审批。'),
+              style: theme.textTheme.bodySmall,
+            ),
+            for (final ApprovalGrant grant in _grants)
+              Row(
+                children: <Widget>[
+                  Expanded(
+                    child: Text(
+                        trf('{0} · {1}',
+                            <Object?>[grant.requestedBy, grant.operation]),
+                        style: theme.textTheme.bodyMedium),
+                  ),
+                  TextButton(
+                    onPressed: _revokingGrantIds.contains(grant.grantId)
+                        ? null
+                        : () => _revokeGrant(grant),
+                    child: _revokingGrantIds.contains(grant.grantId)
+                        ? const SizedBox(
+                            width: 14,
+                            height: 14,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          )
+                        : Text(tr('撤销')),
+                  ),
+                ],
+              ),
+          ],
+        ),
+      ),
+    );
   }
 
   Future<String?> _promptReason(String title) async {
@@ -560,6 +816,45 @@ class _ApprovalsPageState extends ConsumerState<ApprovalsPage> {
                   Text(tr('离线-轮询中'), style: theme.textTheme.labelMedium),
               ],
             ),
+            if (_pendingApprovalCount > 0) ...[
+              const SizedBox(height: AppSpacing.sm),
+              FilledButton.tonal(
+                onPressed: _bulkApproving ? null : _approveAll,
+                child: _bulkApproving
+                    ? Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: <Widget>[
+                          const SizedBox(
+                            width: 16,
+                            height: 16,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          ),
+                          const SizedBox(width: AppSpacing.sm),
+                          Text(trf('批准中 {0}/{1}',
+                              <Object?>[_bulkDone, _bulkTotal])),
+                        ],
+                      )
+                    : Text(trf(
+                        '一键批准 ({0})', <Object?>[_pendingApprovalCount])),
+              ),
+            ],
+            if (_individualReviewCount > 0) ...[
+              const SizedBox(height: AppSpacing.xs),
+              Text(
+                trf('另有 {0} 项须逐项审看, 不在一键批准内',
+                    <Object?>[_individualReviewCount]),
+                style: theme.textTheme.bodySmall,
+              ),
+            ],
+            if (_grantsStale) ...[
+              const SizedBox(height: AppSpacing.xs),
+              Text(tr('始终允许列表没拉到, 可能不是最新'),
+                  style: theme.textTheme.bodySmall),
+            ],
+            if (_grants.isNotEmpty) ...[
+              const SizedBox(height: AppSpacing.sm),
+              _buildGrantsCard(theme),
+            ],
             const SizedBox(height: AppSpacing.md),
             Expanded(child: _buildBody(theme, items)),
           ],
@@ -711,28 +1006,68 @@ class _ApprovalsPageState extends ConsumerState<ApprovalsPage> {
               Row(
                 mainAxisAlignment: MainAxisAlignment.end,
                 children: [
-                  if (_decidingIds.contains(approval.approvalId)) ...[
-                    const SizedBox(
-                      width: 16,
-                      height: 16,
-                      child: CircularProgressIndicator(strokeWidth: 2),
-                    ),
-                    const SizedBox(width: AppSpacing.sm),
-                    Text(tr('处理中…'), style: theme.textTheme.bodySmall),
-                    const SizedBox(width: AppSpacing.sm),
-                  ],
                   OutlinedButton(
-                    onPressed: _decidingIds.contains(approval.approvalId)
-                        ? null
-                        : () => _decide(approval, false),
+                    onPressed:
+                        (_decidingIds.contains(approval.approvalId) ||
+                                _bulkApproving)
+                            ? null
+                            : () => _decide(approval, false),
                     child: Text(tr('拒绝')),
                   ),
+                  if (_alwaysAllowOperations
+                      .contains(approval.operation)) ...[
+                    const SizedBox(width: AppSpacing.sm),
+                    OutlinedButton(
+                      onPressed:
+                          (_decidingIds.contains(approval.approvalId) ||
+                                  _bulkApproving)
+                              ? null
+                              : () => _alwaysAllow(approval),
+                      child: Text(tr('始终允许')),
+                    ),
+                  ],
                   const SizedBox(width: AppSpacing.sm),
-                  FilledButton(
-                    onPressed: _decidingIds.contains(approval.approvalId)
-                        ? null
-                        : () => _decide(approval, true),
-                    child: Text(tr('批准')),
+                  // 批准按钮形变: 批准 -> 处理中…(转圈) -> 已批准(对勾),
+                  // AnimatedSwitcher 过渡, 让用户确认点击生效。
+                  AnimatedSwitcher(
+                    duration: const Duration(milliseconds: 200),
+                    child: _approvePhase[approval.approvalId] ==
+                            _ApprovePhase.success
+                        ? FilledButton(
+                            key: const ValueKey<String>('approved'),
+                            onPressed: null,
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: <Widget>[
+                                const Icon(Icons.check, size: 18),
+                                const SizedBox(width: AppSpacing.sm),
+                                Text(tr('已批准')),
+                              ],
+                            ),
+                          )
+                        : FilledButton(
+                            key: const ValueKey<String>('decide'),
+                            onPressed:
+                                (_decidingIds.contains(approval.approvalId) ||
+                                        _bulkApproving)
+                                    ? null
+                                    : () => _decide(approval, true),
+                            child: _decidingIds.contains(approval.approvalId)
+                                ? Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: <Widget>[
+                                      const SizedBox(
+                                        width: 16,
+                                        height: 16,
+                                        child: CircularProgressIndicator(
+                                            strokeWidth: 2),
+                                      ),
+                                      const SizedBox(width: AppSpacing.sm),
+                                      Text(tr('处理中…')),
+                                    ],
+                                  )
+                                : Text(tr('批准')),
+                          ),
                   ),
                 ],
               ),

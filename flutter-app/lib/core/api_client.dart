@@ -1060,6 +1060,35 @@ class ApiClient {
     return Approval.fromJson(data);
   }
 
+  /// 始终允许: 批准这一项并给同一申请人+动作类型设持久授权。
+  Future<Approval> alwaysAllowApproval(String approvalId) async {
+    final Map<String, dynamic> data = await post(
+      '/approvals/${_enc(approvalId)}/always-allow',
+      data: <String, dynamic>{},
+    );
+    return Approval.fromJson(asJsonMap(data['approval']));
+  }
+
+  /// 始终允许授权列表。老 Hub 没有这条路由 (404) 时返回空,
+  /// 权限页照常显示其余内容。
+  Future<List<ApprovalGrant>> listApprovalGrants() async {
+    try {
+      final Map<String, dynamic> data = await get('/approval-grants');
+      final List<dynamic> grants =
+          data['grants'] is List ? data['grants'] as List<dynamic> : <dynamic>[];
+      return grants
+          .map((dynamic item) => ApprovalGrant.fromJson(asJsonMap(item)))
+          .toList();
+    } on ApiException catch (e) {
+      if (e.statusCode == 404) return <ApprovalGrant>[];
+      rethrow;
+    }
+  }
+
+  Future<void> revokeApprovalGrant(String grantId) async {
+    await delete('/approval-grants/${_enc(grantId)}');
+  }
+
   /// P0 舰队协调: 心跳表、租约、待审任务、操作卡 (GET /fleet/board)。
   /// 老 Hub 没有这条路由 (404) 时返回空板, 页面照常显示其余内容。
   Future<FleetBoard> getFleetBoard() async {

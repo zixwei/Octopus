@@ -1698,6 +1698,36 @@ class Approval {
       };
 }
 
+/// 始终允许授权: 某申请人+某动作类型以后自动放行, 可撤销。
+class ApprovalGrant {
+  const ApprovalGrant({
+    required this.grantId,
+    this.tenantId = '',
+    this.requestedBy = '',
+    this.operation = '',
+    this.createdBy = '',
+    this.createdAt,
+  });
+
+  final String grantId;
+  final String tenantId;
+  final String requestedBy;
+  final String operation;
+  final String createdBy;
+  final DateTime? createdAt;
+
+  factory ApprovalGrant.fromJson(Map<String, dynamic> json) {
+    return ApprovalGrant(
+      grantId: readString(json, 'grant_id') ?? '',
+      tenantId: readString(json, 'tenant_id') ?? '',
+      requestedBy: readString(json, 'requested_by') ?? '',
+      operation: readString(json, 'operation') ?? '',
+      createdBy: readString(json, 'created_by') ?? '',
+      createdAt: _parseDateTime(json['created_at']),
+    );
+  }
+}
+
 /// 租户预算摘要 (GET /budgets/{tenant_id}: 金额一律整数分, 未设限额时 limit/remaining 为 null)。
 class BudgetSummary {
   const BudgetSummary({

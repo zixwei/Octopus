@@ -153,6 +153,15 @@ CREATE TABLE IF NOT EXISTS approvals (
     decided_at TEXT,
     reviewer_agent_id TEXT
 );
+CREATE TABLE IF NOT EXISTS approval_grants (
+    grant_id TEXT PRIMARY KEY,
+    tenant_id TEXT NOT NULL,
+    requested_by TEXT NOT NULL,
+    operation TEXT NOT NULL,
+    created_by TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    UNIQUE(tenant_id, requested_by, operation)
+);
 CREATE TABLE IF NOT EXISTS tasks (
     task_id TEXT PRIMARY KEY,
     tenant_id TEXT NOT NULL,
@@ -2726,6 +2735,48 @@ def list_approvals(tenant_id=None):
                 (tenant_id,),
             ).fetchall()
         return [dict(r) for r in rows]
+
+
+def insert_approval_grant(grant_id, tenant_id, requested_by, operation,
+                          created_by, created_at):
+    """Create a standing "always allow" grant. INSERT OR IGNORE keeps the
+    UNIQUE(tenant_id, requested_by, operation) constraint from raising;
+    the existing row wins and is returned."""
+    with connect() as conn:
+        conn.execute(
+            "INSERT OR IGNORE INTO approval_grants "
+            "(grant_id, tenant_id, requested_by, operation, created_by, "
+            " created_at) VALUES (?, ?, ?, ?, ?, ?)",
+            (grant_id, tenant_id, requested_by, operation, created_by,
+             created_at))
+    return get_approval_grant(tenant_id, requested_by, operation)
+
+
+def list_approval_grants(tenant_id):
+    with connect() as conn:
+        rows = conn.execute(
+            "SELECT * FROM approval_grants WHERE tenant_id = ? "
+            "ORDER BY created_at",
+            (tenant_id,)).fetchall()
+        return [dict(r) for r in rows]
+
+
+def get_approval_grant(tenant_id, requested_by, operation):
+    with connect() as conn:
+        row = conn.execute(
+            "SELECT * FROM approval_grants WHERE tenant_id = ? "
+            "AND requested_by = ? AND operation = ?",
+            (tenant_id, requested_by, operation)).fetchone()
+        return dict(row) if row is not None else None
+
+
+def delete_approval_grant(grant_id, tenant_id):
+    with connect() as conn:
+        cur = conn.execute(
+            "DELETE FROM approval_grants WHERE grant_id = ? "
+            "AND tenant_id = ?",
+            (grant_id, tenant_id))
+        return cur.rowcount > 0
 
 
 def set_approval_decision(approval_id, status, decided_by, decided_at, reason, tenant_id=None):
