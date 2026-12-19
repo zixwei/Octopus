@@ -17,6 +17,7 @@ import 'package:window_manager/window_manager.dart';
 import 'core/api_client.dart';
 import 'core/account_profile.dart';
 import 'core/auth_store.dart';
+import 'core/badge_refresh.dart';
 import 'core/connect_instruction.dart';
 import 'core/connectable_agents.dart';
 import 'core/embedded_hub.dart';
@@ -36,6 +37,7 @@ import 'pages/skillpedia_page.dart';
 import 'pages/workspace_hubs.dart';
 import 'theme/app_theme.dart';
 import 'widgets/app_top_bar.dart';
+import 'widgets/nav_badge.dart';
 import 'widgets/password_field.dart';
 import 'widgets/window_controls.dart';
 import 'core/l10n.dart';
@@ -1195,7 +1197,12 @@ class _MainShellState extends ConsumerState<MainShell> {
   StreamSubscription<EventStreamStatus>? _statusSub;
   EventStreamStatus _status = EventStreamStatus.connecting;
   Timer? _approvalDebounce;
+  Timer? _badgeDebounce;
   int _pendingCount = 0;
+  int _unreadCount = 0;
+  int _taskCount = 0;
+  final BadgeRefreshGate _badgeGate = BadgeRefreshGate();
+  final BadgeRefreshGate _approvalGate = BadgeRefreshGate();
   Set<String>? _seenPending;
 
   final UpdateService _updates = UpdateService();
@@ -1245,8 +1252,10 @@ class _MainShellState extends ConsumerState<MainShell> {
         _selectedIndex = 0;
     }
     notificationNavTarget.addListener(_onNotificationNav);
+    badgeRefreshSignal.addListener(_onBadgeRefreshRequested);
     _connectStream();
     _refreshApprovals();
+    _refreshBadges();
     _updates.addListener(_onUpdateChanged);
     unawaited(_updates.check(autoDownload: appPrefs.value['autoUpdate'] == true));
     // 长开不重启也要查 (#jfkinx): 旧逻辑只在启动查一次, manifest
@@ -1266,10 +1275,12 @@ class _MainShellState extends ConsumerState<MainShell> {
   @override
   void dispose() {
     notificationNavTarget.removeListener(_onNotificationNav);
+    badgeRefreshSignal.removeListener(_onBadgeRefreshRequested);
     embeddedHub.removeListener(_onEmbeddedHubChanged);
     _updates.removeListener(_onUpdateChanged);
     _updateTimer?.cancel();
     _approvalDebounce?.cancel();
+    _badgeDebounce?.cancel();
     unawaited(_eventSub?.cancel());
     unawaited(_statusSub?.cancel());
     unawaited(_stream?.dispose());
@@ -1299,14 +1310,36 @@ class _MainShellState extends ConsumerState<MainShell> {
       _embeddedHubUrl = url;
       _connectStream();
       _refreshApprovals();
+      _refreshBadges();
     }
   }
 
   void _onNotificationNav() {
     final int? target = notificationNavTarget.value;
     if (target == null || !mounted) return;
-    setState(() => _selectedIndex = target);
+    _selectNav(target);
     notificationNavTarget.value = null;
+  }
+
+  /// 本地变更成功后壳层统一刷新 (#340 B1-R2): ApiClient 共享层
+  /// 发 badgeRefreshSignal, 同页不切页角标也对齐; 防抖合并
+  /// 连续变更 (批量/连点), 与 SSE 路径共用同一防抖计时器。
+  void _onBadgeRefreshRequested() {
+    if (!mounted) return;
+    _badgeDebounce?.cancel();
+    _badgeDebounce = Timer(const Duration(milliseconds: 300), () {
+      if (!mounted) return;
+      _refreshBadges();
+      _refreshApprovals();
+    });
+  }
+
+  /// 导航切换刷新角标: 本地 markRead/markUnread/归档/删除不发
+  /// SSE 事件, 切页时对齐计数作兜底, 不挂旧数。
+  void _selectNav(int index) {
+    setState(() => _selectedIndex = index);
+    _refreshBadges();
+    _refreshApprovals();
   }
 
   void _connectStream() {
@@ -1324,6 +1357,12 @@ class _MainShellState extends ConsumerState<MainShell> {
 
   void _onEvent(HubEvent event) {
     ref.read(apiClientProvider).invalidateGetCache();
+    // 侧栏角标实时刷新: 触发集与 agents 页未读刷新同源
+    // (badgeRefreshOnEvent, 含 approval./fleet.)。
+    if (badgeRefreshOnEvent(event.type)) {
+      _badgeDebounce?.cancel();
+      _badgeDebounce = Timer(const Duration(milliseconds: 300), _refreshBadges);
+    }
     if (event.type.startsWith('approval.') || event.type == 'resync') {
       _approvalDebounce?.cancel();
       _approvalDebounce = Timer(const Duration(milliseconds: 300), () {
@@ -1342,8 +1381,10 @@ class _MainShellState extends ConsumerState<MainShell> {
 
   /// 角标 = GET /approvals 里 pending 条数; 新出现的 pending 在后台时弹系统通知。
   Future<void> _refreshApprovals({bool notify = false}) async {
+    final int generation = _approvalGate.begin();
     try {
       final List<Approval> list = await ref.read(apiClientProvider).listApprovals();
+      if (!_approvalGate.accept(generation)) return;
       final List<Approval> pending =
           list.where((Approval a) => a.status == 'pending').toList();
       final Set<String> ids = pending.map((Approval a) => a.approvalId).toSet();
@@ -1360,6 +1401,33 @@ class _MainShellState extends ConsumerState<MainShell> {
       // 角标拉取失败: 保留旧值, 不弹错。
     }
   }
+
+  /// 侧栏角标计数: 工作台 = 未读总数 (/inbox/unread total),
+  /// 任务 = 未归档 submitted+working, 权限 = pending 审批
+  /// (见 _refreshApprovals)。拉取失败保留旧值, 不弹错。
+  Future<void> _refreshBadges() async {
+    final int generation = _badgeGate.begin();
+    final ApiClient api = ref.read(apiClientProvider);
+    try {
+      final Map<String, dynamic> unread = await api.getUnread();
+      if (mounted && _badgeGate.accept(generation)) {
+        setState(() => _unreadCount = unreadTotalCount(unread));
+      }
+    } catch (_) {}
+    try {
+      final List<TaskItem> tasks = await api.listTasks();
+      if (mounted && _badgeGate.accept(generation)) {
+        setState(() => _taskCount = activeTaskCount(tasks));
+      }
+    } catch (_) {}
+  }
+
+  int _badgeCountFor(int index) => switch (index) {
+        0 => _unreadCount,
+        1 => _taskCount,
+        _approvalsNavIndex => _pendingCount,
+        _ => 0,
+      };
 
   /// 只在应用最小化或挂后台时弹 (§4.13); "仅在空闲时通知" 按"窗口未聚焦"判定。
   Future<void> _notify(String title, String body, String payload) async {
@@ -1547,10 +1615,10 @@ class _MainShellState extends ConsumerState<MainShell> {
                                   _assetsInitialTab == 1
                               ? AppColors.accent
                               : null,
-                          onPressed: () => setState(() {
-                            _selectedIndex = 4;
+                          onPressed: () {
                             _assetsInitialTab = 1;
-                          }),
+                            _selectNav(4);
+                          },
                           icon: const Icon(Icons.menu_book_outlined),
                         ),
                         IconButton(
@@ -1577,20 +1645,18 @@ class _MainShellState extends ConsumerState<MainShell> {
                       minWidth: 92,
                       backgroundColor: Colors.transparent,
                       selectedIndex: _selectedIndex,
-                      onDestinationSelected: (int i) =>
-                          setState(() => _selectedIndex = i),
+                      onDestinationSelected: _selectNav,
                       labelType: NavigationRailLabelType.all,
                       destinations: <NavigationRailDestination>[
                         for (int i = 0; i < _entries.length; i++)
                           NavigationRailDestination(
-                            icon: i == _approvalsNavIndex && _pendingCount > 0
-                                ? Badge(
-                                    backgroundColor: AppColors.accent,
-                                    textColor: Colors.white,
-                                    label: Text('$_pendingCount'),
-                                    child: _navIcon(_entries[i]),
-                                  )
-                                : _navIcon(_entries[i]),
+                            // 未读/待办/待批准: 图标右上角小标计数
+                            // (2026-12-19 用户定), 0 隐藏, 99+ 封顶,
+                            // 深色灰标 / 浅色红标 (见 NavCountBadge)。
+                            icon: NavCountBadge(
+                              count: _badgeCountFor(i),
+                              child: _navIcon(_entries[i]),
+                            ),
                             label: Text(_entries[i].label,
                                 maxLines: 1, overflow: TextOverflow.ellipsis),
                           ),
