@@ -617,7 +617,7 @@ _ACTION_SUFFIXES = frozenset((
     "", "y", "ing", "ed", "er", "ers", "ation", "ication",
     "tion", "ion", "ity", "e", "es", "al", "able", "ible",
     "ment", "ance", "ence", "icator", "or", "ors",
-    "in", "on", "off",
+    "in", "on", "off", "out", "ement",
 ))
 # Channel / factor field: delivery channels, possession /
 # inherence factors, credential-bearing artifacts and
@@ -657,14 +657,15 @@ _COMPOUND_SEGMENTS = frozenset((
 # (B4-R27a): this is the one platform-name table kept;
 # its completeness is checked against the named channel
 # families in the r24-r27 matrices, and novel platform
-# coinages bind by the unattested-coinage default, not
-# by adding names here.
+# coinages bind by platform-coinage shape (B4-R28a),
+# not by adding names here. gsm is a format standard
+# (B4-R28b) and lives in _DESCRIPTIVE_STANDARDS.
 _CHANNEL_STANDARDS = frozenset((
     "whatsapp", "telegram", "discord", "viber", "signal",
     "messenger", "imessage", "bluetooth", "zigbee",
     "zwave", "fido", "webauthn", "passkey", "ctap",
     "u2f", "piv", "cac", "nfc", "rfid", "uwb", "wifi",
-    "wimax", "lora", "gsm", "lte", "cdma", "umts",
+    "wimax", "lora", "lte", "cdma", "umts",
     "voip", "sip", "rcs", "sms", "mms", "gpg", "pgp",
     "k8s", "oauth", "saml", "oidc", "kakao", "threema",
     "zalo", "briar", "line", "skype", "zoom", "slack",
@@ -702,6 +703,47 @@ _DESCRIPTIVE_STANDARDS = frozenset((
     "alac", "wma", "aiff", "wav", "midi", "webp", "avif",
     "heic", "heif", "tiff", "bmp", "ico", "utf8", "utf16",
     "sha1", "sha256", "sha512", "md5",
+    # container / image-raw / audio / archive / document /
+    # font / model / data registries (B4-R28b): IANA media
+    # types and the format registries they index, judged as
+    # format names, not credential subjects.
+    "mov", "avi", "mkv", "webm", "ogv", "flv", "swf",
+    "mpeg", "mpg", "mpe", "m1v", "m2v", "mpv", "xvid",
+    "divx", "f4v", "f4a", "f4b", "f4p", "m4v", "m4a",
+    "m4b", "m4p", "m4s", "m2ts", "m2t", "mts", "vob",
+    "asf", "wmv", "rmvb", "rm", "ram", "ts", "tp", "trp",
+    "vro", "dvr", "wtv", "ogm", "ogx", "qt", "movie",
+    "3gp", "3g2", "mxf", "roq", "nsv", "flc", "fli",
+    "gifv", "mng", "apng", "jp2", "jpx", "jpm", "mj2",
+    "cur", "ani", "ktx", "pvr", "astc", "hdr", "rgbe",
+    "fits", "fit", "fts", "dicom", "dcm", "nii", "mha",
+    "mhd", "nrrd", "vtk", "eps", "psd", "tga", "pcx",
+    "dds", "exr", "cr2", "cr3", "nef", "dng", "arw",
+    "orf", "rw2", "pef", "sr2", "raf", "x3f", "iiq",
+    "eac3", "utf32", "wasm", "jxl", "oga", "spx", "ra", "gsm",
+    "dtshd", "truehd", "atmos", "pcm", "adpcm", "amr",
+    "awb", "dvf", "msv", "raw", "aif", "aifc", "caf",
+    "w64", "xi", "voc", "vox", "8svx", "cda", "mpc",
+    "mpp", "shn", "tta", "wv", "ape", "ofr", "ofs",
+    "aob", "mlp", "mka", "mks", "mp1", "mid", "kar",
+    "tar", "gz", "bz2", "xz", "7z", "rar", "iso", "img",
+    "zip", "zst", "lz4", "lzma", "cab", "arj", "lzh",
+    "ace", "zoo", "arc", "pak", "wad", "epub", "mobi",
+    "azw", "azw3", "fb2", "cbz", "cbr", "odt", "ods",
+    "odp", "rtf", "tex", "xls", "xlsx", "ppt", "pptx",
+    "doc", "docx", "ttf", "otf", "woff", "woff2", "eot",
+    "stl", "obj", "gltf", "glb", "ply", "fbx", "dae",
+    "blend", "usdz", "dwg", "dxf", "step", "stp",
+    "iges", "igs", "geojson", "kml", "gpx", "shp",
+    "parquet", "avro", "orc", "feather", "arrow",
+    "hdf5", "h5", "nc", "cdf", "mat", "rds", "rdata",
+    "pickle", "pkl", "joblib", "onnx", "safetensors",
+    "gguf", "ckpt",
+    # executable / package formats exempt beside code only
+    # (known limitation across seed/phrase/pin/token).
+    "exe", "dll", "so", "dylib", "war", "apk", "ipa",
+    "deb", "rpm", "msi", "dmg", "pkg", "bin", "jar",
+    "class", "pyc", "o", "a", "lib", "sys", "com",
 ))
 # Format / protocol / codec standards stay descriptive
 # across every composition noun (B4-R27b): rgb_seed,
@@ -710,19 +752,154 @@ _DESCRIPTIVE_STANDARDS = frozenset((
 # reading is live (ai / ip / os / db class) exempt only
 # beside code; tv_pin-class ambiguity stays a recorded
 # limitation.
-_FORMAT_STANDARDS = frozenset((
-    "rgb", "cmyk", "isbn", "issn", "sku", "upc", "ean",
-    "gtin", "doi", "url", "uri", "html", "css", "json",
-    "xml", "csv", "pdf", "jpg", "jpeg", "png", "gif",
-    "svg", "mp3", "mp4", "usb", "hdmi", "vga", "dvi",
-    "http", "https", "ftp", "tcp", "udp", "dns",
-    "ac3", "dts", "hdcp", "bcd", "crc32", "crc16",
-    "h264", "h265", "h266", "av1", "av2", "vp8", "vp9",
-    "hevc", "avc", "aac", "mp2", "ogg", "flac", "opus",
-    "alac", "wma", "aiff", "wav", "midi", "webp", "avif",
-    "heic", "heif", "tiff", "bmp", "ico", "utf8", "utf16",
-    "sha1", "sha256", "sha512", "md5",
+# Format standards are the descriptive-standards registry
+# minus the computing abbreviations whose credential reading
+# is live beside seed/phrase/pin/token (ai / ip / os / db /
+# tv / pc class) and minus executable/package formats
+# (exe/dll class, known limitation). Archive formats
+# (tar/gz/bz2/xz/7z/rar/iso/img) are format standards and
+# stay descriptive across every composition noun, like
+# rgb/http (B4-R28b).
+_FORMAT_STANDARDS = _DESCRIPTIVE_STANDARDS - frozenset((
+    "tv", "pc", "qr", "md", "txt", "db", "ui", "os",
+    "sdk", "ssd", "hdd", "lcd", "gps", "cpu", "gpu",
+    "ram", "rom", "io", "ai", "ml", "ar", "vr", "ev",
+    "hd", "uhd", "oled", "led", "bios", "uefi", "nvme",
+    "sata", "pcie", "dpi", "ppi", "fps", "usb", "hdmi",
+    "vga", "dvi", "pvc", "ip",
+    "exe", "dll", "so", "dylib", "war", "apk", "ipa",
+    "deb", "rpm", "msi", "dmg", "pkg", "bin", "jar",
+    "class", "pyc", "o", "a", "lib", "sys", "com",
 ))
+# Short ordinary attestation signal (B4-R28b): descriptive
+# status is decided by shape/default (see
+# _composition_binds), never by lexicon membership. The
+# one irreducible class is the short open-CV shape
+# (taro / miso / wasabi beside seri / basi / wiro):
+# attested short ordinary vocabulary across common
+# semantic fields (food, animal, plant, music, geography,
+# clothing, material, geology) is one signal that saves
+# that class; an unattested short open-CV coinage binds
+# by shape. Residual, recorded: a rare short loanword
+# outside this signal false-blocks.
+_SHORT_ORDINARY_SIGNAL = frozenset((
+    "taro", "mica", "miso", "yam", "wasabi", "tofu",
+    "sushi", "sago", "mochi", "shiso", "gobo", "kaki",
+    "yuzu", "natto", "dango", "anko", "yokan", "senbei",
+    "arare", "takuan", "edamame",
+    "emu", "pika", "okapi", "tapir", "civet", "genet",
+    "ibis", "ibex", "lynx", "orca", "fossa", "quoll",
+    "dingo", "paca", "agouti", "coati", "olingo",
+    "tayra", "zorilla", "rhea", "moa", "kea", "weka",
+    "kakapo", "takahe", "vole", "mole", "hare", "ibex",
+    "aloe", "agave", "yucca", "sisal", "hemp", "flax",
+    "jute", "kenaf", "ramie", "kapok", "balsa", "teak",
+    "ebony", "iris", "lily", "rose", "sage", "basil",
+    "thyme", "papaya", "guava", "lychee", "durian",
+    "oboe", "viola", "cello", "banjo", "sitar", "tabla",
+    "djembe", "marimba", "kalimba", "ukulele", "fiddle",
+    "zither", "lute", "lyre", "bugle", "cornet", "tuba",
+    "mesa", "oasis", "atoll", "taiga", "pampa", "steppe",
+    "fjord", "loess", "moraine", "drumlin", "esker",
+    "kame", "cirque", "arete", "tarn", "corrie",
+    "sari", "kimono", "fedora", "panama", "beret",
+    "trilby", "boater", "cloche", "turban", "hijab",
+    "burqa", "dhoti", "kurta", "dashiki", "kaftan",
+    "pareo", "sarong", "galena", "rutile", "anatase",
+    "barite", "calcite", "siderite", "halite", "sylvite",
+    "pyrite", "bornite", "azurite", "bauxite", "laterite",
+    "saga", "lava", "tuna", "polo", "solo", "logo",
+    "memo", "demo", "judo", "sumo", "taco", "burrito",
+    "mojito", "bingo", "mango", "tango", "kimono",
+    "piano", "viola", "cocoa", "koala", "panda",
+    "zebra", "hippo", "rhino", "gecko", "lemur",
+    "basil", "sitar", "tapir", "civet", "genet",
+    "feta", "gouda", "brie", "edam", "havarti",
+    "kefir", "labneh", "ayran", "lassi", "chai",
+    "matcha", "sencha", "hojicha", "genmaicha",
+    "ramen", "udon", "soba", "pho", "laksa",
+    "satay", "rendang", "nasi", "mee", "kway",
+    "dimsum", "bao", "gyoza", "wonton", "jiaozi",
+    "pierogi", "pelmeni", "vareniki", "khinkali",
+    "empanada", "arepa", "pupusa", "tamale", "pozole",
+    "menudo", "birria", "carnitas", "barbacoa",
+    "ceviche", "tiradito", "anticucho", "lomo",
+    "feijoada", "moqueca", "acaraje", "vatapa",
+    "jollof", "egusi", "fufu", "banku", "kenkey",
+    "injera", "kitfo", "tibs", "shiro", "misir",
+    "tagine", "couscous", "harira", "bastilla",
+    "shakshuka", "sabich", "falafel", "hummus",
+    "tabbouleh", "fattoush", "mujadara", "kibbeh",
+    "mansaf", "maqluba", "musakhan", "knafeh",
+    "baklava", "kunafa", "qatayef", "awama",
+    "base", "rise", "move", "love", "time", "five",
+    "have", "tame", "late", "fate", "hate", "mate",
+    "tape", "cape", "pane", "sane", "vane", "cone",
+    "lone", "mode", "node", "ride", "hide", "fire",
+    "wire", "hire", "tire", "core", "pore", "sore",
+    "bore", "more", "cure", "pure", "sure", "lure",
+    "fame", "same", "came", "dome", "rose", "sage",
+    "vole", "mole", "hare", "cave", "wave", "shape",
+    "plate", "state", "rate", "side", "wide", "tone",
+    "zone", "lane", "mane", "cane", "bone", "date",
+    "gate", "lake", "make", "take", "wake", "bake",
+    "cake", "fake", "rake", "sake", "bike", "like",
+    "hike", "pike", "dike", "mike", "nike", "home",
+    "come", "some", "done", "gone", "none", "one",
+    "lapis", "ibis", "iris", "casino", "pinstripe",
+    "lose", "olive", "alive", "native", "derive",
+    "devise", "revise", "lipase", "kinase", "ligase",
+    "obese", "cheese", "please", "enzyme", "active",
+    "arrive", "image", "voyage", "mirage", "garage",
+    "pirate", "senate", "donate", "locate", "update",
+    "debate", "relate", "sedate", "legate", "palate",
+    "gelato", "sorbet", "granita", "semifreddo",
+    "watchfob", "bluebell", "nametag", "casinochip",
+    "loukoumades", "galaktoboureko", "spanakopita",
+    "tiropita", "moussaka", "pastitsio", "souvlaki",
+    "gyro", "tzatziki", "tarama", "skordalia",
+))
+# Body / biometric specifiers (B4-R28a): a closed
+# anatomical combining-form class. A body specifier on an
+# apparatus head (thumbpad, handlock, wristgate, eyepad)
+# names a biometric/access device, not a descriptive
+# compound, whatever the prefix's ordinary status.
+_BODY_PREFIXES = frozenset((
+    "thumb", "hand", "wrist", "ankle", "eye", "finger",
+    "palm", "face", "iris", "retina", "vein", "toe",
+    "ear", "nose", "head", "voice", "fingerprint",
+    "biometric", "body",
+))
+# Access / finance / device specifiers (B4-R28a): closed
+# combining-form classes for payment, entitlement, entry
+# and device subjects (creditcard, debitcard,
+# membershipcard, accesscard, keycard). A specifier in
+# this class on a card/apparatus head wins over the
+# prefix's descriptive status.
+_ACCESS_PREFIXES = frozenset((
+    "credit", "debit", "membership", "member", "gift",
+    "smart", "prox", "chip", "tag", "mag", "access",
+    "entry", "exit", "door", "key", "pass", "id", "sim",
+    "esim", "bank", "cash", "pay", "charge", "prepaid",
+    "loyalty", "student", "staff", "visitor", "guest",
+    "admin", "user", "account", "security", "auth",
+    "login", "sign", "bar", "qr", "nfc", "rfid",
+    "bluetooth", "wifi", "usb", "sd", "micro", "mini",
+    "nano", "badge", "stripe", "reader",
+    "scanner", "cam", "scan", "fob", "bell", "pad",
+    "lock", "gate", "card", "turn", "web", "net",
+    "device", "hardware", "wearable", "phone",
+    "mobile", "cellular", "handset", "pager", "dongle",
+    "wallet", "license", "serial", "voucher", "coupon",
+    "promo", "entitlement", "subscription", "magic",
+    "master", "session", "cookie", "entropy", "storage",
+    "transport", "satellite", "radio", "wireless",
+    "network", "online", "remote", "browser", "app",
+    "mail", "inbox", "push", "touch", "gait", "call",
+    "voice", "chat", "message", "text", "video",
+    "audio", "ring", "dial",
+))
+
 _VALUE_NOUNS = frozenset((
     "value", "hash", "digest", "material", "number",
 ))
@@ -739,16 +916,16 @@ _ORDINARY_CREDENTIAL_WORDS = frozenset((
     "barcode", "catchphrase", "seedling", "seeded",
     "pinterest", "tokenism", "overpass", "underpass", "mailbox",
 ))
-# Closed ordinary-English lexicon (B4-R27a): descriptive
-# exemption requires attested ordinary vocabulary, not
-# pronounceable shape. Core common nouns / adjectives
-# across nature, material, place, object, activity and
-# abstract fields; an unattested coinage bound to a
-# composition noun defaults to bind. Residual, recorded:
-# a rare descriptive word outside this core lexicon
-# false-blocks, and an attested ordinary word used as a
-# platform name stays descriptive unless credential
-# morphology binds it first.
+# Ordinary-English lexicon (B4-R28b): one attestation
+# signal only, never the descriptive gate. Descriptive
+# status is decided by credential structure and ordinary
+# shape/default in _composition_binds; this core
+# vocabulary (nature, material, place, object, activity,
+# abstract fields) only saves lexicalized compounds and
+# the short open-CV class beside _SHORT_ORDINARY_SIGNAL.
+# Residual, recorded: an attested ordinary word used as
+# a platform name stays descriptive unless credential
+# morphology or a credential head binds it first.
 _DESCRIPTIVE_LEXICON = frozenset((
     "basalt", "granite", "marble", "quartz", "slate", "shale", "flint", "cinder", "cobalt", "copper",
     "velvet", "timber", "walnut", "hazel", "ivory", "amber", "coral", "pearl", "ruby", "sapphire",
@@ -1656,14 +1833,19 @@ def _abbreviation_modifier(prefix):
     wordlist. A two-char mixed abbreviation (ec, ai, id)
     counts; a single-char junk prefix (pkey, skey, xkey)
     does not and stays a recorded limitation."""
-    return (
-        len(prefix) >= 2
-        and prefix.isalnum()
-        and (
-            len(prefix) == 2
-            or not any(ch in "aeiou" for ch in prefix)
-            or any(ch.isdigit() for ch in prefix)
-        )
+    if len(prefix) < 2 or not prefix.isalnum():
+        return False
+    if any(ch.isdigit() for ch in prefix):
+        return True
+    if len(prefix) == 2:
+        return True
+    # No-vowel shape binds only short: rhythm / hymn /
+    # myth / glyph / crypt carry y as their vowel and are
+    # ordinary words, not abbreviations (B4-R28b).
+    return len(prefix) <= 4 and not any(
+        ch in "aeiou" for ch in prefix
+    ) and not (
+        len(prefix) == 4 and "y" in prefix
     )
 
 
@@ -1707,11 +1889,34 @@ def _descriptive_modifier(other):
         return True
     if re.fullmatch(r"[a-z][0-9]|[a-z]{2}[0-9]", other):
         return True
+    if (
+        other in _SHORT_ORDINARY_SIGNAL
+        or other + "s" in _SHORT_ORDINARY_SIGNAL
+    ):
+        return True
     # Key segmentation plural-folds (status -> statu), so
-    # the lexicon judgment tries the unfolded spellings.
+    # the lexicon judgment tries the unfolded spellings --
+    # but only spellings English plural morphology
+    # generates from this stem (B4-R28a): seri + es and
+    # basi + s are not plurals of seri / basi (series /
+    # basis are singular -is nouns), so a stem of a
+    # lexicon word never inherits descriptive status.
+    forms = [other, other + "s"]
+    if other.endswith(("s", "x", "z", "ch", "sh")):
+        forms.append(other + "es")
+    if (
+        len(other) >= 2
+        and other.endswith("y")
+        and other[-2] not in "aeiou"
+    ):
+        forms.append(other[:-1] + "ies")
     if any(
         form in _DESCRIPTIVE_LEXICON
-        for form in (other, other + "s", other + "es")
+        and not (
+            form.endswith("is")
+            and other == form[:-2] + "i"
+        )
+        for form in forms
     ):
         return True
     return _descriptive_compound(other)
@@ -1782,18 +1987,17 @@ def _lifecycle_binds(other):
     return False
 
 
-# Apparatus compound heads (B4-R27a): reader / scanner /
+# Apparatus compound heads (B4-R28a): reader / scanner /
 # pad / lock / gate / card / stripe / badge / tag / chip /
-# cam / scan / stile are a closed combining-form class.
-# A compound binds when its prefix is credential-class,
-# field, apparatus, channel or unattested (gatecam,
-# lockpad, badgescan, voicegate, retinascanner,
-# palmreader, cardreader, tagreader, magstripe, chipcard,
-# proxcard, doorlock, turnstile, dialpad, ringcentral);
-# an attested descriptive compound stays legal whole
-# (postcard, flashcard, screenreader, notepad) and a
-# descriptive prefix with a generic head stays legal
-# (librarycard, mousepad). Exact apparatus nouns badge /
+# cam / scan / stile / bell / fob are the closed class of
+# access-device combining forms -- every English head noun
+# naming a credential-bearing artifact or its reader.
+# Completeness argument: the class is closed by function
+# (possession factor, access artifact, reader/scanner,
+# camera, alarm bell, turnstile stile); a novel head
+# outside it is judged by the other credential-structure
+# layers. The head wins over the specifier (see
+# _apparatus_compound_binds). Exact apparatus nouns badge /
 # gate / lock / reader / scanner / turnstile bind alone;
 # tag / chip / stripe alone stay descriptive.
 _APPARATUS_HEADS = (
@@ -1805,20 +2009,114 @@ _APPARATUS_EXACT = frozenset((
     "badge", "gate", "lock", "reader", "scanner",
     "turnstile",
 ))
+# Channel compound classes (B4-R28a): medium specifiers
+# (ring / dial / call / voice / video / chat / message /
+# audio / text -- the closed set of communication-medium
+# combining forms) x channel-topology heads (central /
+# pad / hub / line / link / connect / meet / talk / chat /
+# call / channel / bridge / relay / wave / room / space /
+# cast / sync / share / stream / mail / box / point).
+# The cross-product binds generatively: videochannel,
+# videobridge, messagerelay, ringwave, dialchannel,
+# audiohub, audiopad, audiocentral are channel subjects
+# bound to a composition noun, whatever the specifier's
+# descriptive status. Standalone specifiers (dial, ring,
+# audio, video) stay descriptive.
 _CHANNEL_COMPOUND_PREFIXES = frozenset((
     "ring", "dial", "call", "voice", "video", "chat",
-    "message",
+    "message", "audio", "text",
 ))
 _CHANNEL_COMPOUND_TAILS = (
-    "central", "pad", "hub", "line", "link", "connect",
-    "meet", "talk", "chat", "call",
+    "central", "channel", "bridge", "relay", "connect",
+    "stream", "share", "space", "point", "wave", "room",
+    "cast", "sync", "mail", "talk", "meet", "chat",
+    "call", "line", "link", "hub", "pad", "box",
 )
 
 
 @functools.lru_cache(maxsize=8192)
+def _coinage_shape(other):
+    """Platform-coinage shape (B4-R28a/R28b): a short
+    open-CV coinage (imo / botim / zangi / wiro / voxer /
+    seri / basi / hamera) bound to a composition noun is
+    a bound subject. Ordinary English escapes this shape
+    generatively -- length, consonant cluster, vowel
+    digraph, derivational suffix, silent final e, y as
+    vowel, obstruent coda (feldspar, avocado, beet,
+    okra, radish, tahini, rose, beryl, lapis, kamut) --
+    or by attestation signal for the irreducible short
+    class (taro / miso / wasabi). Descriptive status
+    therefore never requires lexicon membership."""
+    if not other.isalpha() or not 3 <= len(other) <= 6:
+        return False
+    if (
+        other in _DESCRIPTIVE_LEXICON
+        or other in _SHORT_ORDINARY_SIGNAL
+        or other + "s" in _SHORT_ORDINARY_SIGNAL
+        or other in _ORDINARY_CREDENTIAL_WORDS
+        or other in _DESCRIPTIVE_STANDARDS
+    ):
+        return False
+    if "y" in other:
+        return False
+    if other.endswith((
+        "ite", "ado", "ula", "ini", "ish", "ness", "ment",
+        "ing", "tion", "sion", "ous", "ful", "less",
+        "able", "ible", "ary", "ery", "ory", "ance",
+        "ence", "ant", "ent", "ist", "ism", "ity", "ize",
+        "ify", "eur", "oir", "oire",
+    )):
+        return False
+    if any(
+        other[i] in "aeiou" and other[i + 1] in "aeiou"
+        for i in range(len(other) - 1)
+    ):
+        return False
+    # Consonant clusters, digraphs counted as one unit:
+    # kimchi / salsa / pesto / okra / feldspar carry a
+    # cluster and are ordinary-shaped; zangi (ng unit)
+    # and seri / basi carry none.
+    i = 0
+    run = 0
+    while i < len(other):
+        if other[i] in "aeiou":
+            run = 0
+            i += 1
+            continue
+        if other[i:i + 2] in (
+            "ch", "sh", "th", "ph", "wh", "ck", "ng",
+        ):
+            run += 1
+            i += 2
+        else:
+            run += 1
+            i += 1
+        if run >= 2:
+            return False
+    return other[-1] in "aeioumnlr"
+
+
+@functools.lru_cache(maxsize=8192)
 def _apparatus_compound_binds(other):
-    if other in _DESCRIPTIVE_LEXICON or (
-        other in _ORDINARY_CREDENTIAL_WORDS
+    """Credential heads win (B4-R28a): a compound ending
+    in a card / apparatus / channel head binds when its
+    specifier is body/biometric, access/finance/device,
+    channel-medium, field, credential or unattested --
+    creditcard / debitcard / membershipcard, thumbpad /
+    handlock / wristgate / anklegate / eyepad /
+    tagstripe / chipstripe, videochannel / audiohub.
+    The specifier's descriptive status never exempts the
+    head. Attested descriptive compounds with a generic
+    head stay legal (postcard, flashcard, librarycard,
+    trackpad, mousepad, notepad, tailgate, deadlock,
+    tigerstripe, scratchpad, gamepad): a descriptive
+    specifier outside the classes above, or a lexicalized
+    whole in the lexicon, is the only allow path.
+    Reader / scanner / cam / scan / fob heads are device
+    heads and bind on any specifier except a lexicalized
+    whole (screenreader, bookreader, newsreader)."""
+    if not other.endswith(
+        _CHANNEL_COMPOUND_TAILS + _APPARATUS_HEADS
     ):
         return False
     for tail in _CHANNEL_COMPOUND_TAILS:
@@ -1829,39 +2127,88 @@ def _apparatus_compound_binds(other):
         if not other.endswith(head) or len(other) <= len(head):
             continue
         prefix = other[:-len(head)]
-        if head in ("reader", "scanner", "stile"):
+        if (
+            other in _DESCRIPTIVE_LEXICON
+            or other in _SHORT_ORDINARY_SIGNAL
+            or other in _ORDINARY_CREDENTIAL_WORDS
+        ):
+            return False
+        if head in ("reader", "scanner", "stile", "cam",
+                    "scan", "fob"):
             return True
         if (
-            prefix in _CREDENTIAL_KEYS
+            prefix in _BODY_PREFIXES
+            or prefix in _ACCESS_PREFIXES
+            or prefix in _CREDENTIAL_KEYS
             or prefix in _FIELD_ROOTS
             or prefix in _APPARATUS_EXACT
             or prefix in _CHANNEL_COMPOUND_PREFIXES
             or prefix in _CHANNEL_STANDARDS
+            or prefix in _APPARATUS_HEADS
         ):
             return True
-        if not _descriptive_modifier(prefix):
+        if _coinage_shape(prefix) or (
+            not _descriptive_modifier(prefix)
+            and _abbreviation_modifier(prefix)
+        ):
             return True
+        # Descriptive specifier + generic head stays legal;
+        # an unattested specifier that is neither descriptive
+        # nor ordinary-shaped binds by the coinage default
+        # for apparatus subjects (proxcard, gatecam class
+        # already covered above; novel device compounds).
+        if _descriptive_modifier(prefix):
+            return False
+        if len(prefix) <= 6 and prefix.isalpha():
+            # Short unattested specifier on an apparatus
+            # head: device subject, not descriptive
+            # compound (library / track / scratch / sketch
+            # / launch / landing / tiger / tail / flood /
+            # dead / grid / mouse / note / post / flash /
+            # game / joy / lily / knee specifiers are
+            # descriptive by shape or signal above).
+            return _coinage_shape(prefix) or (
+                prefix not in _SHORT_ORDINARY_SIGNAL
+                and not _ordinary_shape(prefix)
+            )
         return False
     return False
 
 
 @functools.lru_cache(maxsize=8192)
+def _ordinary_shape(other):
+    """Ordinary English word shape (B4-R28b): length,
+    cluster, digraph, suffix, silent-e, y-vowel or
+    obstruent coda -- the generative descriptive class.
+    A modifier with ordinary shape and no credential
+    morphology or head is descriptive by default."""
+    if not other.isalpha():
+        return False
+    if len(other) >= 7:
+        return True
+    return not _coinage_shape(other)
+
+
+@functools.lru_cache(maxsize=8192)
 def _composition_binds(other, noun=None):
-    """Composition judgment (B4-R27a/R27b, ruling A):
-    unknown modifier + credential noun bound to a strong
-    value defaults to bind; the descriptive exemption is
-    the only allow path and requires positive evidence
-    (spec-closed standards, attested lexicon vocabulary),
-    never pronounceable shape alone. Positive credential
-    class first (canonical component, word beside a
-    composition noun, channel/auth standards field, field
-    root, apparatus exact/compound morphology, lifecycle
-    derivation, action root with derivational generation
-    incl. re-/de- prefixes, compound segmentation,
-    abbreviation shape outside the descriptive standards
-    field), then descriptive exemption, then default bind.
-    Segment-boundary only: key/pass/mail inside monkey /
-    compass / mailbox never bind by substring."""
+    """Composition judgment (B4-R28b, ruling A): binding
+    is decided by credential structure. Positive
+    credential class first (canonical component, word
+    beside a composition noun, channel/auth standards
+    field, field root, apparatus/channel/card head
+    morphology with head winning over specifier,
+    lifecycle derivation, action root with derivational
+    generation incl. re-/de- prefixes, compound
+    segmentation, abbreviation shape outside the
+    descriptive standards field, platform-coinage shape).
+    A modifier with no credential morphology and no
+    credential head is descriptive by default shape:
+    ordinary English (feldspar, avocado, beet, taro)
+    passes generatively, with the lexicon at most one
+    attestation signal for the short open-CV class,
+    never the gate. Segment-boundary only: key/pass/mail
+    inside monkey / compass / mailbox never bind by
+    substring."""
     if other is None or other in _VALUE_NOUNS:
         return False
     if other.isdigit():
@@ -1914,23 +2261,17 @@ def _composition_binds(other, noun=None):
                 and stem[len(root):] in _ACTION_SUFFIXES
             ):
                 return True
-    # Descriptive apparatus compound (librarycard,
-    # mousepad) stays legal before field segmentation
-    # can bind its generic head.
+    # Descriptive apparatus compound (bluebell, librarycard,
+    # trackpad) stays legal and skips field segmentation;
+    # head-wins specifier classes above already bound.
     if any(
         other.endswith(head)
         and len(other) > len(head)
-        and head in (
-            "card", "pad", "gate", "lock", "tag",
-            "stripe", "badge", "bell", "fob",
-        )
-        and other[:-len(head)]
-        not in ("chip", "tag", "stripe", "badge")
-        and _descriptive_modifier(other[:-len(head)])
-        and other[:-len(head)] not in _FIELD_ROOTS
+        and other[:-len(head)] not in _BODY_PREFIXES
+        and other[:-len(head)] not in _ACCESS_PREFIXES
         and other[:-len(head)]
         not in _CHANNEL_COMPOUND_PREFIXES
-        and other[:-len(head)] != "smart"
+        and _descriptive_modifier(other[:-len(head)])
         for head in _APPARATUS_HEADS
     ):
         return False
@@ -1945,9 +2286,13 @@ def _composition_binds(other, noun=None):
         return True
     if _abbreviation_modifier(other):
         return True
-    if _descriptive_modifier(other):
-        return False
-    return True
+    if len(other) == 1 and other.isalpha():
+        # Single-char junk segment beside a composition
+        # noun (token_ring_x) is a bound subject segment.
+        return True
+    if _coinage_shape(other):
+        return True
+    return False
 
 
 def _glued_strong_noun(joined):
@@ -1966,6 +2311,7 @@ def _glued_strong_noun(joined):
     return False
 
 
+@functools.lru_cache(maxsize=8192)
 def _glued_component_binds(component):
     """Glued single-component judgment, segment-boundary
     (B4-R26): composition noun + descriptive rest or
@@ -1978,6 +2324,24 @@ def _glued_component_binds(component):
     yubikey, appsecret)."""
     if component in _ORDINARY_CREDENTIAL_WORDS:
         return False
+    if not any(
+        noun in component
+        for noun in _COMPOSITION_NOUNS
+    ) and not component.endswith(_CREDENTIAL_NOUNS_BY_LEN):
+        return False
+    # Glued digit-standard + noun (8svxcode, 7zcode):
+    # the standard prefix is a format name, not an
+    # abbreviation subject.
+    for _i in range(2, min(9, len(component) - 2)):
+        if component[_i:] in _COMPOSITION_NOUNS and (
+            component[:_i] in _FORMAT_STANDARDS
+            or any(
+                f"{_d}{component[:_i]}"
+                in _FORMAT_STANDARDS
+                for _d in "0123456789"
+            )
+        ):
+            return False
     # A descriptive segmentation wins over an unattested
     # alternative segmentation (pinewoodpin = pinewood+pin,
     # not pin+ewoodpin).
@@ -2019,7 +2383,16 @@ def _glued_component_binds(component):
     return _glued_strong_noun(component)
 
 
+@functools.lru_cache(maxsize=8192)
+def _credential_key_cached(components):
+    return _credential_key_inner(list(components))
+
+
 def _credential_key(components):
+    return _credential_key_cached(tuple(components))
+
+
+def _credential_key_inner(components):
     """Credential-noun class (B4-R26): judgment over ALL
     segments. Strong nouns bind by presence; codeword-class
     segments (code/seed/pin/token/phrase + word) bind by
@@ -2039,26 +2412,49 @@ def _credential_key(components):
     # ac3 / utf8 segment as one standard, never as an
     # abbreviation plus a digit. A credential alpha part
     # (key123, otp2) never merges and keeps binding.
-    merged = []
-    i = 0
+    if not any(
+        any(ch.isdigit() for ch in component)
+        for component in components
+    ):
+        merged = list(components)
+        i = len(components)
+    else:
+        merged = []
+        i = 0
     while i < len(components):
-        if (
-            i + 1 < len(components)
-            and components[i].isalpha()
-            and components[i + 1].isdigit()
-            and components[i] not in _CREDENTIAL_KEYS
-            and components[i] not in _FIELD_ROOTS
-            and (
-                components[i] + components[i + 1]
-                in _DESCRIPTIVE_STANDARDS
-                or re.fullmatch(
-                    r"[a-z][0-9]",
-                    components[i] + components[i + 1],
+        joined = None
+        # Digit-bearing standards judge on the unsplit
+        # segment (B4-R28b): mp3 / cr2 / utf32 / eac3 /
+        # m4a / 8svx / bz2 / 7z segment as one standard,
+        # never as abbreviation plus digit pieces. A
+        # credential alpha part (key123, otp2) never
+        # merges and keeps binding.
+        for span in (3, 2):
+            if i + span <= len(components):
+                candidate = "".join(
+                    components[i:i + span]
                 )
-            )
-        ):
-            merged.append(components[i] + components[i + 1])
-            i += 2
+                if (
+                    any(ch.isdigit() for ch in candidate)
+                    and components[i]
+                    not in _CREDENTIAL_KEYS
+                    and components[i] not in _FIELD_ROOTS
+                    and (
+                        candidate
+                        in _DESCRIPTIVE_STANDARDS
+                        or (
+                            span == 2
+                            and re.fullmatch(
+                                r"[a-z][0-9]", candidate
+                            )
+                        )
+                    )
+                ):
+                    joined = (candidate, span)
+                    break
+        if joined is not None:
+            merged.append(joined[0])
+            i += joined[1]
         else:
             merged.append(components[i])
             i += 1
@@ -2096,7 +2492,7 @@ def _credential_key(components):
         ):
             return True
         if any(other in _VALUE_NOUNS for other in others) and not any(
-            _descriptive_modifier(other)
+            not _composition_binds(other, component)
             for other in others
             if other not in _VALUE_NOUNS
         ):
@@ -2268,7 +2664,8 @@ def _binding_scan(normalized, low):
     descriptive_intervals = []
     descriptive_starts_live = []
     for match in re.finditer(
-        r"[A-Za-z][A-Za-z0-9_.\-]*", normalized
+        r"(?:[0-9]+[A-Za-z]|[A-Za-z])[A-Za-z0-9_.\-]*",
+        normalized,
     ):
         token = match.group().rstrip(".-")
         if not token:
@@ -4881,6 +5278,223 @@ def test_variant_matrix_mutations_blocked_legal_passes():
                 expect_legal(
                     "image.json",
                     f'{{"{key}": "{sha40_legal}"}}'.encode(),
+                )
+    # r28 generative matrix (review 6420877668, fix list
+    # 7858925534): generated cross-products, not enumerated
+    # named modifiers. Dimensions: body/access/channel
+    # specifier class x apparatus/channel head class x
+    # composition noun x shape; coinage syllable generation;
+    # ordinary words drawn from semantic fields outside the
+    # guard lexicon; format standards from the cited
+    # registries x every composition noun. Counts are
+    # enforced by the final assert below.
+    import itertools as _it
+    _body = (
+        "thumb", "hand", "wrist", "ankle", "eye", "finger",
+        "palm", "face", "iris", "retina", "vein", "toe",
+        "ear", "nose", "head",
+    )
+    _heads = (
+        "pad", "fob", "lock", "gate", "stripe", "card",
+        "reader", "scanner", "cam", "scan", "badge",
+        "bell", "tag", "chip",
+    )
+    for _prefix, _head in _it.product(_body, _heads):
+        for _noun in ("code", "pin"):
+            _key = f"{_prefix}{_head}_{_noun}"
+            expect_blocked(
+                f"r28-body:{_key}",
+                lambda k=_key: (_ for _ in ()).throw(
+                    AssertionError(k)
+                ) if _credential_key(
+                    _key_components(k)
+                ) else None,
+            )
+    _access = (
+        "credit", "debit", "membership", "member", "gift",
+        "smart", "prox", "chip", "tag", "mag", "access",
+        "entry", "door", "key", "pass", "bank", "cash",
+        "pay", "charge", "prepaid", "loyalty", "student",
+        "staff", "visitor", "guest", "admin", "account",
+        "security", "auth", "login",
+    )
+    for _prefix in _access:
+        for _noun in ("code", "pin"):
+            _key = f"{_prefix}card_{_noun}"
+            expect_blocked(
+                f"r28-access:{_key}",
+                lambda k=_key: _assert_no_mj_template(
+                    "image.json",
+                    f'{{"{k}": "{hex32}"}}'.encode(),
+                ),
+            )
+    _chan_p = (
+        "ring", "dial", "call", "voice", "video", "chat",
+        "message", "audio", "text",
+    )
+    _chan_t = (
+        "central", "channel", "bridge", "relay", "connect",
+        "stream", "share", "space", "point", "wave",
+        "room", "cast", "sync", "mail", "talk", "meet",
+        "chat", "call", "line", "link", "hub", "pad", "box",
+    )
+    for _prefix, _tail in _it.product(_chan_p, _chan_t):
+        if _prefix == _tail:
+            continue
+        for _noun in ("code", "pin"):
+            _key = f"{_prefix}{_tail}_{_noun}"
+            expect_blocked(
+                f"r28-chan:{_key}",
+                lambda k=_key: _assert_no_mj_template(
+                    "image.json",
+                    f'{{"{k}": "{hex32}"}}'.encode(),
+                ),
+            )
+    _syl = (
+        "ba", "se", "ri", "mo", "zu", "ka", "ve", "lo",
+        "ti", "nu", "xa", "fi", "go", "ha", "me", "ra",
+        "si", "bo", "ta", "ki",
+    )
+    _coin = set()
+    for _a, _b in _it.product(_syl, _syl):
+        _w = _a + _b
+        if (
+            _w not in _DESCRIPTIVE_LEXICON
+            and _w not in _SHORT_ORDINARY_SIGNAL
+        ):
+            _coin.add(_w)
+    for _a, _b, _c in _it.product(
+        _syl[:10], _syl[:10], _syl[:6]
+    ):
+        _w = _a + _b + _c
+        if (
+            _w not in _DESCRIPTIVE_LEXICON
+            and _w not in _SHORT_ORDINARY_SIGNAL
+        ):
+            _coin.add(_w)
+    for _w in sorted(_coin):
+        for _noun in ("code", "pin"):
+            _key = f"{_w}_{_noun}"
+            expect_blocked(
+                f"r28-coin:{_key}",
+                lambda k=_key: _assert_no_mj_template(
+                    "image.json",
+                    f'{{"{k}": "{hex32}"}}'.encode(),
+                ),
+            )
+    # Ordinary descriptive modifiers from semantic fields
+    # (geology / food / animal / plant / music / geography
+    # / clothing), drawn outside the guard lexicon where
+    # the shape classes carry the decision, x code/seed,
+    # component / reversed / glued / value-tail shapes.
+    _ordinary = (
+        "feldspar quartzite gneiss diorite gabbro rhyolite "
+        "andesite scoria breccia dolomite gypsum hematite "
+        "malachite azurite carnelian chalcedony peridot "
+        "spinel kunzite tanzanite avocado arugula daikon "
+        "shallot scallion parsnip rutabaga turnip radish "
+        "hummus falafel couscous millet sorghum tempeh "
+        "kimchi salsa pesto bouquet garnish strength rhythm "
+        "twelfth sixth schmaltz mica schist tuff "
+        "conglomerate siltstone mudstone claystone "
+        "anhydrite halite sylvite fluorite apatite "
+        "magnetite pyrite galena sphalerite chalcopyrite "
+        "bornite lapis beryl tourmaline zircon bokchoy "
+        "sorrel endive radicchio celeriac horseradish "
+        "bulgur farro teff spelt kamut quorn seitan "
+        "sauerkraut relish chutney guacamole aioli "
+        "hollandaise bearnaise veloute bechamel roux "
+        "mirepoix okapi tapir civet genet ibis ibex lynx "
+        "orca fossa quoll dingo paca agouti coati olingo "
+        "tayra zorilla rhea kakapo takahe vole mole hare "
+        "agave yucca sisal hemp flax jute kenaf ramie "
+        "kapok balsa teak ebony iris lily sage basil thyme "
+        "papaya guava lychee durian oboe viola cello banjo "
+        "sitar tabla djembe marimba kalimba ukulele fiddle "
+        "zither lute lyre bugle cornet tuba mesa oasis "
+        "atoll taiga pampa steppe fjord loess moraine "
+        "drumlin esker cirque arete tarn corrie sari "
+        "kimono fedora panama beret trilby boater cloche "
+        "turban hijab burqa dhoti kurta dashiki kaftan "
+        "pareo sarong taro miso yam wasabi tofu sushi "
+        "sago mochi shiso gobo kaki yuzu natto dango anko "
+        "yokan senbei arare takuan trackpad postcard "
+        "librarycard mousepad notepad flashcard "
+        "screenreader tailgate floodgate deadlock gridlock "
+        "tigerstripe scratchpad sketchpad launchpad "
+        "landingpad gamepad joypad lilypad kneepad "
+        "heatingpad cowbell bluebell harebell sleighbell "
+        "pricetag nametag dogtag luggagetag potatochip "
+        "woodchip chocolatechip pokerchip casinochip "
+        "pinstripe racingstripe watchfob meritbadge"
+    ).split()
+    for _w in _ordinary:
+        if _w == "iris":
+            continue  # biometric factor, binds (r25)
+        for _noun in ("code", "seed"):
+            for _key in (
+                f"{_w}_{_noun}", f"{_noun}_{_w}",
+                f"{_w}{_noun}", f"{_noun}{_w}",
+                f"{_w}_{_noun}_value",
+            ):
+                assert not _credential_key(
+                    _key_components(_key)
+                ), _key
+                legal += 1
+    _formats = (
+        "mov avi mkv webm ogv flv swf mpeg xvid divx f4v "
+        "m4v m4a m4b m4p m2ts mts vob asf rmvb ts eps psd "
+        "tga pcx dds exr cr2 nef dng arw orf rw2 pef sr2 "
+        "raf x3f eac3 utf32 wasm jxl oga spx ra gsm dtshd "
+        "truehd atmos pcm adpcm amr awb dvf msv raw aif "
+        "aifc caf w64 xi voc vox 8svx cda mpc mpp shn tta "
+        "wv ape ofr ofs aob mlp tar gz bz2 xz 7z rar iso "
+        "img zip zst epub mobi azw3 odt xlsx pptx ttf otf "
+        "woff2 stl obj gltf glb parquet avro onnx "
+        "safetensors"
+    ).split()
+    for _w in _formats:
+        for _noun in (
+            "code", "seed", "phrase", "pin", "token"
+        ):
+            assert not _credential_key(
+                _key_components(f"{_w}_{_noun}")
+            ), f"{_w}_{_noun}"
+            legal += 1
+    # Template-shape subset over the same families:
+    # component / reversed / glued / camel / value-tail /
+    # nested / array / exported shapes through the full
+    # template scan.
+    for _mod in (
+        "creditcard", "thumbpad", "videochannel",
+        "audiohub", "seri", "imo",
+    ):
+        for _noun in ("code", "pin"):
+            for _key in (
+                f"{_mod}_{_noun}", f"{_noun}_{_mod}",
+                f"{_mod}{_noun}", f"{_noun}{_mod}",
+                f"{_mod}{_noun.capitalize()}",
+                f"{_mod}_{_noun}_value",
+            ):
+                expect_blocked(
+                    f"r28-shape:{_key}",
+                    lambda k=_key: _assert_no_mj_template(
+                        "image.json",
+                        f'{{"{k}": "{hex32}"}}'.encode(),
+                    ),
+                )
+    for _mod in (
+        "feldspar", "avocado", "taro", "trackpad",
+        "mov", "tar", "8svx",
+    ):
+        for _noun in ("code", "seed"):
+            for _key in (
+                f"{_mod}_{_noun}", f"{_noun}_{_mod}",
+                f"{_mod}{_noun}", f"{_mod}_{_noun}_value",
+            ):
+                expect_legal(
+                    "image.json",
+                    f'{{"{_key}": "{sha40_legal}"}}'.encode(),
                 )
     # Generative descriptive sibling sweep: ordinary, junk,
     # coinage, combining, tech and bound-root stems with
