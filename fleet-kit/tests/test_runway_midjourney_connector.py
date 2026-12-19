@@ -7019,7 +7019,7 @@ def _key_components(token):
         word = stripped
         if (
             len(word) > 3 and word.endswith("s")
-            and not word.endswith(("ss", "is", "us"))
+            and not word.endswith(("ss", "is", "us", "os"))
         ):
             word = word[:-1]
         if len(stripped) < len(token):
@@ -7033,7 +7033,7 @@ def _key_components(token):
             piece = piece.lower()
             if (
                 len(piece) > 3 and piece.endswith("s")
-                and not piece.endswith(("ss", "is", "us"))
+                and not piece.endswith(("ss", "is", "us", "os"))
             ):
                 piece = piece[:-1]
             components.append(piece)
@@ -7820,6 +7820,8 @@ def _category_pair_binds(other):
             other[len(_spec):] in _BIND_FINALS
         ):
             return True
+    if _descriptive_arch_split(other):
+        return False
     for segs in _segmentations(other):
         if len(segs) != 2:
             continue
@@ -7827,6 +7829,17 @@ def _category_pair_binds(other):
         if (
             spec in _NATURE_SPECIFIERS
             and final in _ARCHITECTURE_NOUNS
+        ):
+            continue
+        if (
+            len(spec) >= 4
+            and spec in _ATTESTED
+            and _descriptive_evidence(spec)
+            and not _person_shape(spec)
+            and not _arch_shape(spec)
+            and spec not in _CATEGORY_NO_CREDENTIAL
+            and final in _ATTESTED
+            and _arch_shape(final)
         ):
             continue
         if final in _WEAK_HEADS:
@@ -8348,6 +8361,38 @@ def _descriptive_cover(other):
             # Lexicalized architecture compound
             # (watchtower / lighthouse / watertower).
             return True
+        if (
+            len(spec) >= 4
+            and spec in _ATTESTED
+            and _descriptive_evidence(spec)
+            and not _person_shape(spec)
+            and not _arch_shape(spec)
+            and spec not in _CATEGORY_NO_CREDENTIAL
+            and final in _ATTESTED
+            and _arch_shape(final)
+        ):
+            # Descriptive + architecture compound
+            # (coral+garden class).
+            return True
+        if (
+            len(spec) >= 6
+            and spec in _ATTESTED
+            and _arch_shape(spec)
+            and final in _ATTESTED
+            and _descriptive_evidence(final)
+            and not _person_shape(final)
+            and final not in (
+                _ACCESS_SPECIFIERS
+                | _CHANNEL_SPECIFIERS
+                | _BIOMETRIC_SPECIFIERS
+                | _DEVICE_FINALS_R31
+                | _CREDENTIAL_KEYS
+                | _ANATOMY_FINALS
+            )
+        ):
+            # Architecture + descriptive final
+            # compound (pantheon+ash class).
+            return True
         if final not in _DESCRIPTIVE_FINALS:
             continue
         weak = final in _WEAK_HEADS
@@ -8491,6 +8536,27 @@ _PERSON_ROLE_NOUNS = frozenset((
 ))
 
 
+# Collective person nouns (B4-R38a): human groups
+# whose semantic primary sense is organization --
+# the oracle folds organization into the place bit,
+# so staff / crew / team read as place-primary with
+# no person bit.  The class is closed by function
+# (a human collective subject), like the role core
+# above; animal collectives (flock / herd / pack)
+# and artifact/place ambiguities (board / panel /
+# club) are not in it.
+_COLLECTIVE_NOUNS = frozenset((
+    "staff", "crew", "team", "squad", "platoon",
+    "troupe", "gang", "posse", "workforce",
+    "personnel", "committee", "council", "jury",
+    "ensemble", "orchestra", "choir",
+    "congregation", "audience", "crowd", "mob",
+    "tribe", "clan", "household", "regiment",
+    "battalion", "brigade", "corps", "league",
+    "union", "association", "society",
+))
+
+
 def _person_spec(spec):
     return spec in _PERSON_SPECIFIERS or spec.endswith((
         "man", "woman", "keeper", "master", "warden",
@@ -8557,6 +8623,17 @@ _ACCESS_FUNCTION = _ACCESS_SPECIFIERS - frozenset((
     "hotel", "hospital", "bus", "train", "ferry",
     "fuel",
 ))
+_CATEGORY_CONTEXT = (
+    _ACCESS_FUNCTION | _CHANNEL_SPECIFIERS
+    | _DEVICE_FINALS_R31 | _CREDENTIAL_KEYS
+    | _BIOMETRIC_SPECIFIERS | _ANATOMY_FINALS
+)
+_CATEGORY_BIND = (
+    _CATEGORY_CONTEXT | _BIND_SPECIFIERS | _BIND_FINALS
+)
+_CATEGORY_NO_CREDENTIAL = (
+    _CATEGORY_CONTEXT - _CREDENTIAL_KEYS
+)
 _ARCHITECTURE_NOUNS = _ARCHITECTURE_FINALS | frozenset((
     "esplanade", "colonnade", "rotunda", "dovecote",
     "granary", "silo", "causeway", "boardwalk",
@@ -8776,17 +8853,30 @@ def _agent_head_segmentation(side):
             len(head) >= 5
             and (
                 _sem(head, _SEM_PRIM_PERSON)
-                or _person_shape(head)
+                or (
+                    head in _ATTESTED
+                    and _person_shape(head)
+                )
             )
         ) or (
             side in _ATTESTED
             and _sem(head, _SEM_PRIM_PERSON)
+        ) or (
+            # Short person head (fire+man, kiln+man,
+            # snow+woman class, B4-R38a): an attested
+            # specifier on a primary-person head is an
+            # agent compound attested or coined; a
+            # merely word-shaped specifier (talis+man)
+            # never segments above.
+            head in ("man", "woman", "boy", "girl")
+            and _sem(head, _SEM_PRIM_PERSON)
+            and spec in _ATTESTED
         ):
             return True
     return False
 
 
-@functools.lru_cache(maxsize=16384)
+@functools.lru_cache(maxsize=65536)
 def _arch_shape(side):
     # Bare place noun by semantic place / primary
     # location category (B4-R37a): pantheon / agora /
@@ -8847,6 +8937,43 @@ def _arch_shape(side):
         # Greek portico final (stoa shape), attested
         # or as a compound final.
         return True
+    if (
+        side.endswith(("us", "os", "on", "ae", "dra"))
+        and len(side) >= 4
+        and side not in _ATTESTED_COMMON
+        and not _sem(side, _SEM_NATURAL)
+        and not _sem(side, _SEM_ANIMAL)
+        and not _sem(side, _SEM_PERSON)
+        and not _sem(side, _SEM_ACT)
+        and not _sem(side, _SEM_PRIM_ABSTRACT)
+        and (
+            any(
+                side[i:i + 2] in (
+                    "xy", "th", "ph", "ch", "ae", "ao",
+                    "ia", "io", "eu", "st", "dr",
+                )
+                for i in range(len(side) - 1)
+            )
+            or _has_cluster(side)
+            or side.endswith(("aron", "eron", "iron"))
+        )
+        and not any(
+            side[:i] in _ATTESTED
+            and side[i:] in _CATEGORY_CONTEXT
+            for i in range(1, len(side) - 2)
+        )
+    ):
+        # Greek place final (B4-R38a): xystus / tholus
+        # / naos / megaron / stadion / gymnasion /
+        # thermae / exedra shape -- a rare or
+        # unattested classical final with no natural /
+        # animal / person / act category is place
+        # morphology, whatever place-head list it is
+        # absent from.  Common artifact finals
+        # (stylus / abacus) and natural finals
+        # (lotus / crocus) carry common attestation
+        # or a natural sense and never judge here.
+        return True
     for _suf in _PLACE_DERIVATIONS:
         if side.endswith(_suf) and len(side) > len(_suf) + 2:
             _stem = side[:-len(_suf)]
@@ -8904,6 +9031,20 @@ def _agent_derivation(side):
             cands.add(stem[:-1] + "e")
         cands.add(side[:-2] + "y")
         cands.add(side[:-2] + "e")
+        # Classical combining-stem restoration
+        # (B4-R38a): tetr+arch -> tetra, hept+arch
+        # -> heptad, myri+arch -> myriad, aut+arch
+        # -> auto, gymnasi+arch -> gymnasia /
+        # gymnasium, ethn+arch -> ethnos.  The
+        # restored stem is attested vocabulary, not
+        # a coverage list entry for the compound.
+        for _tail in (
+            "a", "o", "i", "ad", "um", "us", "os",
+            "on", "ia", "eia", "eon", "ane", "agon",
+            "archy", "ameter", "ode", "ose", "yl",
+            "ic", "ism", "ium", "eum",
+        ):
+            cands.add(stem + _tail)
         return (
             suf,
             any(c in _ATTESTED for c in cands),
@@ -8913,8 +9054,14 @@ def _agent_derivation(side):
     return None
 
 
-@functools.lru_cache(maxsize=16384)
+@functools.lru_cache(maxsize=65536)
 def _person_shape(side):
+    if side in _COLLECTIVE_NOUNS:
+        # Human collective subject (staff / crew /
+        # team class, B4-R38a): person-shaped
+        # whatever organization-primary place bit
+        # the oracle assigns it.
+        return True
     if side in _PERSON_SPECIFIERS or (
         side in _PERSON_ROLE_NOUNS
         and not _sem(side, _SEM_PRIM_PLACE)
@@ -8955,7 +9102,10 @@ def _person_shape(side):
         # junk), whatever the stem attestation.
         return False
     if _agent_head_segmentation(side) and not (
-        _sem(side, _SEM_PRIM_ACT)
+        (
+            _sem(side, _SEM_PRIM_ACT)
+            and not _sem(side, _SEM_PERSON)
+        )
         or _sem(side, _SEM_PRIM_ABSTRACT)
         or _sem(side, _SEM_PRIM_NATURAL)
         or _sem(side, _SEM_PRIM_LOCATION)
@@ -8968,8 +9118,48 @@ def _person_shape(side):
         return True
     if side in _NATURE_SPECIFIERS:
         return False
+    if (
+        side.endswith("xter")
+        and len(side) >= 6
+        and not _SEMANTIC.get(side)
+        and not _arch_shape(side)
+    ):
+        # Obsolete occupation surname final
+        # (baxter / dexter class, B4-R38a): the
+        # -xter final is agent morphology with no
+        # semantic category; the bare -er derivation
+        # below misses it because its stem is
+        # unattested.
+        return True
     deriv = _agent_derivation(side)
     if deriv is None:
+        # Oracle-absent person fallback (B4-R38a):
+        # a rare-attested or coined foreign title /
+        # obsolete occupation shape with no semantic
+        # category at all -- chazan / dayan / mohel
+        # / hazzan / shamash (-an / -el / -ash title
+        # finals) and baxter / dexter (-xter
+        # occupation surname final) -- is
+        # person-shaped by morphology, independent
+        # of oracle lemma membership.  Common
+        # descriptive finals in the same letters
+        # (slogan / flannel / novel / vowel) carry
+        # common attestation; natural / animal /
+        # place finals (sorrel / mackerel / hostel)
+        # carry a semantic category; both are
+        # excluded here.  Garment -an (turban /
+        # caftan) is the recorded ambiguity of the
+        # class.
+        if (
+            not _SEMANTIC.get(side)
+            and not _arch_shape(side)
+            and side not in _NATURE_SPECIFIERS
+            and side not in _DESCRIPTIVE_LEXICON
+            and side.endswith(("an", "el", "ash"))
+            and 5 <= len(side) <= 8
+            and side not in _ATTESTED_COMMON
+        ):
+            return True
         return False
     suf, stem_attested, stem_verb, stem_common = deriv
     if (
@@ -9056,6 +9246,23 @@ def _person_shape(side):
     # shape); a rare name stem (nelian / elian junk
     # segmentation of carnelian) is not agent
     # evidence.
+    if (
+        suf in _AGENT_STRONG_DERIVATIONS
+        and len(side) - len(suf) >= 3
+        and stem_attested
+        and side not in _ATTESTED_COMMON
+    ):
+        # Strong combining form over a restored
+        # classical stem (tetrarch / heptarch /
+        # myriarch / autarch / gymnasiarch /
+        # pentarch class, B4-R38a): the derivation
+        # judges the coinage, attested or not, with
+        # no attested-stem gate on the bare stem.
+        # A common descriptive final in the same
+        # letters (research / starch shape) carries
+        # common attestation and a natural / act /
+        # abstract primary sense, excluded above.
+        return True
     return len(side) >= 4 and (
         stem_attested or stem_verb
     ) and (
@@ -9065,10 +9272,182 @@ def _person_shape(side):
     )
 
 
+@functools.lru_cache(maxsize=65536)
+def _descriptive_evidence(side):
+    """Positive descriptive evidence (B4-R38b):
+    a natural / animal / location sense at any
+    ordering, a nature specifier, or a descriptive
+    compound segmentation -- independent of a
+    primary-person ordering on the same side
+    (sage / elder / iris class) and of mere
+    attestation or lexicon membership.  Primary
+    ordering alone never vetoes a descriptive
+    compound release; agent derivation, role-core
+    and collective evidence still bind beside an
+    architecture side in the algebra."""
+    if (
+        _sem(side, _SEM_NATURAL)
+        or _sem(side, _SEM_ANIMAL)
+        or _sem(side, _SEM_LOCATION)
+        or side in _NATURE_SPECIFIERS
+    ):
+        return True
+    return any(
+        side[:i] in _ATTESTED
+        and side[i:] in _ATTESTED
+        and (
+            side[:i] in _NATURE_SPECIFIERS
+            or side[:i] in _DESCRIPTIVE_LEXICON
+            or _sem(side[:i], _SEM_PRIM_NATURAL)
+            or _sem(side[:i], _SEM_PRIM_ANIMAL)
+        )
+        and not _person_shape(side[i:])
+        for i in range(3, len(side) - 2)
+    )
+
+
+@functools.lru_cache(maxsize=16384)
+def _primary_person_trap(side):
+    """Person evidence is primary-sense ordering
+    only (sage / elder class, B4-R38b): a natural
+    sense is present and no agent derivation, role
+    core, collective or agent-head morphology
+    carries the person reading.  Beside an
+    architecture side the descriptive compound
+    reading releases; ordering is not the arbiter.
+    """
+    if not (
+        len(side) <= 6
+        and _sem(side, _SEM_PRIM_PERSON)
+        and _descriptive_evidence(side)
+        and side not in _PERSON_ROLE_NOUNS
+        and side not in _COLLECTIVE_NOUNS
+        and not _agent_head_segmentation(side)
+    ):
+        return False
+    _deriv = _agent_derivation(side)
+    return _deriv is None or (
+        _deriv[0] in ("er", "or")
+        and _sem(side, _SEM_NATURAL)
+    )
+
+
+@functools.lru_cache(maxsize=65536)
+def _descriptive_arch_split(other):
+    """Single descriptive+architecture split analysis
+    (B4-R38b): an attested descriptive specifier
+    (positive evidence, not person / architecture /
+    credential-context category) on an attested
+    architecture final.  Every judgment layer
+    (category pair, algebra, binding pair, final
+    loop) consumes this one record instead of
+    re-deriving the split shape locally."""
+    return any(
+        len(_s) >= 4
+        and _s in _ATTESTED
+        and _descriptive_evidence(_s)
+        and not _person_shape(_s)
+        and (
+            not _arch_shape(_s)
+            or _sem(_s, _SEM_PRIM_LOCATION)
+            or _sem(_s, _SEM_PRIM_NATURAL)
+        )
+        and _s not in _CATEGORY_NO_CREDENTIAL
+        and _f in _ATTESTED
+        and _arch_shape(_f)
+        and not (
+            _s.endswith("s")
+            and _s[:-1] in _CATEGORY_BIND
+        )
+        for _s, _f in (
+            (other[:_i], other[_i:])
+            for _i in range(2, len(other) - 2)
+            if _word_side(other[:_i])
+            and _word_side(other[_i:])
+        )
+    )
+
+
+@functools.lru_cache(maxsize=65536)
+def _nature_arch_split(other):
+    """Nature/descriptive specifier on an architecture
+    final split analysis (B4-R38b), cached single
+    source for the algebra bind guard."""
+    return any(
+    len(_s) >= 4
+    and (
+        _s in _NATURE_SPECIFIERS
+        or (
+            (
+                _s in _ATTESTED_COMMON
+                or _sem(_s, _SEM_PRIM_NATURAL)
+                or _sem(_s, _SEM_PRIM_ANIMAL)
+            )
+            and _s in _ATTESTED
+            and _descriptive_evidence(_s)
+            and not _person_shape(_s)
+            and (
+                not _arch_shape(_s)
+                or (
+                    (
+                        _sem(_s, _SEM_PRIM_LOCATION)
+                        or _sem(_s, _SEM_PRIM_NATURAL)
+                    )
+                    and not _sem(_s, _SEM_PRIM_PLACE)
+                )
+            )
+            and _s not in _CATEGORY_CONTEXT
+        )
+    )
+    and (
+        _f in _ARCHITECTURE_NOUNS
+        or (
+            len(_f) >= 7
+            and _f.endswith(_PLACE_DERIVATIONS)
+            and _arch_shape(_f)
+        )
+        or (
+            _arch_shape(_f)
+            and any(
+                _f[:_i] in _ATTESTED
+                and _f[_i:] in (
+                    "house", "box", "way",
+                    "hall", "room", "gate",
+                    "bridge", "tower", "yard",
+                )
+                for _i in range(3, len(_f) - 2)
+            )
+        )
+        or (
+            _f in _ATTESTED
+            and _arch_shape(_f)
+            and (
+                _f.endswith((
+                    "eon", "us", "os", "on",
+                    "ae", "dra", "style", "stoa",
+                ))
+                or _sem(_f, _SEM_PRIM_PLACE)
+                or _sem(_f, _SEM_PRIM_LOCATION)
+                or _descriptive_side(_f)
+            )
+        )
+    )
+    for _s, _f in (
+        (other[:_i], other[_i:])
+        for _i in range(2, len(other) - 2)
+        if _word_side(other[:_i])
+        and _word_side(other[_i:])
+    )
+)
+
+
 @functools.lru_cache(maxsize=16384)
 def _descriptive_side(side):
     if (
-        _person_shape(side)
+        (
+            _person_shape(side)
+            and not _primary_person_trap(side)
+        )
         or side in _ANATOMY_FINALS
         or side in _BIOMETRIC_SPECIFIERS
         or side in _ACCESS_FUNCTION
@@ -9099,6 +9478,16 @@ def _descriptive_side(side):
         or _sem(side, _SEM_PRIM_ANIMAL)
         or _sem(side, _SEM_PRIM_LOCATION)
         or side in _NATURE_SPECIFIERS
+        or (
+            # Primary-person trap (sage / elder
+            # class, B4-R38b): a natural sense at
+            # any ordering is descriptive evidence;
+            # the algebra, not the ordering, decides
+            # beside an architecture side.
+            _sem(side, _SEM_NATURAL)
+            and not _sem(side, _SEM_PRIM_PLACE)
+            and not _sem(side, _SEM_PRIM_LOCATION)
+        )
     ):
         return True
     if (
@@ -9122,8 +9511,26 @@ def _descriptive_side(side):
         and (
             side[:i] in _DESCRIPTIVE_LEXICON
             or side[:i] in _NATURE_SPECIFIERS
-            or side[:i] in _ATTESTED_COMMON
             or _sem(side[:i], _SEM_PRIM_NATURAL)
+            or _sem(side[:i], _SEM_PRIM_ANIMAL)
+            or (
+                # Common specifier on a positive
+                # descriptive final (hour+glass
+                # shape); a common stub on a rare
+                # final (cha+zan, bas+tle) is junk
+                # segmentation, never descriptive
+                # evidence (B4-R38a).
+                side[:i] in _ATTESTED_COMMON
+                and (
+                    side[i:] in _DESCRIPTIVE_LEXICON
+                    or _sem(
+                        side[i:], _SEM_PRIM_NATURAL
+                    )
+                    or _sem(
+                        side[i:], _SEM_PRIM_ANIMAL
+                    )
+                )
+            )
         )
         and not _person_shape(side[i:])
         for i in range(3, len(side) - 2)
@@ -9156,7 +9563,7 @@ def _descriptive_arch_compound_side(side):
     )
 
 
-@functools.lru_cache(maxsize=16384)
+@functools.lru_cache(maxsize=65536)
 def _structural_compound(other):
     """Structural compound judgment (B4-R33a/B4-R33b),
     judged before every inventory layer. A segmentable
@@ -9225,14 +9632,76 @@ def _structural_compound(other):
     # librarycard) carry neither category and fall
     # through to the algebra and weak-final loops.
     for _spec, _final in splits:
-        if _final == "card" and _person_shape(_spec):
+        if _final == "card" and _person_shape(_spec) and not (
+            # Organization / place / descriptive
+            # specifier on card releases (towncard /
+            # sagecard class, B4-R38b): person
+            # evidence by primary ordering beside a
+            # location / natural sense is not a
+            # person specifier.
+            _primary_person_trap(_spec)
+            or (
+                _sem(_spec, _SEM_LOCATION)
+                and _descriptive_evidence(_spec)
+            )
+        ):
+            return True
+        if (
+            _final == "watch"
+            and _spec not in _NATURE_SPECIFIERS
+            and (
+                _sem(_spec, _SEM_ANIMAL)
+                or _spec in ("fire",)
+            )
+            and _spec in _ATTESTED
+        ):
+            # Watch object binds attested or coined
+            # (birdwatch / firewatch, B4-R38a).
             return True
         if _final in ("watch", "bell", "print") and (
             other not in _ATTESTED
+        ) and not (
+            # Weak-final legal (B4-R38b): a nature /
+            # natural specifier (wind / storm / mud)
+            # or an architecture specifier (church)
+            # on watch / bell / print is a descriptive
+            # compound, whatever act / time sense the
+            # specifier also carries; activity binds
+            # only without descriptive evidence.
+            _spec in _NATURE_SPECIFIERS
+            or (
+                _final in ("bell", "print", "watch")
+                and (
+                    _sem(_spec, _SEM_NATURAL)
+                    or _sem(_spec, _SEM_ANIMAL)
+                    or _arch_shape(_spec)
+                )
+                and not (
+                    _final == "watch"
+                    and _spec in _ATTESTED
+                    and (
+                        _sem(_spec, _SEM_ANIMAL)
+                        or _spec in ("fire",)
+                    )
+                )
+            )
         ) and (
             _sem(_spec, _SEM_PRIM_ACT)
             or _sem(_spec, _SEM_ACT)
             or _sem(_spec, _SEM_TIME)
+            or (
+                # Watch object binds (birdwatch /
+                # firewatch class, B4-R38a): an
+                # animal / natural-event specifier on
+                # watch is the watched subject; a
+                # nature specifier (windwatch /
+                # stormwatch) releases above.
+                _final == "watch"
+                and (
+                    _sem(_spec, _SEM_ANIMAL)
+                    or _sem(_spec, _SEM_NATURAL)
+                )
+            )
             or (
                 _spec.endswith("ing")
                 and len(_spec) >= 6
@@ -9261,6 +9730,282 @@ def _structural_compound(other):
         # attestation; junk segmentation of its
         # letters (car+nelian) never binds.
         return False
+    # Descriptive compound release (B4-R38b): a
+    # positive descriptive side beside an
+    # architecture side or an oracle-absent bare
+    # place side (bothy / bastle / shieling /
+    # gazebo / stairwell + fig / rye class, both
+    # orders) releases by compound shape, whatever
+    # junk algebra split the same letters admit.
+    # A person / collective / access / biometric /
+    # anatomy / device / credential side never
+    # releases here (keeperfig / thumbfig bind by
+    # their own layers).
+    for _spec, _final in splits:
+        for _desc, _other in (
+            (_spec, _final), (_final, _spec),
+        ):
+            if (
+                len(_desc) >= 3
+                and len(_other) >= 4
+                and _descriptive_evidence(_desc)
+                and (
+                    _desc in _ATTESTED
+                    or _sem(_desc, _SEM_PRIM_NATURAL)
+                    or _sem(_desc, _SEM_PRIM_ANIMAL)
+                    or any(
+                        _desc[:_i] in _ATTESTED
+                        and _desc[:_i] not in _CATEGORY_BIND
+                        and _desc[_i:] not in _CATEGORY_BIND
+                        and not _person_shape(_desc[:_i])
+                        and not _person_shape(_desc[_i:])
+                        and not _arch_shape(_desc[:_i])
+                        and not _arch_shape(_desc[_i:])
+                        and _descriptive_evidence(
+                            _desc[:_i]
+                        )
+                        and _desc[_i:] in _ATTESTED
+                        and (
+                            _descriptive_evidence(
+                                _desc[_i:]
+                            )
+                            or _desc[_i:]
+                            in _DESCRIPTIVE_FINALS
+                            or (
+                                _sem(
+                                    _desc[:_i],
+                                    _SEM_PRIM_NATURAL,
+                                )
+                                and _desc[_i:]
+                                in _ATTESTED_COMMON
+                                and not _person_shape(
+                                    _desc[_i:]
+                                )
+                                and not _arch_shape(
+                                    _desc[_i:]
+                                )
+                            )
+                        )
+                        for _i in range(
+                            3, len(_desc) - 2
+                        )
+                    )
+                )
+                and not _person_shape(_desc)
+                and not _arch_shape(_desc)
+                and not any(
+                    _desc[:_i] in _ATTESTED
+                    and (
+                        _person_shape(_desc[:_i])
+                        or _desc[:_i]
+                        in _COLLECTIVE_NOUNS
+                    )
+                    and (
+                        (
+                            _desc[_i:] in _ATTESTED_COMMON
+                            and len(_desc[_i:]) >= 3
+                        )
+                        or _arch_shape(_desc[_i:])
+                        or _desc[_i:] in _PLACE_HEADS
+                    )
+                    for _i in range(4, len(_desc) - 2)
+                )
+                and not (
+                    len(_desc) <= 4
+                    and _other in _ATTESTED_COMMON
+                )
+                and not (
+                    _desc.endswith("s")
+                    and (
+                        _person_shape(_desc[:-1])
+                        or _desc[:-1] in (
+                            _ACCESS_FUNCTION
+                            | _BIOMETRIC_SPECIFIERS
+                            | _ANATOMY_FINALS
+                            | _DEVICE_FINALS_R31
+                            | _CREDENTIAL_KEYS
+                            | _CHANNEL_SPECIFIERS
+                            | _BIND_SPECIFIERS
+                            | _BIND_FINALS
+                            | _ARCHITECTURE_FINALS
+                            | _ARCHITECTURE_NOUNS
+                        )
+                    )
+                )
+                and (
+                    (
+                        _arch_shape(_other)
+                        and not (
+                            not _SEMANTIC.get(_other)
+                            and _other.endswith((
+                                "us", "os", "on", "ae",
+                                "dra", "eon",
+                            ))
+                            and _other not in _ATTESTED_COMMON
+                        )
+                        and (
+                            _other in _ATTESTED
+                            or any(
+                                _other[:_i] in _ATTESTED
+                                and _other[_i:] in (
+                                    "house", "box", "way",
+                                    "hall", "room", "gate",
+                                    "bridge", "tower",
+                                    "yard",
+                                )
+                                for _i in range(
+                                    3, len(_other) - 2
+                                )
+                            )
+                        )
+                    )
+                    or (
+                        len(_desc) <= 4
+                        and len(_other) <= 8
+                        and not _SEMANTIC.get(_other)
+                        and _other not in _ATTESTED_COMMON
+                        and not _person_shape(_other)
+                        and (
+                            (
+                                _other in _ATTESTED
+                                and _other.endswith((
+                                    "y", "le", "ing",
+                                    "och", "og",
+                                ))
+                            )
+                            or _other.endswith((
+                                "y", "le", "ing", "och",
+                                "og",
+                            ))
+                        )
+                    )
+                )
+                and not _person_shape(_other)
+                and _other not in _CATEGORY_BIND
+                and _desc not in _CATEGORY_BIND
+                and _final not in (
+                    "card", "watch", "bell", "print",
+                    "pad", "code",
+                )
+                and not _other.endswith((
+                    "card", "watch", "bell", "print",
+                    "pad", "code",
+                ))
+                and (
+                    _other in _ATTESTED
+                    or not _other.endswith(
+                        tuple(_PLACE_HEADS)
+                    )
+                )
+                and not any(
+                    (
+                        _person_shape(_other[:_i])
+                        or _other[:_i]
+                        in _COLLECTIVE_NOUNS
+                    )
+                    and (
+                        _arch_shape(_other[_i:])
+                        or _other[_i:] in _PLACE_HEADS
+                    )
+                    for _i in range(
+                        3, len(_other) - 2
+                    )
+                )
+                and not any(
+                    (
+                        _desc not in _NATURE_SPECIFIERS
+                        or _person_shape(
+                            _desc + _other[:_i]
+                        )
+                        or _desc + _other[:_i]
+                        in _COLLECTIVE_NOUNS
+                    )
+                    and (
+                        _other[_i:] in _ATTESTED
+                        or (
+                            len(_other[_i:]) >= 7
+                            and _other[_i:].endswith(
+                                _PLACE_DERIVATIONS
+                                + (
+                                    "style", "stoa",
+                                    "eon", "us", "os",
+                                    "on", "ae", "dra",
+                                )
+                            )
+                        )
+                    )
+                    and _arch_shape(_other[_i:])
+                    and len(_other[_i:]) >= 3
+                    and (
+                        (
+                            _i <= 3
+                            and _other[_i:] in _ATTESTED
+                        )
+                        or (
+                            _i <= 4
+                            and len(_other[_i:]) >= 7
+                        )
+                        or (
+                            _i <= 6
+                            and _other[_i:] in _ATTESTED
+                            and len(_other[_i:]) >= 3
+                            and _person_shape(
+                                _desc + _other[:_i]
+                            )
+                        )
+                        or not any(
+                            _ch in "aeiou"
+                            for _ch in _other[:_i]
+                        )
+                    )
+                    for _i in range(
+                        1, len(_other) - 2
+                    )
+                )
+                and not any(
+                    _other[:_i] in _ATTESTED
+                    and (
+                        _person_shape(_other[:_i])
+                        or _other[:_i]
+                        in _COLLECTIVE_NOUNS
+                    )
+                    and (
+                        _arch_shape(_other[_i:])
+                        or _other[_i:] in _PLACE_HEADS
+                        or _other[_i:] in _CATEGORY_BIND
+                    )
+                    for _i in range(
+                        4, len(_other) - 2
+                    )
+                )
+                and not any(
+                    _i <= 5
+                    and _other[_i:] in _ATTESTED
+                    and _person_shape(_other[_i:])
+                    for _i in range(
+                        1, len(_other) - 4
+                    )
+                )
+                and not any(
+                    _other[:_i] in _CATEGORY_BIND
+                    or _other[_i:] in _CATEGORY_BIND
+                    or (
+                        _other[_i:] in _ATTESTED
+                        and _other[_i:].endswith((
+                            "num", "vis", "mur",
+                            "bia", "cla", "bra",
+                            "arm", "cap", "nail",
+                            "lid", "drum", "pipe",
+                            "bone", "cage", "ium",
+                        ))
+                        and _i <= 2
+                    )
+                    for _i in range(
+                        1, len(_other) - 2
+                    )
+                )
+            ):
+                return False
     # Category algebra over attested segmentation
     # (B4-R36a/B4-R36b), both compound orders: an
     # architecture side (place core / place-head
@@ -9277,6 +10022,15 @@ def _structural_compound(other):
     # attested sides and balance; a junk split
     # never outranks the compound's own split.
     _algebra = []
+    _nature_split = _nature_arch_split(other)
+    _descriptive_reverse_split = any(
+        _s in _ATTESTED
+        and _arch_shape(_s)
+        and _f in _ATTESTED
+        and _descriptive_evidence(_f)
+        and not _person_shape(_f)
+        for _s, _f in splits
+    )
     _algebra_splits = list(splits) + [
         (other[:i], other[i:])
         for i in range(3, len(other) - 4)
@@ -9320,6 +10074,7 @@ def _structural_compound(other):
             continue
         if (
             _spec.endswith("s")
+            and _spec not in _COLLECTIVE_NOUNS
             and not _spec.endswith(("ss", "is", "us"))
             and _spec[:-1] in _ATTESTED_COMMON
             and _word_side("s" + _final)
@@ -9334,6 +10089,10 @@ def _structural_compound(other):
         if any(
             _part.endswith(_weak)
             and len(_part) > len(_weak) + 2
+            and not (
+                _part in _ATTESTED
+                and _descriptive_evidence(_part)
+            )
             for _part in (_spec, _final)
             for _weak in (
                 "card", "watch", "bell", "print", "pad",
@@ -9381,8 +10140,44 @@ def _structural_compound(other):
             _score = (
                 2 * (_side in _ATTESTED)
                 + 2 * (_arch in _ATTESTED)
-                + (_person_shape(_side)
-                   or _descriptive_side(_side))
+                # Category evidence outranks split
+                # balance (B4-R38a): a person /
+                # collective side beside an
+                # architecture side is the compound's
+                # own split even when a junk split of
+                # the same letters is more balanced
+                # (lighthousekeeper+barn over
+                # lighthouse+keeperbarn,
+                # tallowchandler+apotheca over
+                # tallow+chandlerapotheca).
+                + 4 * (
+                    _person_shape(_side)
+                    and not _primary_person_trap(_side)
+                    and (
+                        _side in _ATTESTED
+                        or _agent_head_segmentation(_side)
+                        or _side in _COLLECTIVE_NOUNS
+                        or _side in _PERSON_ROLE_NOUNS
+                    )
+                )
+                + 2 * (
+                    _person_shape(_side)
+                    and not _primary_person_trap(_side)
+                    and _side not in _ATTESTED
+                    and not _agent_head_segmentation(_side)
+                )
+                + 4 * (
+                    _descriptive_evidence(_side)
+                    and not _arch_shape(_side)
+                )
+                + 4 * (
+                    _side in _ATTESTED
+                    and _side in _CATEGORY_CONTEXT
+                    and not (
+                        _sem(_side, _SEM_PRIM_NATURAL)
+                        or _sem(_side, _SEM_PRIM_ANIMAL)
+                    )
+                )
                 + (
                     _descriptive_side(_side)
                     and not _person_shape(_side)
@@ -9430,7 +10225,7 @@ def _structural_compound(other):
                     and _side.endswith((
                         "wright", "monger", "keeper",
                         "maker", "taker", "holder",
-                        "smith", "binder",
+                        "smith", "binder", "chandler",
                     ))
                     and _agent_head_segmentation(_side)
                 )
@@ -9481,6 +10276,69 @@ def _structural_compound(other):
                 # videos+afebox) never outranks the
                 # compound's own singular split.
                 _score -= 1
+            # Buried category morpheme (B4-R38a): a
+            # release split whose architecture side
+            # itself segments into a person /
+            # collective segment plus a place side
+            # (light+housekeepertoolhouse,
+            # tallow+chandlercallbox) is a junk split
+            # of a compound-person subject, never a
+            # descriptive release.  A short descriptive
+            # stub beside an unattested architecture
+            # side with no attested specifier segment
+            # (tea+mroundhouse) is the same junk;
+            # yew+warehouse releases by its attested
+            # specifier segment.
+            _buried_person_arch = any(
+                _i <= 4
+                and _arch[_i:] in _ATTESTED
+                and _arch_shape(_arch[_i:])
+                and len(_arch[_i:]) >= 7
+                and (
+                    _person_shape(_side + _arch[:_i])
+                    or _side + _arch[:_i]
+                    in _COLLECTIVE_NOUNS
+                )
+                for _i in range(1, len(_arch) - 6)
+            ) or any(
+                (
+                    _person_shape(_arch[:_i])
+                    or _arch[:_i] in _COLLECTIVE_NOUNS
+                )
+                and (
+                    _arch_shape(_arch[_i:])
+                    or _arch[_i:] in _PLACE_HEADS
+                    or _arch[_i:] in _ATTESTED
+                    or any(
+                        _arch[_i:_i + _j]
+                        in _ATTESTED_COMMON
+                        and len(_arch[_i:_i + _j]) >= 3
+                        for _j in range(
+                            3, len(_arch) - _i
+                        )
+                    )
+                )
+                for _i in range(3, len(_arch) - 1)
+            ) or any(
+                _arch[:_i] in _CATEGORY_CONTEXT
+                or _arch[_i:] in _CATEGORY_CONTEXT
+                for _i in range(1, len(_arch) - 2)
+            )
+            _junk_stub_arch = (
+                len(_side) <= 3
+                and _arch not in _ATTESTED
+                and not _arch.endswith((
+                    "ium", "eum", "theca", "sept",
+                    "hedra", "dral", "eon", "stoa",
+                    "us", "os", "on", "ae", "dra",
+                    "ery", "ary", "ory", "ica",
+                ))
+                and not any(
+                    _arch[:_i] in _ATTESTED
+                    and _arch[_i:] in _PLACE_HEADS
+                    for _i in range(3, len(_arch) - 2)
+                )
+            )
             if (
                 other in _ATTESTED_COMMON
                 and _side in _ATTESTED
@@ -9502,18 +10360,31 @@ def _structural_compound(other):
                     (_score + 2, _balance, False)
                 )
             elif (
-                _person_shape(_side)
+                (
+                    _person_shape(_side)
+                    and not _primary_person_trap(_side)
+                )
                 or (
                     (
                         _side in _BIND_SPECIFIERS
                         or _side in _BIND_FINALS
                     )
                     and _side not in _NATURE_SPECIFIERS
-                    and _side not in (
-                        "gift", "license", "serial",
-                        "magic", "voucher", "coupon",
-                        "promo", "subscription",
-                        "entitlement", "wallet",
+                    and not (
+                        _side in (
+                            "gift", "license",
+                            "serial", "magic",
+                            "voucher", "coupon",
+                            "promo", "subscription",
+                            "entitlement", "wallet",
+                        )
+                        and not _apparatus_arch
+                        and _arch not in (
+                            _ACCESS_FUNCTION
+                            | _CHANNEL_SPECIFIERS
+                            | _DEVICE_FINALS_R31
+                            | _CREDENTIAL_KEYS
+                        )
                     )
                     and not (
                         _sem(_side, _SEM_NATURAL)
@@ -9522,27 +10393,128 @@ def _structural_compound(other):
                         )
                         and _arch
                         not in _ARCHITECTURE_NOUNS
+                        and not _person_shape(_arch)
+                        and not _apparatus_arch
+                        and _arch not in (
+                            _ACCESS_FUNCTION
+                            | _CHANNEL_SPECIFIERS
+                            | _DEVICE_FINALS_R31
+                            | _CREDENTIAL_KEYS
+                        )
+                    )
+                    and not (
+                        (_descriptive_evidence(_side) or _sem(_side, _SEM_PLACE))
+                        and (
+                            _arch in _ATTESTED_COMMON
+                            or (
+                                len(_arch) >= 7
+                                and _arch.endswith(
+                                    _PLACE_DERIVATIONS
+                                )
+                            )
+                        )
+                        and len(_arch) >= 4
+                        and not _apparatus_arch
+                        and not _person_shape(_arch)
+                        and _arch not in (
+                            _CHANNEL_SPECIFIERS
+                            | _DEVICE_FINALS_R31
+                        )
+                        and _side not in (
+                            _BIOMETRIC_SPECIFIERS
+                            | _ANATOMY_FINALS
+                        )
+                    )
+                    and not (
+                        (
+                            _sem(_side, _SEM_PRIM_NATURAL)
+                            or _sem(
+                                _side, _SEM_PRIM_ANIMAL
+                            )
+                        )
+                        and not _apparatus_arch
+                        and not _person_shape(_arch)
+                        and len(_arch) >= 4
+                        and (
+                            _arch in _ATTESTED_COMMON
+                            or _arch
+                            in _ARCHITECTURE_NOUNS
+                            or _arch.endswith(
+                                _PLACE_DERIVATIONS
+                            )
+                            or _segmentation_heads(
+                                _arch, _PLACE_HEADS
+                            )
+                        )
+                        and _arch not in (
+                            _CHANNEL_SPECIFIERS
+                            | _DEVICE_FINALS_R31
+                        )
+                        and not (
+                            _arch in (
+                                _ACCESS_FUNCTION
+                                | _CREDENTIAL_KEYS
+                            )
+                            and _side in (
+                                _BIOMETRIC_SPECIFIERS
+                                | _ANATOMY_FINALS
+                            )
+                        )
                     )
                 )
-                or _side in _ACCESS_FUNCTION
-                or _side in _BIOMETRIC_SPECIFIERS
-                or _side in _ANATOMY_FINALS
+                or (
+                    _side in _ACCESS_FUNCTION
+                    and not (
+                        _descriptive_evidence(_side)
+                        and (
+                            _sem(_side, _SEM_PRIM_PLACE)
+                            or _sem(
+                                _side, _SEM_PRIM_NATURAL
+                            )
+                            or _sem(
+                                _side, _SEM_PRIM_ANIMAL
+                            )
+                        )
+                        and (
+                            _arch in _ATTESTED_COMMON
+                            or (
+                                len(_arch) >= 7
+                                and _arch.endswith(
+                                    _PLACE_DERIVATIONS
+                                )
+                            )
+                        )
+                        and not _apparatus_arch
+                        and not _person_shape(_arch)
+                    )
+                )
+                or (
+                    _side in _BIOMETRIC_SPECIFIERS
+                    and not (
+                        _sem(_side, _SEM_PRIM_NATURAL)
+                        or _sem(_side, _SEM_PRIM_ANIMAL)
+                    )
+                )
+                or (
+                    _side in _ANATOMY_FINALS
+                    and not (
+                        _sem(_side, _SEM_PRIM_NATURAL)
+                        or _sem(_side, _SEM_PRIM_ANIMAL)
+                    )
+                )
                 or (
                     _side.endswith("s")
-                    and _side[:-1] in (
-                        _ACCESS_FUNCTION
-                        | _CHANNEL_SPECIFIERS
-                        | _DEVICE_FINALS_R31
-                        | _CREDENTIAL_KEYS
-                        | _BIOMETRIC_SPECIFIERS
-                        | _ANATOMY_FINALS
-                    )
+                    and _side[:-1] in _CATEGORY_CONTEXT
                     and _side[:-1]
                     not in _NATURE_SPECIFIERS
                 )
                 or (
                     _side in _ATTESTED
                     and _anatomy_spec(_side)
+                    and not (
+                        _sem(_side, _SEM_PRIM_NATURAL)
+                        or _sem(_side, _SEM_PRIM_ANIMAL)
+                    )
                     and not (
                         _arch_shape(_side)
                         and _descriptive_side(_side)
@@ -9575,13 +10547,52 @@ def _structural_compound(other):
                                 and _arch
                                 not in _ARCHITECTURE_NOUNS
                             )
+                            and not (
+                                (_descriptive_evidence(
+                                    _side
+                                 ) or _sem(_side, _SEM_PLACE))
+                                and (
+                                    _arch
+                                    in _ATTESTED_COMMON
+                                    or (
+                                        len(_arch) >= 7
+                                        and _arch.endswith(
+                                            _PLACE_DERIVATIONS
+                                        )
+                                    )
+                                )
+                                and len(_arch) >= 4
+                                and not _apparatus_arch
+                                and not _person_shape(
+                                    _arch
+                                )
+                                and _side not in (
+                                    _BIOMETRIC_SPECIFIERS
+                                    | _ANATOMY_FINALS
+                                )
+                            )
                         )
                     )
                     and _side not in _NATURE_SPECIFIERS
+                    and not (
+                        _sem(_side, _SEM_PRIM_PLACE)
+                        and (
+                            _arch in _ATTESTED_COMMON
+                            or (
+                                len(_arch) >= 7
+                                and _arch.endswith(
+                                    _PLACE_DERIVATIONS
+                                )
+                            )
+                        )
+                        and not _apparatus_arch
+                        and not _person_shape(_arch)
+                    )
                 )
             ) and not (
                 _side not in _ATTESTED
                 and _person_shape(_side)
+                and not _sem(_side, _SEM_PRIM_PERSON)
                 and not _agent_head_segmentation(_side)
                 and not _side.endswith((
                     "ess", "ite", "yte",
@@ -9609,23 +10620,112 @@ def _structural_compound(other):
                     or (
                         len(_arch) < 7
                         and not _arch.endswith((
-                            "eon", "stoa",
+                            "eon", "stoa", "us", "os",
+                            "on", "ae", "dra",
                         ))
                         and not _segmentation_heads(
                             _arch, _PLACE_HEADS
                         )
                     )
                 )
+            ) and not _primary_person_trap(_side) and not (
+                _side not in _ATTESTED
+                and (
+                    _sem(other, _SEM_PRIM_NATURAL)
+                    or _sem(other, _SEM_PRIM_ANIMAL)
+                )
+            ) and not (
+                _side not in _ATTESTED
+                and _side.endswith(_PLACE_DERIVATIONS)
+                and _arch in _ATTESTED_COMMON
+                and len(_arch) <= 4
+            ) and not (
+                _descriptive_reverse_split
+                and len(_side) <= 4
+                and _side in _ATTESTED
+                and _arch not in _ATTESTED
+            ) and not (
+                _nature_split
+                and (
+                    _side not in _ATTESTED
+                    or (
+                        len(_side) <= 5
+                        and _arch in _ATTESTED
+                        and _descriptive_evidence(_arch)
+                    )
+                    or (
+                        _side in _ATTESTED
+                        and (
+                            _descriptive_evidence(_side)
+                            or _descriptive_evidence(_arch)
+                        )
+                        and not _person_shape(_side)
+                        and _arch in _ATTESTED
+                        and _descriptive_side(_arch)
+                    )
+                )
+                and not (
+                    not _arch.endswith((
+                        "house", "box", "way", "hall",
+                        "room", "gate", "bridge",
+                        "tower", "yard",
+                    ))
+                    and (
+                        _agent_head_segmentation(_side)
+                        or _agent_derivation(_side)
+                    )
+                    and _side.endswith((
+                        "keeper", "monger", "wright",
+                        "maker", "taker", "holder",
+                        "smith", "binder", "chandler",
+                        "man", "woman", "boy", "girl",
+                        "grapher", "loger", "logist",
+                        "nomer", "sopher", "crat",
+                        "arch", "ster", "ian", "ist",
+                    ))
+                )
             ):
                 # Positive binding category beside an
                 # architecture side outranks a
                 # descriptive junk stub at equal total
                 # evidence (cheesemonger+callbox over
-                # cheese+mongercallbox).
+                # cheese+mongercallbox).  A primary-
+                # person trap side (sage / elder) is
+                # descriptive evidence, not a binding
+                # category (B4-R38b).
                 _algebra.append(
                     (_score + 2, _balance, True)
                 )
-            elif len(other) >= 7 and (
+            elif len(other) >= 7 and not (
+                (
+                    _buried_person_arch
+                    and not (
+                        _side in _ATTESTED
+                        and _descriptive_evidence(_side)
+                        and (
+                            _arch in _ATTESTED
+                            or any(
+                                _arch[:_i] in _ATTESTED
+                                and _arch[_i:] in (
+                                    "house", "box",
+                                    "way", "hall",
+                                    "room", "gate",
+                                    "bridge", "tower",
+                                    "yard",
+                                )
+                                for _i in range(
+                                    3, len(_arch) - 2
+                                )
+                            )
+                        )
+                    )
+                )
+                or _junk_stub_arch
+            ) and not (
+                _side not in _ATTESTED
+                and _arch in _ATTESTED_COMMON
+                and len(_arch) <= 4
+            ) and (
                 (
                     other in _ATTESTED_COMMON
                     and (
@@ -9636,8 +10736,14 @@ def _structural_compound(other):
                 )
                 or not _apparatus_arch
                 or (
-                    _descriptive_side(_side)
-                    and not _person_shape(_side)
+                    (
+                        _descriptive_side(_side)
+                        or _descriptive_evidence(_side)
+                    )
+                    and (
+                        not _person_shape(_side)
+                        or _primary_person_trap(_side)
+                    )
                     and _arch in _ATTESTED
                     and (
                         _sem(_side, _SEM_NATURAL)
@@ -9654,8 +10760,14 @@ def _structural_compound(other):
                     | _CREDENTIAL_KEYS
                 )
                 or (
-                    _descriptive_side(_side)
-                    and not _person_shape(_side)
+                    (
+                        _descriptive_side(_side)
+                        or _descriptive_evidence(_side)
+                    )
+                    and (
+                        not _person_shape(_side)
+                        or _primary_person_trap(_side)
+                    )
                     and _arch in _ATTESTED
                     and _arch not in _CREDENTIAL_KEYS
                     and (
@@ -9666,11 +10778,15 @@ def _structural_compound(other):
                 )
             ) and (
                 (
-                    _descriptive_side(_side)
+                    (
+                        _descriptive_side(_side)
+                        or _descriptive_evidence(_side)
+                    )
                     and (
                         _side in _ATTESTED
                         or _side in _NATURE_SPECIFIERS
                         or _side in _DESCRIPTIVE_LEXICON
+                        or _descriptive_evidence(_side)
                     )
                     and (
                         len(_side) >= 4
@@ -9738,27 +10854,21 @@ def _structural_compound(other):
                     (_score, _balance, False)
                 )
     if _algebra:
-        # Split evidence is category score plus
-        # balance (B4-R37a/B4-R37b): the compound's
-        # own segmentation carries both attested /
-        # category sides and a balanced split; a junk
-        # split carries at most one of the two
-        # (cheese+mongerfrigidarium attested stub,
-        # sawyerst+airwell balanced gibberish).
+        # Split evidence is category score first,
+        # balance second (B4-R38a): the compound's
+        # own segmentation carries attested /
+        # category sides; a balanced junk split
+        # (lighthouse+keeperbarn) never outranks a
+        # category split (lighthousekeeper+barn)
+        # on balance alone.
         _algebra.sort(
-            key=lambda _t: (
-                _t[0] + _t[1], _t[0], _t[1]
-            ),
+            key=lambda _t: (_t[0], _t[1]),
             reverse=True,
         )
         _top = [
             _t for _t in _algebra
-            if (_t[0] + _t[1], _t[0], _t[1])
-            == (
-                _algebra[0][0] + _algebra[0][1],
-                _algebra[0][0],
-                _algebra[0][1],
-            )
+            if (_t[0], _t[1])
+            == (_algebra[0][0], _algebra[0][1])
         ]
         if len({ _t[2] for _t in _top }) == 1:
             return _top[0][2]
@@ -9926,6 +11036,10 @@ def _structural_compound(other):
                     not in _ARCHITECTURE_NOUNS
                 )
             ) and not (
+                _side not in _ATTESTED
+                and _arch in _ATTESTED_COMMON
+                and len(_arch) <= 4
+            ) and not (
                 _person_shape(_side)
                 and _side not in _NATURE_SPECIFIERS
                 and (
@@ -10046,6 +11160,59 @@ def _structural_compound(other):
                 _person_shape(_side)
                 or _binding_side(_side)
                 or not _descriptive_side(_side)
+            ) and not (
+                _side not in _ATTESTED
+                and (
+                    _sem(other, _SEM_PRIM_NATURAL)
+                    or _sem(other, _SEM_PRIM_ANIMAL)
+                )
+            ) and not (
+                _descriptive_evidence(_side)
+                and _sem(_side, _SEM_PRIM_PLACE)
+                and len(_arch) >= 7
+                and _arch.endswith(_PLACE_DERIVATIONS)
+            ) and not (
+                any(
+                    _s in _ATTESTED
+                    and _arch_shape(_s)
+                    and _f in _ATTESTED
+                    and _descriptive_evidence(_f)
+                    and not _person_shape(_f)
+                    for _s, _f in splits
+                )
+                and len(_side) <= 4
+                and _side in _ATTESTED
+                and _arch not in _ATTESTED
+            ) and not (
+                any(
+                    len(_s) >= 4
+                    and _s in _ATTESTED
+                    and _descriptive_evidence(_s)
+                    and not _person_shape(_s)
+                    and not _arch_shape(_s)
+                    and _f in _ATTESTED
+                    and _arch_shape(_f)
+                    for _s, _f in splits
+                )
+                and len(_side) <= 5
+                and _side in _ATTESTED
+                and _arch in _ATTESTED
+                and _descriptive_evidence(_arch)
+            ) and not (
+                _descriptive_arch_split(other)
+                and len(_side) <= 4
+                and _side in _ATTESTED
+                and _arch not in _ATTESTED
+            ) and not any(
+                _f in ("watch", "bell", "print")
+                and _s in _ATTESTED
+                and (
+                    _arch_shape(_s)
+                    or _sem(_s, _SEM_NATURAL)
+                    or _s in _NATURE_SPECIFIERS
+                )
+                and not _person_shape(_s)
+                for _s, _f in splits
             ):
                 _bind_quality = max(
                     _bind_quality,
@@ -10204,13 +11371,107 @@ def _structural_compound(other):
     for spec, final in splits:
         if final == "card" and len(spec) >= 2:
             if (
+                spec.endswith(("ship", "ness", "ty"))
+                and len(spec) >= 6
+                and spec in _ATTESTED_COMMON
+                and not _person_shape(spec)
+                and spec not in _COLLECTIVE_NOUNS
+                and spec not in _ACCESS_FUNCTION
+            ):
+                # Abstract entitlement specifier on
+                # card (membership / partnership /
+                # loyalty class, B4-R38b) releases
+                # whatever place-head shape the
+                # derivation final also carries.
+                return False
+            if (
+                spec in _ATTESTED_COMMON
+                and spec not in _ARCHITECTURE_FINALS
+                and spec not in _BIOMETRIC_SPECIFIERS
+                and spec not in _ANATOMY_FINALS
+                and spec not in _CHANNEL_SPECIFIERS
+                and spec not in _DEVICE_FINALS_R31
+                and not (
+                    spec in _ARCHITECTURE_NOUNS
+                    and not _sem(
+                        spec, _SEM_PRIM_ABSTRACT
+                    )
+                )
+                and not _segmentation_heads(
+                    spec, _PLACE_HEADS
+                )
+                and not (
+                    spec.endswith(_PLACE_DERIVATIONS)
+                    and _arch_shape(spec)
+                )
+                and not (
+                    _person_shape(spec)
+                    and not _primary_person_trap(spec)
+                    and not (
+                        _sem(spec, _SEM_LOCATION)
+                        and _descriptive_evidence(spec)
+                    )
+                )
+                and (
+                    (
+                        (
+                            _sem(spec, _SEM_PLACE)
+                            or _sem(spec, _SEM_LOCATION)
+                        )
+                        and spec not in (
+                            "security", "account",
+                            "auth", "login", "entry",
+                            "pass", "prox", "chip",
+                            "tag", "mag", "cash",
+                            "pay", "charge", "prepaid",
+                        )
+                        and (
+                            _sem(spec, _SEM_VERB)
+                            or _sem(spec, _SEM_PERSON)
+                            or spec in _ACCESS_FUNCTION
+                        )
+                    )
+                    or (
+                        # Abstract entitlement
+                        # derivation (membership /
+                        # loyalty / friendship /
+                        # citizenship class): an
+                        # abstract noun specifier on
+                        # card is an ordinary card
+                        # compound, not an identity
+                        # specifier (B4-R38b).
+                        spec.endswith(
+                            ("ship", "ness", "ty")
+                        )
+                        and len(spec) >= 6
+                        and not _arch_shape(spec)
+                    )
+                )
+            ):
+                # Organization / place specifier on
+                # card releases (bankcard / marketcard
+                # / railcard / shopcard / storecard /
+                # towncard class); a structure final
+                # specifier (wicketcard / lanterncard)
+                # and a person / collective specifier
+                # (keepercard / baxtercard /
+                # staffcard) bind below.
+                return False
+            if (
                 (
                     _arch_shape(spec)
                     and not _sem(
                         spec, _SEM_PRIM_LOCATION
                     )
                 )
-                or _person_shape(spec)
+                or (
+                    _person_shape(spec)
+                    and not _primary_person_trap(spec)
+                    and not (
+                        _sem(spec, _SEM_LOCATION)
+                        and _descriptive_evidence(spec)
+                    )
+                )
                 or (
                     spec in _ACCESS_FUNCTION
                     and spec.endswith(("er", "or"))
@@ -10254,18 +11515,21 @@ def _structural_compound(other):
             if spec in (
                 # Identity/role, auth-control and
                 # finance-charge specifiers on card bind
-                # by function class (membershipcard /
-                # securitycard / bankcard); ordinary
-                # finance-instrument, transport, food,
-                # possession and access card compounds
-                # (creditcard / buscard / mealcard /
-                # simcard / accesscard) release under
-                # the r33 legitimate baseline.
-                "membership", "member", "loyalty",
+                # by function class (membercard /
+                # securitycard / chargecard); ordinary
+                # organization / place, abstract
+                # entitlement, finance-instrument,
+                # transport, food, possession and access
+                # card compounds (bankcard /
+                # membershipcard / loyaltycard /
+                # creditcard / buscard / mealcard /
+                # simcard / accesscard) release above
+                # and under the r33 legitimate baseline.
+                "member",
                 "student", "staff", "visitor", "guest",
                 "admin", "account", "security", "auth",
                 "login", "entry", "pass", "prox", "chip",
-                "tag", "mag", "bank", "cash", "pay",
+                "tag", "mag", "cash", "pay",
                 "charge", "prepaid",
             ):
                 return True
@@ -10312,9 +11576,32 @@ def _structural_compound(other):
             and spec not in _NATURE_SPECIFIERS
             and not any(
                 _s in _NATURE_SPECIFIERS
-                and _f in _ARCHITECTURE_NOUNS
+                and (
+                    _f in _ARCHITECTURE_NOUNS
+                    or (
+                        len(_f) >= 7
+                        and _f.endswith(
+                            _PLACE_DERIVATIONS
+                        )
+                        and _arch_shape(_f)
+                    )
+                )
                 for _s, _f in splits
             )
+            and not (
+                any(
+                    _s in _ATTESTED
+                    and _arch_shape(_s)
+                    and _f in _ATTESTED
+                    and _descriptive_evidence(_f)
+                    and not _person_shape(_f)
+                    for _s, _f in splits
+                )
+                and len(final) <= 4
+                and final in _ATTESTED
+                and spec not in _ATTESTED
+            )
+            and not _descriptive_arch_split(other)
             and not (
                 other in _ATTESTED
                 and _descriptive_primary(spec)
@@ -10456,9 +11743,48 @@ def _structural_compound(other):
             continue
         if any(
             _s in _NATURE_SPECIFIERS
-            and _f in _ARCHITECTURE_NOUNS
+            and (
+                _f in _ARCHITECTURE_NOUNS
+                or (
+                    len(_f) >= 7
+                    and _f.endswith(
+                        _PLACE_DERIVATIONS
+                    )
+                    and _arch_shape(_f)
+                )
+            )
             for _s, _f in splits
         ):
+            continue
+        if (
+            any(
+                _s in _ATTESTED
+                and _arch_shape(_s)
+                and _f in _ATTESTED
+                and _descriptive_evidence(_f)
+                and not _person_shape(_f)
+                for _s, _f in splits
+            )
+            and len(final) <= 4
+            and final in _ATTESTED
+            and spec not in _ATTESTED
+        ):
+            continue
+        if (
+            any(
+                _s in _ATTESTED
+                and _arch_shape(_s)
+                and _f in _ATTESTED
+                and _descriptive_evidence(_f)
+                and not _person_shape(_f)
+                for _s, _f in splits
+            )
+            and len(spec) <= 6
+            and spec in _ATTESTED
+            and final not in _ATTESTED
+        ):
+            continue
+        if _descriptive_arch_split(other):
             continue
         # Rarity is never a release condition
         # (B4-R34a): a compound of two attested word
@@ -14108,13 +15434,16 @@ def test_variant_matrix_mutations_blocked_legal_passes():
     # Ordinary card compounds (credit/debit/gift/smart/
     # access/key card) are legitimate under the r33
     # baseline and removed from this blocked list;
+    # organization / abstract-entitlement card
+    # specifiers (bank / membership / loyalty) are
+    # legitimate under the r38 baseline (B4-R38b);
     # identity/auth/finance-charge card specifiers
     # still bind by function class.
     _access = (
-        "membership", "member",
+        "member",
         "prox", "chip", "tag", "mag",
-        "entry", "door", "pass", "bank", "cash",
-        "pay", "charge", "prepaid", "loyalty", "student",
+        "entry", "door", "pass", "cash",
+        "pay", "charge", "prepaid", "student",
         "staff", "visitor", "guest", "admin", "account",
         "security", "auth", "login",
     )
@@ -15822,6 +17151,215 @@ def test_variant_matrix_mutations_blocked_legal_passes():
     assert _r37_legal >= 1300, _r37_legal
     blocked += _r37_blocked
     legal += _r37_legal
+    # r38 matrix (review 6423730427, fix list
+    # 7867550147, B-TEST-R38): generation dimensions
+    # are disjoint from the judgment resources where
+    # claimed -- classical -arch stems and Greek
+    # place finals absent from the semantic oracle
+    # and from every retained decision list, oracle-
+    # absent title shapes, collectives crossed with
+    # generated -house/-box places, compound agent
+    # persons crossed with Greek finals, descriptive
+    # primary-ordering traps, organization / abstract
+    # card specifiers, nature weak finals, and bare-
+    # place descriptives -- both compound orders,
+    # _code and _pin, nine value shapes.  The
+    # disjointness asserts below are the delete-table
+    # regression: the generated stems judge by
+    # morphology / category shape with no retained
+    # list entry to delete.  Root invariants: the
+    # descriptive+architecture and nature+architecture
+    # split analyses are single cached records every
+    # layer consumes, and class-preserving derivation
+    # is monotone over the generated stems.
+    _r38_blocked = 0
+    _r38_legal = 0
+    _arch_stems38 = (
+        "chiliarch", "hipparch", "navarch",
+        "polemarch", "demarch", "nomarch",
+        "tetrarch", "heptarch", "myriarch",
+        "autarch", "gymnasiarch", "pentarch",
+    )
+    _greek38 = (
+        "xystus", "tholus", "naos", "megaron",
+        "stadion", "gymnasion", "thermae", "exedra",
+    )
+    for _w in _arch_stems38:
+        assert not _SEMANTIC.get(_w), _w
+        assert _w not in _PERSON_ROLE_NOUNS, _w
+        assert _person_shape(_w), _w
+    for _w in _greek38:
+        assert _w not in _ARCHITECTURE_NOUNS, _w
+        assert _arch_shape(_w), _w
+    _house38 = tuple(
+        _a + _b
+        for _a in (
+            "kiln", "tool", "oast", "wash",
+            "call", "signal",
+        )
+        for _b in ("house", "box")
+    )
+    _titles38 = (
+        "baxter", "chazan", "dayan", "mohel",
+        "hazzan", "shamash", "cantor", "beadle",
+        "sexton", "verger", "cardinal", "fireman",
+    )
+    for _a, _b in _it.product(
+        _arch_stems38,
+        _greek38 + ("arch", "barn"),
+    ):
+        for _key in (
+            f"{_a}{_b}_code", f"{_b}{_a}_pin",
+        ):
+            assert _credential_key(
+                _key_components(_key)
+            ), _key
+            _r38_blocked += 1
+    for _a, _b in _it.product(
+        _titles38, _house38 + ("arch",),
+    ):
+        for _key in (
+            f"{_a}{_b}_code", f"{_b}{_a}_pin",
+        ):
+            assert _credential_key(
+                _key_components(_key)
+            ), _key
+            _r38_blocked += 1
+    _collective38 = (
+        "staff", "crew", "team", "squad",
+        "platoon", "troupe", "posse", "corps",
+    )
+    for _w in _collective38:
+        assert _person_shape(_w), _w
+    for _a, _b in _it.product(
+        _collective38, _house38,
+    ):
+        assert _credential_key(
+            _key_components(f"{_a}{_b}_code")
+        ), f"{_a}{_b}"
+        _r38_blocked += 1
+    _compound38 = (
+        "lighthousekeeper", "tallowchandler",
+        "cheesemonger", "watchmaker",
+    )
+    for _a, _b in _it.product(
+        _compound38, _greek38 + _house38[:4],
+    ):
+        for _key in (
+            f"{_a}{_b}_code", f"{_b}{_a}_pin",
+        ):
+            assert _credential_key(
+                _key_components(_key)
+            ), _key
+            _r38_blocked += 1
+    for _w in (
+        "keepercard", "baxtercard", "staffcard",
+        "membercard", "securitycard", "accountcard",
+        "chargecard", "wicketcard", "lanterncard",
+        "birdwatch", "firewatch", "rowingwatch",
+        "cyclingwatch", "skiingwatch",
+        "fishingwatch", "brewingwatch",
+    ):
+        for _noun in ("code", "pin"):
+            assert _credential_key(
+                _key_components(f"{_w}_{_noun}")
+            ), f"{_w}_{_noun}"
+            _r38_blocked += 1
+    for _a in (
+        "sage", "elder", "iris", "bluebell",
+        "fircone", "harebell", "golden", "forest",
+        "valley",
+    ):
+        for _b in ("arch", "museum", "orangery"):
+            for _key in (
+                f"{_a}{_b}_code", f"{_b}{_a}_pin",
+            ):
+                assert not _credential_key(
+                    _key_components(_key)
+                ), _key
+                _r38_legal += 1
+    for _w in (
+        "bankcard", "marketcard", "railcard",
+        "shopcard", "storecard", "towncard",
+        "membershipcard", "loyaltycard",
+        "friendshipcard", "citizenshipcard",
+        "partnershipcard", "ownershipcard",
+        "librarycard", "creditcard", "giftcard",
+    ):
+        for _noun in ("code", "pin"):
+            assert not _credential_key(
+                _key_components(f"{_w}_{_noun}")
+            ), f"{_w}_{_noun}"
+            _r38_legal += 1
+    for _a, _b in _it.product(
+        ("wind", "storm", "mud", "church",
+         "snow", "rain", "fog"),
+        ("watch", "bell", "print"),
+    ):
+        assert not _credential_key(
+            _key_components(f"{_a}{_b}_code")
+        ), f"{_a}{_b}"
+        _r38_legal += 1
+    for _a in (
+        "bothy", "bastle", "shieling", "gazebo",
+        "stairwell",
+    ):
+        for _b in ("fig", "rye", "oak", "elm"):
+            for _key in (
+                f"{_a}{_b}_code", f"{_b}{_a}_pin",
+            ):
+                assert not _credential_key(
+                    _key_components(_key)
+                ), _key
+                _r38_legal += 1
+    for _a in (
+        "coral", "teak", "zircon", "jade",
+        "birch", "amber", "garden",
+    ):
+        for _b in (
+            "garden", "pantheon", "chapterhouse",
+            "museum", "orangery", "arch",
+        ):
+            if _a == _b:
+                continue
+            assert not _credential_key(
+                _key_components(f"{_a}{_b}_code")
+            ), f"{_a}{_b}"
+            _r38_legal += 1
+    # Root invariant: one split analysis record.
+    assert _descriptive_arch_split("coralgarden")
+    assert _nature_arch_split("gardenmuseum")
+    assert not _category_pair_binds("coralgarden")
+    assert not _structural_compound("gardenmuseum")
+    for _key in (
+        "tetrarchxystus_code", "sagearch_code",
+    ):
+        _blocked_shape = _key.startswith("tetr")
+        for _shape in (
+            f'{{"{_key}": "value"}}',
+            f'{{"outer": {{"{_key}": "value"}}}}',
+            f"export const cfg = {{{_key}: 'value'}}",
+            f'[{{"{_key}": "value"}}]',
+            f'{{"{_key}": 12345}}',
+            f'{{"{_key}": true}}',
+            f'{{"{_key}": null}}',
+            f'{{"{_key}": ["value"]}}',
+            f'{{"{_key}": {{"nested": 1}}}}',
+        ):
+            try:
+                _assert_no_mj_template(
+                    "image.json", _shape.encode(),
+                )
+            except AssertionError:
+                assert _blocked_shape, _shape
+                _r38_blocked += 1
+            else:
+                assert not _blocked_shape, _shape
+                _r38_legal += 1
+    assert _r38_blocked >= 750, _r38_blocked
+    assert _r38_legal >= 190, _r38_legal
+    blocked += _r38_blocked
+    legal += _r38_legal
     # B-TEST-R27: every expect_blocked matrix above,
     # including the r26/r27 matrices appended after the
     # first assert, is enforced here.
