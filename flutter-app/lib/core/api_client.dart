@@ -8,6 +8,7 @@ import 'package:dio/io.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import 'auth_store.dart';
+import 'badge_refresh.dart';
 import 'config.dart';
 import 'errors.dart';
 import 'models.dart';
@@ -728,27 +729,32 @@ class ApiClient {
 
   Future<TaskItem> createTask(Map<String, dynamic> body) async {
     final Map<String, dynamic> data = await post('/tasks', data: body);
+    requestBadgeRefresh();
     return TaskItem.fromJson(data);
   }
 
   /// #wff3cu: 归档/取消归档/删除 (主人钥匙, Hub 记审计)。
   Future<void> archiveTask(String id, {bool archived = true}) async {
     await post('/tasks/${_enc(id)}/${archived ? 'archive' : 'unarchive'}');
+    requestBadgeRefresh();
   }
 
   Future<void> deleteTask(String id) async {
     await delete('/tasks/${_enc(id)}');
+    requestBadgeRefresh();
   }
 
   Future<void> batchArchiveTasks(List<String> ids,
       {bool archived = true}) async {
     await post('/tasks/batch-archive?archived=$archived',
         data: <String, dynamic>{'task_ids': ids});
+    requestBadgeRefresh();
   }
 
   Future<void> batchDeleteTasks(List<String> ids) async {
     await post('/tasks/batch-delete',
         data: <String, dynamic>{'task_ids': ids});
+    requestBadgeRefresh();
   }
 
   Future<List<TaskMessage>> listTaskMessages(String taskId) async {
@@ -797,6 +803,7 @@ class ApiClient {
   Future<TaskItem> relayTask(String taskId, Map<String, dynamic> body) async {
     final Map<String, dynamic> data =
         await post('/tasks/${_enc(taskId)}/relay', data: body);
+    requestBadgeRefresh();
     return TaskItem.fromJson(data);
   }
 
@@ -804,6 +811,7 @@ class ApiClient {
       String taskId, Map<String, dynamic> body) async {
     final Map<String, dynamic> data =
         await post('/tasks/${_enc(taskId)}/status', data: body);
+    requestBadgeRefresh();
     return TaskItem.fromJson(data);
   }
 
@@ -1036,6 +1044,7 @@ class ApiClient {
       '/approvals',
       data: body,
     );
+    requestBadgeRefresh();
     return Approval.fromJson(data);
   }
 
@@ -1049,6 +1058,7 @@ class ApiClient {
       '/approvals/${_enc(approvalId)}/approve',
       data: <String, dynamic>{'reason': reason},
     );
+    requestBadgeRefresh();
     return Approval.fromJson(data);
   }
 
@@ -1057,6 +1067,7 @@ class ApiClient {
       '/approvals/${_enc(approvalId)}/deny',
       data: <String, dynamic>{'reason': reason},
     );
+    requestBadgeRefresh();
     return Approval.fromJson(data);
   }
 
@@ -1119,11 +1130,20 @@ class ApiClient {
   /// 已读未读收件箱 (#lag7yd): Hub 按消息粒度存已读, 多端同步。
   Future<Map<String, dynamic>> getUnread() => get('/inbox/unread');
 
-  Future<Map<String, dynamic>> markRead(String agentId) =>
-      post('/inbox/read', data: <String, dynamic>{'agent_id': agentId});
+  Future<Map<String, dynamic>> markRead(String agentId) async {
+    final Map<String, dynamic> data =
+        await post('/inbox/read',
+            data: <String, dynamic>{'agent_id': agentId});
+    requestBadgeRefresh();
+    return data;
+  }
 
-  Future<Map<String, dynamic>> markUnread(String agentId) =>
-      post('/inbox/unread', data: <String, dynamic>{'agent_id': agentId});
+  Future<Map<String, dynamic>> markUnread(String agentId) async {
+    final Map<String, dynamic> data = await post('/inbox/unread',
+        data: <String, dynamic>{'agent_id': agentId});
+    requestBadgeRefresh();
+    return data;
+  }
 
   Future<void> setBudgetLimit(
       String tenantId, int limitCents, String approvalId) async {

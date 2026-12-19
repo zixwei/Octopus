@@ -17,6 +17,7 @@ import 'package:window_manager/window_manager.dart';
 import 'core/api_client.dart';
 import 'core/account_profile.dart';
 import 'core/auth_store.dart';
+import 'core/badge_refresh.dart';
 import 'core/connect_instruction.dart';
 import 'core/connectable_agents.dart';
 import 'core/embedded_hub.dart';
@@ -1203,6 +1204,7 @@ class _MainShellState extends ConsumerState<MainShell> {
   int _unreadCount = 0;
   int _taskCount = 0;
   final BadgeRefreshGate _badgeGate = BadgeRefreshGate();
+  final BadgeRefreshGate _approvalGate = BadgeRefreshGate();
   Set<String>? _seenPending;
 
   final UpdateService _updates = UpdateService();
@@ -1252,6 +1254,7 @@ class _MainShellState extends ConsumerState<MainShell> {
         _selectedIndex = 0;
     }
     notificationNavTarget.addListener(_onNotificationNav);
+    badgeRefreshSignal.addListener(_onBadgeRefreshRequested);
     _connectStream();
     _refreshApprovals();
     _refreshBadges();
@@ -1274,6 +1277,7 @@ class _MainShellState extends ConsumerState<MainShell> {
   @override
   void dispose() {
     notificationNavTarget.removeListener(_onNotificationNav);
+    badgeRefreshSignal.removeListener(_onBadgeRefreshRequested);
     embeddedHub.removeListener(_onEmbeddedHubChanged);
     _updates.removeListener(_onUpdateChanged);
     _updateTimer?.cancel();
@@ -1319,8 +1323,21 @@ class _MainShellState extends ConsumerState<MainShell> {
     notificationNavTarget.value = null;
   }
 
+  /// 本地变更成功后壳层统一刷新 (#340 B1-R2): ApiClient 共享层
+  /// 发 badgeRefreshSignal, 同页不切页角标也对齐; 防抖合并
+  /// 连续变更 (批量/连点), 与 SSE 路径共用同一防抖计时器。
+  void _onBadgeRefreshRequested() {
+    if (!mounted) return;
+    _badgeDebounce?.cancel();
+    _badgeDebounce = Timer(const Duration(milliseconds: 300), () {
+      if (!mounted) return;
+      _refreshBadges();
+      _refreshApprovals();
+    });
+  }
+
   /// 导航切换刷新角标: 本地 markRead/markUnread/归档/删除不发
-  /// SSE 事件, 切页时对齐计数, 不挂旧数。
+  /// SSE 事件, 切页时对齐计数作兜底, 不挂旧数。
   void _selectNav(int index) {
     setState(() => _selectedIndex = index);
     _refreshBadges();
@@ -1366,8 +1383,10 @@ class _MainShellState extends ConsumerState<MainShell> {
 
   /// 角标 = GET /approvals 里 pending 条数; 新出现的 pending 在后台时弹系统通知。
   Future<void> _refreshApprovals({bool notify = false}) async {
+    final int generation = _approvalGate.begin();
     try {
       final List<Approval> list = await ref.read(apiClientProvider).listApprovals();
+      if (!_approvalGate.accept(generation)) return;
       final List<Approval> pending =
           list.where((Approval a) => a.status == 'pending').toList();
       final Set<String> ids = pending.map((Approval a) => a.approvalId).toSet();

@@ -1,7 +1,13 @@
+import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
+import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:octopus/core/api_client.dart';
+import 'package:octopus/core/auth_store.dart';
+import 'package:octopus/core/badge_refresh.dart';
 import 'package:octopus/core/models.dart';
 import 'package:octopus/widgets/nav_badge.dart';
 
@@ -182,4 +188,133 @@ void main() {
       expect(badge.backgroundColor, const Color(0xFF6B7280));
     });
   });
+
+  group('B1-R2 same-page local actions refresh shell badges', () {
+    test('signal notifies listeners, removal stops, thrower isolated', () {
+      final BadgeRefreshSignal signal = BadgeRefreshSignal();
+      int a = 0;
+      int b = 0;
+      void la() => a++;
+      void lb() => b++;
+      signal.addListener(la);
+      signal.addListener(() => throw StateError('boom'));
+      signal.addListener(lb);
+      signal.request();
+      expect(a, 1);
+      expect(b, 1);
+      expect(signal.requests, 1);
+      signal.removeListener(la);
+      signal.request();
+      expect(a, 1);
+      expect(b, 2);
+    });
+
+    test('shell listens to the shared signal and refreshes both counts',
+        () {
+      final String main = File('lib/main.dart').readAsStringSync();
+      expect(
+          main, contains('badgeRefreshSignal.addListener('
+              '_onBadgeRefreshRequested)'));
+      expect(
+          main, contains('badgeRefreshSignal.removeListener('
+              '_onBadgeRefreshRequested)'));
+      final int start = main.indexOf('void _onBadgeRefreshRequested');
+      expect(start, greaterThanOrEqualTo(0));
+      final String body = main.substring(start, start + 400);
+      expect(body, contains('_refreshBadges()'));
+      expect(body, contains('_refreshApprovals()'));
+    });
+
+    // Variant matrix: every count-affecting local mutation, on
+    // success, requests a shell badge refresh from the shared
+    // ApiClient layer (same page, no nav switch, no SSE needed).
+    test('each local mutation success requests badge refresh', () async {
+      final ApiClient client = _badgeClient(fail: false);
+      final Map<String, Future<void> Function()> actions =
+          <String, Future<void> Function()>{
+        'markRead': () => client.markRead('muse'),
+        'markUnread': () => client.markUnread('muse'),
+        'archive': () => client.archiveTask('t1'),
+        'unarchive': () => client.archiveTask('t1', archived: false),
+        'delete': () => client.deleteTask('t1'),
+        'batchArchive': () => client.batchArchiveTasks(<String>['t1']),
+        'batchUnarchive': () =>
+            client.batchArchiveTasks(<String>['t1'], archived: false),
+        'batchDelete': () => client.batchDeleteTasks(<String>['t1']),
+        'createTask': () => client.createTask(<String, dynamic>{}),
+        'setTaskStatus': () =>
+            client.setTaskStatus('t1', <String, dynamic>{'status': 'done'}),
+        'relayTask': () => client.relayTask('t1', <String, dynamic>{}),
+        'createApproval': () => client.createApproval(<String, dynamic>{}),
+        'approve': () => client.approveApproval('a1', ''),
+        'deny': () => client.denyApproval('a1', ''),
+      };
+      for (final MapEntry<String, Future<void> Function()> e
+          in actions.entries) {
+        final int before = badgeRefreshSignal.requests;
+        await e.value();
+        expect(badgeRefreshSignal.requests, before + 1, reason: e.key);
+      }
+    });
+
+    test('failed local mutation does not request badge refresh', () async {
+      final ApiClient client = _badgeClient(fail: true);
+      for (final Future<void> Function() action
+          in <Future<void> Function()>[
+        () => client.markRead('muse'),
+        () => client.archiveTask('t1'),
+        () => client.deleteTask('t1'),
+        () => client.approveApproval('a1', ''),
+      ]) {
+        final int before = badgeRefreshSignal.requests;
+        await expectLater(action(), throwsA(anything));
+        expect(badgeRefreshSignal.requests, before);
+      }
+    });
+  });
+}
+
+class _BadgeAdapter implements HttpClientAdapter {
+  _BadgeAdapter({required this.fail});
+
+  final bool fail;
+
+  @override
+  Future<ResponseBody> fetch(
+    RequestOptions options,
+    Stream<Uint8List>? requestStream,
+    Future<void>? cancelFuture,
+  ) async {
+    if (fail) {
+      throw DioException(
+          requestOptions: options, type: DioExceptionType.connectionError);
+    }
+    return ResponseBody.fromString(
+      jsonEncode(<String, dynamic>{'ok': true}),
+      200,
+      headers: <String, List<String>>{
+        Headers.contentTypeHeader: <String>[Headers.jsonContentType],
+      },
+    );
+  }
+
+  @override
+  void close({bool force = false}) {}
+}
+
+class _BadgeAuthStore extends AuthStore {
+  @override
+  Future<String> readHubUrl() async => 'https://hub.example';
+
+  @override
+  Future<String?> readTenantKey() async => 'test-key';
+}
+
+ApiClient _badgeClient({required bool fail}) {
+  final Dio dio = Dio()..httpClientAdapter = _BadgeAdapter(fail: fail);
+  return ApiClient(
+    authStore: _BadgeAuthStore(),
+    dio: dio,
+    retryDelays: const <Duration>[Duration.zero, Duration.zero],
+  );
 }
