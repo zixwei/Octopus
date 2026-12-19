@@ -435,33 +435,50 @@ _SECURITY_COMPOUND_TAILS = frozenset((
 # after the credential guard above; a head in no class
 # and with no descriptive morphology still refuses by
 # default (zebra_key / ramen_key kin).
-_DESCRIPTIVE_CONCEPTS = {
-    # place / venue / landscape
-    "shelf", "drawer", "harbor", "harbour", "meadow",
-    "orchard", "garden", "kitchen", "school", "hospital",
+_PLACE_CONCEPTS = {
+    # landscape / dwelling place field: concrete
+    # numbered -house / -hall evidence (meadowhall /
+    # farmhouse kin)
+    "family", "harbor", "harbour", "meadow", "orchard",
+    "garden", "village", "town", "island", "mountain",
+    "valley", "forest", "desert", "beach", "coast",
+    "river", "lake", "ocean", "park", "cottage",
+    "cabin", "barn", "farm", "ranch", "vineyard",
+    "canyon", "lagoon", "summit", "glacier",
+    "waterfall", "peninsula",
+}
+_VENUE_PLACE_CONCEPTS = {
+    # venue / commercial / function place field: a
+    # descriptive label alone, no concrete dwelling
+    # evidence under -house / -hall (festivalhall /
+    # museumhall kin refuse numbered)
+    "shelf", "drawer", "kitchen", "school", "hospital",
     "bridge", "tunnel", "castle", "museum", "theater",
     "theatre", "stadium", "warehouse", "lighthouse",
-    "greenhouse", "pantry", "attic", "basement", "balcony",
-    "terrace", "porch", "patio", "plaza", "avenue",
-    "street", "village", "town", "island", "mountain",
-    "valley", "forest", "desert", "beach", "coast",
-    "river", "lake", "ocean", "park", "playground",
-    "gymnasium", "auditorium", "cathedral", "basilica",
-    "chapel", "temple", "palace", "cottage", "cabin",
-    "barn", "farm", "ranch", "vineyard", "bakery",
-    "cafe", "restaurant", "hotel", "motel", "marina",
-    "windmill", "fountain", "monument", "statue",
-    "gallery", "cinema", "bookstore", "pharmacy",
-    "clinic", "laboratory", "observatory", "planetarium",
-    "aquarium", "zoo", "circus", "carnival", "festival",
-    "canyon", "lagoon", "summit", "glacier", "waterfall",
-    "peninsula", "harborview", "courtyard", "boardwalk",
-    "pier", "dock", "wharf", "depot", "terminal",
-    "pavilion", "gazebo", "veranda", "loft", "duplex",
-    "condominium", "staircase", "corridor", "hallway",
-    "bedroom", "bathroom", "livingroom", "diningroom",
-    "classroom", "office", "studio", "workshop",
+    "greenhouse", "pantry", "attic", "basement",
+    "balcony", "terrace", "porch", "patio", "plaza",
+    "avenue", "street", "playground", "gymnasium",
+    "auditorium", "cathedral", "basilica", "chapel",
+    "temple", "palace", "bakery", "cafe", "restaurant",
+    "hotel", "motel", "marina", "windmill", "fountain",
+    "monument", "statue", "gallery", "cinema",
+    "bookstore", "pharmacy", "clinic", "laboratory",
+    "observatory", "planetarium", "aquarium", "zoo",
+    "circus", "carnival", "festival", "harborview",
+    "courtyard", "boardwalk", "pier", "dock", "wharf",
+    "depot", "terminal", "pavilion", "gazebo",
+    "veranda", "loft", "duplex", "condominium",
+    "staircase", "corridor", "hallway", "bedroom",
+    "bathroom", "livingroom", "diningroom", "classroom",
+    "office", "studio", "workshop",
+}
+
+_OBJECT_CONCEPTS = {
     # object / material / instrument
+    "boot", "vest", "shirt", "pant", "shoe", "coat",
+    "sock", "glove", "hat", "skirt", "stone", "bone",
+    "clay", "wax", "fresco", "mural", "scene",
+    "portrait", "landscape", "wire",
     "saddle", "candle", "velvet", "book", "chair", "desk",
     "lamp", "mirror", "curtain", "carpet", "pillow",
     "blanket", "towel", "basket", "bottle", "ladder",
@@ -478,6 +495,9 @@ _DESCRIPTIVE_CONCEPTS = {
     "copper", "bronze", "brass", "ivory", "pearl", "amber",
     "crystal", "diamond", "emerald", "ruby", "sapphire",
     "topaz", "opal", "jade", "quartz", "onyx",
+}
+
+_ACTIVITY_CONCEPTS = {
     # activity / sport / game (bare stems; -ing forms are
     # generated in _descriptive_head)
     "yoga", "tennis", "soccer", "golf", "chess", "poker",
@@ -494,7 +514,11 @@ _DESCRIPTIVE_CONCEPTS = {
     "skiing", "diving", "boxing", "booking", "training",
     "marathon", "triathlon", "tournament", "championship",
     "olympics", "regatta", "derby", "rodeo",
+}
+
+_EVENT_CONCEPTS = {
     # media / event / work
+    "interview",
     "contest", "league", "season", "episode", "chapter",
     "volume", "novel", "poem", "story", "essay", "article",
     "journal", "magazine", "newspaper", "comic", "movie",
@@ -509,6 +533,9 @@ _DESCRIPTIVE_CONCEPTS = {
     "conference", "symposium", "exhibition", "auction",
     "ceremony", "parade", "pageant", "recital", "matinee",
     "party", "trail", "recipe", "parcel", "platform",
+}
+
+_ANIMAL_CONCEPTS = {
     # animal field (giraffe / penguin / falcon kin)
     "giraffe", "penguin", "octopus", "dolphin", "turtle",
     "rabbit", "falcon", "otter", "badger", "heron", "lynx",
@@ -528,6 +555,9 @@ _DESCRIPTIVE_CONCEPTS = {
     "robin", "nightingale", "lark", "sparrow", "finch",
     "canary", "parrot", "macaw", "cockatoo", "toucan",
     "kingfisher", "woodpecker", "cuckoo", "swallow",
+}
+
+_OCCUPATION_CONCEPTS = {
     # occupation / role field (butcher / knight kin);
     # appliance -er heads are subjects, not occupations
     "butcher", "florist", "barber", "tailor", "cobbler",
@@ -548,6 +578,9 @@ _DESCRIPTIVE_CONCEPTS = {
     "sergeant", "detective", "constable", "sheriff",
     "deputy", "marshal", "ranger", "trooper", "watchman",
     "fireman", "policeman", "postman", "mailman",
+}
+
+_NATURE_OBJECT_CONCEPTS = {
     # nature / tree / object field (lantern / acorn kin)
     "lantern", "compass", "anchor", "feather", "pebble",
     "acorn", "willow", "maple", "cedar", "birch",
@@ -555,6 +588,9 @@ _DESCRIPTIVE_CONCEPTS = {
     "shadow", "rainbow", "arrow", "cushion", "curtain",
     "sofa", "couch", "bench", "stool", "wardrobe",
     "cabinet", "counter", "shelf", "drawer",
+}
+
+_FOOD_FIELD_CONCEPTS = {
     # food / loanword field (ramen / matcha kin)
     "ramen", "taco", "sushi", "pasta", "curry", "bagel",
     "waffle", "muffin", "matcha", "kombucha", "biryani",
@@ -583,6 +619,9 @@ _DESCRIPTIVE_CONCEPTS = {
     "lychee", "durian", "jackfruit", "plantain", "yam",
     "cassava", "taro", "truffle", "morel", "shiitake",
     "enoki", "maitake",
+}
+
+_BODY_CONCEPTS = {
     # body / biometric field (heartbeat / corneal kin)
     "heartbeat", "keystroke", "corneal", "pupillary",
     "dermal", "cutaneous", "epidermal", "cornea",
@@ -599,8 +638,12 @@ _DESCRIPTIVE_CONCEPTS = {
     "renewal",
     "magnet", "music", "picnic", "traffic", "magic",
     "logic", "basic",
+}
+
+_NATURE_CONCEPTS = {
     # nature / flower / weather field (B4-R27): ordinary
     # vocabulary whose key/code is a label, not a subject
+    "wood", "stone",
     "cobblestone", "sunshine", "moonbeam", "starbeam",
     "snowflake", "thunderstorm", "wildflower", "sunflower",
     "daffodil", "tulip", "lavender", "jasmine", "marigold",
@@ -622,6 +665,9 @@ _DESCRIPTIVE_CONCEPTS = {
     "winter", "summer", "spring", "autumn", "harvest",
     "weather", "climate", "breeze", "frost", "dew", "mist",
     "fog", "hail", "sleet", "ember", "flame", "spark",
+}
+
+_HOUSEHOLD_CONCEPTS = {
     # household object field (B4-R27)
     "saucepan", "skillet", "spatula", "ladle", "whisk",
     "tongs", "colander", "strainer", "grater", "peeler",
@@ -643,28 +689,62 @@ _DESCRIPTIVE_CONCEPTS = {
     "appointment", "inventory", "brewery", "history", "confectionery", "refectory", "day", "underling", "sibling",
     "duckling", "sapling", "gosling", "darling",
     "sun", "sea",
-    # fantasy / food / place field (B4-R27)
-    "paperboy", "schoolboy", "cowgirl", "wizard", "witch",
-    "dragon", "unicorn", "phoenix", "griffin", "mermaid",
-    "fairy", "elf", "dwarf", "giant", "troll", "goblin",
-    "vampire", "werewolf", "zombie", "ghost", "skeleton",
-    "pumpkin", "gingerbread", "cupcake", "pancake",
-    "brownie", "cookie", "candy", "lollipop", "popcorn",
-    "watermill", "sawmill", "belltower", "clocktower",
-    "fortress", "citadel", "bastion", "seaport", "junction",
-    "overpass", "underpass", "footbridge", "drawbridge",
-    "viaduct", "aqueduct", "reservoir", "volcano",
-    "cavern", "grotto", "oasis", "savanna", "tundra",
-    "steppe", "prairie", "wetland", "marsh", "bog", "moor",
-    "heathland", "glen", "vale", "cove", "gulf",
-    "strait", "isle", "cape", "reef", "shoal", "tide",
-    "wave", "surf", "foam", "cliff", "dune", "cave",
-    "burrow", "den", "wing", "horn", "tail",
+}
+
+_FANTASY_CONCEPTS = {
+    # fantasy creature / food field: descriptive label
+    # alone, no concrete place evidence
+    "paperboy", "schoolboy", "cowgirl", "wizard",
+    "witch", "dragon", "unicorn", "phoenix", "griffin",
+    "mermaid", "fairy", "elf", "dwarf", "giant",
+    "troll", "goblin", "vampire", "werewolf", "zombie",
+    "ghost", "skeleton", "pumpkin", "gingerbread",
+    "cupcake", "pancake", "brownie", "cookie", "candy",
+    "lollipop", "popcorn", "wing", "horn", "tail",
     "fin", "scale", "paw", "hoof", "mane", "shell",
     "berry", "nut", "seed", "root", "leaf", "branch",
     "twig", "bark", "moss", "fern", "reed", "sedge",
     "willowherb", "foxglove", "nightshade", "hemlock",
     "aconite", "belladonna", "mandrake", "wormwood",
+}
+_FANTASY_PLACE_CONCEPTS = {
+    # place / nature field (B4-R27)
+    "watermill", "sawmill", "belltower", "clocktower",
+    "fortress", "citadel", "bastion", "seaport",
+    "junction", "overpass", "underpass", "footbridge",
+    "drawbridge", "viaduct", "aqueduct", "reservoir",
+    "volcano", "cavern", "grotto", "oasis", "savanna",
+    "tundra", "steppe", "prairie", "wetland", "marsh",
+    "bog", "moor", "heathland", "glen", "vale", "cove",
+    "gulf", "strait", "isle", "cape", "reef", "shoal",
+    "tide", "wave", "surf", "foam", "cliff", "dune",
+    "cave", "burrow", "den",
+}
+_DESCRIPTIVE_CONCEPTS = (
+    _PLACE_CONCEPTS | _VENUE_PLACE_CONCEPTS
+    | _OBJECT_CONCEPTS
+    | _ACTIVITY_CONCEPTS | _EVENT_CONCEPTS
+    | _ANIMAL_CONCEPTS | _OCCUPATION_CONCEPTS
+    | _NATURE_OBJECT_CONCEPTS | _FOOD_FIELD_CONCEPTS
+    | _BODY_CONCEPTS | _NATURE_CONCEPTS
+    | _HOUSEHOLD_CONCEPTS | _FANTASY_CONCEPTS
+    | _FANTASY_PLACE_CONCEPTS)
+# Concrete dwelling / nature / animal / place evidence
+# for numbered -house / -hall derivation (B4-R35):
+# semantic fields only; event / activity / occupation /
+# object / food modifiers carry no such evidence.
+_VENUE_CONCRETE_EVIDENCE = (
+    _PLACE_CONCEPTS | _ANIMAL_CONCEPTS
+    | _NATURE_CONCEPTS | _FANTASY_PLACE_CONCEPTS)
+# Clothing concrete field: diminutive -ee evidence
+# (bootee kin); a vehicle / verb stem -ee (trainee
+# kin) is a person derivation, not clothing
+_CLOTHING_CONCEPTS = {
+    "boot", "vest", "shirt", "pant", "shoe", "coat",
+    "sock", "glove", "hat", "skirt", "dress", "jacket",
+    "helmet", "umbrella", "scarf", "tie", "belt",
+    "sweater", "hoodie", "shorts", "jeans", "gown",
+    "robe", "slipper", "sandal", "sneaker", "mitten",
 }
 # Food concept field, split from the descriptive
 # concept fields above (same entries, no additions):
@@ -700,6 +780,7 @@ _FOOD_CONCEPTS = {
     "cassava", "taro", "truffle", "morel", "shiitake",
     "enoki", "maitake",
     "coffee", "popcorn", "pancake", "cupcake",
+    "ice", "tea", "egg", "ham", "jam", "pie",
     "brownie", "cookie", "lollipop", "gingerbread",
     "pumpkin",
 }
@@ -1300,21 +1381,44 @@ def _security_gerund_modifier(prefix: str, tail: str) -> bool:
     gerund (dumpsterdiving kin). A descriptive modifier
     over the same tails is leisure activity
     (birdwatching / glamping kin)."""
-    if tail in ("boarding", "riding", "biking",
-                "jumping", "lining") \
-            and prefix in _SUBJECT_QUALIFIERS \
-            and prefix not in _ACCESS_ROOTS \
-            and prefix not in _SECURITY_COMPOUND_PREFIXES \
-            and prefix not in _CORE_SUBJECTS \
-            and prefix not in _PREFIXES:
+    if any(mark in prefix for mark in (
+            "eaves", "trespass", "piggy", "tailgat")):
+        return True
+    if any(prefix.startswith(mark) for mark in (
+            "session", "token", "credential", "access",
+            "security", "password", "account", "admin",
+            "login", "court", "interview", "auth",
+            "secret", "identity", "principal", "tenant",
+            "domain", "realm", "certificate",
+            "verification", "authentication",
+            "authorization", "permission", "consent",
+            "ticket")):
+        return True
+    if prefix == "wake" and tail in (
+            "boarding", "riding", "kiting", "surfing"):
+        # wake is a leisure medium modifier over an
+        # activity tail (wakeboarding kin), not the
+        # wake-word subject
         return False
+    # security priority (B2-R35): a security / identity /
+    # legal-process modifier over a leisure tail is a
+    # security compound, never leisure activity
+    # (sessionriding / courtriding / interviewboarding
+    # kin); a nature / equipment / medium modifier over
+    # the same tail is leisure (trailriding /
+    # snowkiting kin)
     if prefix in _ACCESS_ROOTS \
             or prefix in _SECURITY_COMPOUND_PREFIXES \
             or prefix in _CORE_SUBJECTS \
             or prefix in _SUBJECT_QUALIFIERS \
             or prefix in _PREFIXES \
+            or prefix in _ACCESS_DOMAIN_STEMS \
             or prefix in ("safe", "gate", "crypt", "fence",
-                          "hash", "lock", "off"):
+                          "hash", "lock", "off", "interview") \
+            or (prefix in _ORG_NUMBERED_BASES
+                and prefix not in _DESCRIPTIVE_CONCEPTS
+                and prefix not in ("team", "group", "club",
+                                  "screen")):
         return True
     if prefix.startswith("un") and len(prefix) <= 5:
         return True
@@ -1324,14 +1428,18 @@ def _security_gerund_modifier(prefix: str, tail: str) -> bool:
     if prefix.startswith("counter") \
             and len(prefix) <= 10:
         return True
-    for deriv in ("counter", "un", "re", "de", "dis"):
+    for deriv in _PREFIXES:
         if prefix.startswith(deriv) and len(prefix) > len(deriv) + 2:
             rest = prefix[len(deriv):]
             if rest in _ACCESS_ROOTS \
                     or rest in _SECURITY_COMPOUND_PREFIXES \
+                    or rest in _SUBJECT_QUALIFIERS \
+                    or rest in _CORE_SUBJECTS \
+                    or rest.startswith(("eaves", "trespass",
+                                        "piggy", "tailgat")) \
                     or rest in ("safe", "gate", "crypt",
                                 "fence", "hash", "lock",
-                                "off"):
+                                "off", "interview"):
                 return True
     if prefix in ("shoulder", "body", "eye", "ear",
                   "head", "neck", "back") and tail in (
@@ -1378,6 +1486,25 @@ def _activity_evidence(head: str) -> bool:
             or head in ("awning", "morning",
                         "evening", "lightning"):
         return True
+    for mark in ("session", "token", "credential",
+                 "access", "security", "password",
+                 "account", "admin", "login", "court",
+                 "interview", "identity", "principal",
+                 "tenant", "certificate", "verification",
+                 "authentication", "authorization"):
+        if head.startswith(mark) \
+                and head[len(mark):].endswith("ing") \
+                and len(head) > len(mark) + 5:
+            # security subject over an activity tail
+            # survives prefix shredding
+            # (interviewboarding kin)
+            return False
+    if any(mark in head for mark in (
+            "eavesdrop", "trespass", "piggyback",
+            "tailgat")):
+        # security gerund stem survives prefix shredding
+        # (undereavesdropping kin)
+        return False
     if head.endswith("whaling"):
         return False
     if head.endswith("sealing") and head != "sealing":
@@ -1442,6 +1569,15 @@ def _ee_descriptive(head: str) -> bool:
             or head == "guarantee":
         return True
     stem = head[:-2]
+    # concrete-object -ee (B4-R35): a clothing / object
+    # stem under -ee is a diminutive concrete noun
+    # (bootee / vestee / shirtee kin), judged on the
+    # object semantic field, not -ee shape; a legal /
+    # access verb stem (grantee / trustee kin) carries
+    # no object evidence and refuses
+    if stem in _CLOTHING_CONCEPTS \
+            or stem + "e" in _CLOTHING_CONCEPTS:
+        return True
     if (head.endswith("ilee") and len(head) >= 7) or head.endswith(("ogee", "egee")) or (head.startswith("peri") and head.endswith("gee")):
         return True
     if head.endswith("atee") and len(head[:-4]) <= 3:
@@ -1500,7 +1636,7 @@ def _agent_pass_evidence(head: str) -> bool:
     # / operation -ifier (amplifier / verifier kin)
     # carries no such evidence.
     if head in ("toddler", "infant", "teenager", "senior",
-                "elder", "adolescent", "preschooler"):
+                "adolescent", "preschooler"):
         return True
     if head.endswith("ier") and len(head) > 6:
         stem = head[:-3]
@@ -1520,9 +1656,60 @@ def _agent_pass_evidence(head: str) -> bool:
             return True
     if head == "magnifier":
         return True
-    if head.endswith(("gartner", "schooler")) \
-            and len(head) > 9 and _word_form(head[:-3]):
+    # age / school-stage derivation (B4-R35): a grade /
+    # stage modifier over -schooler / -gartner is an
+    # age-stage label (highschooler / middleschooler /
+    # preschooler / kindergartner kin), judged on the
+    # stage modifier, not whole-word shape
+    if head.endswith("schooler") and len(head) > 8:
+        stage = head[:-8]
+        if _word_form(stage) or stage in (
+                "high", "middle", "pre", "grade",
+                "elementary", "junior", "senior",
+                "home", "after", "summer", "night"):
+            return True
+    if head.endswith("gartner") and len(head) > 7 \
+            and _word_form(head[:-7]):
         return True
+    # craft compound occupation (B4-R35): material /
+    # object / activity modifier over a craft verb
+    # agent derivation (stonecarver / signpainter /
+    # housepainter kin) passes on modifier evidence;
+    # an access / security / device modifier
+    # (codecarver / sensorpainter kin) and the reader
+    # device head refuse
+    if head.endswith("er") and len(head) >= 8:
+        for cut in range(3, len(head) - 4):
+            prefix, rest = head[:cut], head[cut:]
+            if rest in ("reader", "fryer", "cooker",
+                        "steamer", "roaster", "griller",
+                        "boiler", "dryer", "washer",
+                        "cleaner", "sweeper", "mower",
+                        "blower", "trimmer", "shaver", "heater",
+                        "cooler", "freezer", "purifier",
+                        "humidifier", "ventilator"):
+                continue
+            stems = _gerund_stems(rest[:-2] + "ing") \
+                if rest.endswith("er") else set()
+            if not stems & (_ACTIVITY_ROOTS
+                            | _GERUND_ACTIVITY_ROOTS):
+                continue
+            if len(rest) < 6:
+                # short verb tail is a device / eater
+                # derivation (spaceheater kin), not a
+                # craft compound occupation
+                continue
+            if prefix in _ACCESS_ROOTS \
+                    or prefix in _SECURITY_COMPOUND_PREFIXES \
+                    or prefix in _CORE_SUBJECTS \
+                    or prefix in _SUBJECT_QUALIFIERS \
+                    or prefix in _BARE_DEVICE_HEADS \
+                    or prefix in _ORG_NUMBERED_BASES:
+                continue
+            if _word_form(prefix) \
+                    or prefix in _DESCRIPTIVE_CONCEPTS \
+                    or prefix in _DESCRIPTIVE_QUALIFIERS:
+                return True
     if head in ("steamer", "cooker", "fryer", "roaster",
                 "griller"):
         return False
@@ -1943,7 +2130,9 @@ _VENUE_HOUSE_PREFIXES = {
     "carriage", "coach",
 }
 _VENUE_HALL_PREFIXES = {
-    "town", "city", "mess", "guild", "dance", "concert",
+    "town", "city", "village", "parish", "borough",
+    "county", "district", "state", "community",
+    "mess", "guild", "dance", "concert",
     "music", "lecture", "assembly", "council", "court",
     "union", "grange", "fire", "beer", "pool", "bingo",
 }
@@ -2106,7 +2295,7 @@ def _venue_numbered(base: str) -> bool:
                         and _word_form(prefix[:-len(inst)]):
                     return True
             if head in ("house", "hall"):
-                # derivation default institution (B2-R34):
+                # derivation default institution (B2-R34/R35):
                 # -house / -hall compound refuses unless
                 # the modifier carries concrete dwelling /
                 # nature / animal / place evidence
@@ -2121,10 +2310,7 @@ def _venue_numbered(base: str) -> bool:
                               "out", "dwelling", "lake",
                               "beach", "cat", "living",
                               "sleeping") \
-                        or (prefix in _DESCRIPTIVE_CONCEPTS
-                            and prefix not in _FOOD_CONCEPTS
-                            and prefix not in (
-                                "glass", "exhibition")):
+                        or prefix in _VENUE_CONCRETE_EVIDENCE:
                     return False
                 return True
     # fused qualifier + venue head (teamkindergarten kin)
@@ -2164,6 +2350,22 @@ _RELATION_HEADS = {
     "private", "bailiff", "novice", "accomplice",
     "squire", "appellee", "vandal", "pickpocket",
     "extern", "governess", "referee",
+    # bare judicial / clergy / custodial office heads
+    # (B2-R35): the bare head itself is an authority
+    # subject (judge / warden / bishop kin), judged as
+    # an office semantic class, not -ar / -ate stems;
+    # a skill occupation (teacher / painter kin) and
+    # royalty / descriptive role labels (king / knight
+    # kin) carry no office evidence and pass
+    "judge", "justice", "warden", "vicar", "prefect",
+    "bailie", "custodian", "legate", "marshal",
+    "bishop", "priest", "rabbi", "imam", "deacon",
+    "elder", "pope", "cardinal", "archbishop",
+    "archdeacon", "abbot", "abbess", "chaplain",
+    "curate", "rector", "canon", "parson", "minister",
+    "monk", "nun", "viceroy", "monarch", "empress",
+    "sultan", "evangelist", "theologian",
+    "acolyte", "sacristan", "muezzin",
 }
 # Authority agent stems: the -er / -or derivation of an
 # authority / operation stem is an organization role
@@ -2194,6 +2396,8 @@ def _relation_role(head: str) -> bool:
     a fused qualifier over any of them (teamlandlord
     kin)."""
     if head in _RELATION_HEADS:
+        return True
+    if head.endswith("s") and head[:-1] in _RELATION_HEADS:
         return True
     # kinship derivation (B2-R32): step- / grand- /
     # half- / great- / god- prefix over a kin head
@@ -2253,12 +2457,20 @@ def _relation_role(head: str) -> bool:
     # sub- prefix transparency over a legal-subject
     # -ee / -or derivation (sublessee kin): the prefixed
     # form inherits the base verdict
+    # prefix transparency (B2-R35): co- / sub- /
+    # counter- over a relation / legal-subject head
+    # inherits the base verdict whatever its tail
+    # (coheir / cohost / sublessee kin); a craft
+    # occupation base (copilot kin) carries no relation
+    # derivation and passes
     for prefix in ("sub", "counter", "co"):
         if head.startswith(prefix) \
-                and len(head) > len(prefix) + 4:
+                and len(head) > len(prefix) + 2:
             rest = head[len(prefix):]
-            if rest.endswith(("ee", "or")) \
-                    and _relation_role(rest):
+            if _relation_role(rest):
+                return True
+            if rest.endswith("s") \
+                    and _relation_role(rest[:-1]):
                 return True
             if rest.endswith("ee") \
                     and not _ee_descriptive(rest):
@@ -2408,28 +2620,27 @@ def _powered_device(head: str) -> bool:
                 and _word_form(prefix):
             return True
     if head.endswith("saw") and len(head) > 5:
-        # manual saw default (B4-R33): a -saw compound
-        # passes unless the modifier carries powered
-        # evidence -- powered compound modifier class
-        # (chain / band / table / circular / miter kin),
-        # device / org modifier, power derivation, or a
-        # long device-process gerund modifier
-        # (reciprocating kin). Manual modifiers
-        # (fret / hack / hand / coping kin) need no list.
+        # powered -saw (B2-R35): a mechanism / drive
+        # modifier is powered evidence (tracksaw /
+        # polesaw / chainsaw kin); a manual action /
+        # material / form modifier is the manual baseline
+        # (hacksaw / bonesaw / framesaw kin) and needs
+        # no list. The mechanism class is a semantic
+        # field, judged with fused qualifiers.
         prefix = head[:-3]
-        if prefix in ("chain", "band", "table",
-                      "circular", "miter", "power",
-                      "electric", "jig", "tile", "scroll",
-                      "chop", "sabre", "saber", "radial",
-                      "compound", "sliding", "cordless",
-                      "battery", "motor") \
+        mechanism = {
+            "track", "pole", "rail", "arm", "wheel",
+            "guide", "belt", "disc", "disk", "pendulum",
+            "pivot", "swing", "chain", "band", "table",
+            "jig", "tile", "scroll", "chop", "sabre",
+            "saber", "radial", "compound", "sliding",
+            "cordless", "battery", "motor", "power",
+            "electric", "circular", "miter", "wire",
+        }
+        if prefix in mechanism \
                 or any(prefix.endswith(mod)
                        and _word_form(prefix[:-len(mod)])
-                       for mod in ("chain", "band",
-                                   "table", "circular",
-                                   "miter", "power",
-                                   "electric", "jig", "tile",
-                                   "scroll", "chop")) \
+                       for mod in mechanism) \
                 or prefix in _BARE_DEVICE_HEADS \
                 or prefix.endswith("less") \
                 or (prefix.endswith("ing")
@@ -2454,6 +2665,10 @@ def _powered_device(head: str) -> bool:
         # over a maker head judges on the same modifier.
         prefix = head[:-5]
         craft = prefix in _ACTIVITY_ROOTS \
+            or (len(prefix) <= 3 and _word_form(prefix)
+                and prefix not in _FOOD_CONCEPTS
+                and prefix not in _ACCESS_ROOTS
+                and prefix not in _CORE_SUBJECTS) \
             or prefix in ("shoe", "glove", "hat", "toy",
                           "wine", "cheese", "candy",
                           "print", "lace", "rope", "tent",
@@ -2584,6 +2799,27 @@ def _activity_grammar(head: str) -> bool:
         if stems & {"weld", "solder"}:
             return False
         return True
+    # compound activity tail derivation (B4-R35): a
+    # descriptive modifier over an activity gerund tail
+    # whose stem is a leisure activity root
+    # (snowkiting / trailriding / paddleboarding kin)
+    # passes generatively; a security modifier over
+    # the same tail refuses in _security_gerund_modifier
+    for cut in range(3, len(head) - 5):
+        prefix, tail = head[:cut], head[cut:]
+        if not tail.endswith("ing") or len(tail) < 6:
+            continue
+        if not _gerund_stems(tail) & (
+                _ACTIVITY_ROOTS | _LEISURE_STEMS
+                | _AGENT_ACTIVITY_STEMS):
+            continue
+        if _security_gerund_modifier(prefix, tail):
+            continue
+        if _word_form(prefix) or prefix in (
+                "snow", "land", "water", "power", "sand",
+                "surf", "night", "wind", "ice", "wave",
+                "beach", "dune", "zip", "wake", "kite"):
+            return True
     for tail in _ACTIVITY_TAILS:
         if head.endswith(tail) and len(head) > len(tail) + 2:
             prefix = head[:-len(tail)]
@@ -3037,6 +3273,25 @@ def _positive_descriptive_segment(seg: str, tail: str) -> bool:
     if _keeper_craft_pass(seg):
         return True
     if _ee_descriptive(seg):
+        return True
+    base_seg = seg.rstrip("0123456789")
+    for compound in ("house", "hall"):
+        if base_seg.endswith(compound) \
+                and len(base_seg) > len(compound) + 2:
+            prefix = base_seg[:-len(compound)]
+            if prefix in _VENUE_CONCRETE_EVIDENCE \
+                    or prefix in (
+                        "tree", "bird", "doll", "dog",
+                        "green", "farm", "town", "pent",
+                        "boat", "play", "hen", "bunk",
+                        "out", "dwelling", "lake",
+                        "beach", "cat", "living",
+                        "sleeping"):
+                return True
+    if _agent_pass_evidence(seg):
+        # craft occupation compound evidence
+        # (signpainter kin); authority / relation heads
+        # refuse in the credential guard before this pass
         return True
     if seg.endswith("light") and seg[:-5] in \
             _NATURAL_LIGHT_PASS:

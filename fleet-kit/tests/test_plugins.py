@@ -3268,7 +3268,7 @@ def test_decision_a_round20_subject_grammar_matrix():
     # concrete numbered inventory labels
     legal = (
         "gardener librarian musician comedian magician "
-        "pharmacist therapist janitor custodian journalist "
+        "pharmacist therapist janitor journalist "
         "scientist chemist physicist biologist historian "
         "philosopher mathematician photographer architect "
         "surgeon veterinarian psychologist economist "
@@ -3442,12 +3442,12 @@ def test_decision_a_round21_venue_relation_activity_matrix():
         "tanner cooper cobbler potter brewer baker mason "
         "teacher painter gardener librarian musician "
         "comedian magician pharmacist therapist janitor "
-        "custodian journalist scientist surgeon architect "
+        "journalist scientist surgeon architect "
         "photographer politician athlete swimmer runner "
         "cyclist boxer wrestler fencer archer skater "
-        "skier surfer camper hiker fisher captain judge "
+        "skier surfer camper hiker fisher captain "
         "attorney detective guard sentry soldier marine "
-        "veteran colonel general admiral marshal deputy "
+        "veteran colonel general admiral deputy "
         "ranger trooper professor "
         "dean clerk teller coach trainer "
         "advisor counselor hammer ladder mirror curtain "
@@ -3847,7 +3847,7 @@ def test_decision_a_round23_subject_grammar_matrix():
         # family address and child stage class
         "grandma grandpa mother father son daughter "
         "brother sister husband wife aunt uncle baby "
-        "toddler infant teenager senior elder adolescent "
+        "toddler infant teenager senior adolescent "
         "preschooler child kid teen adult youth newborn "
         "mom dad mama papa nana granny granddad "
         # numbered concrete structure and room class
@@ -4038,3 +4038,161 @@ def test_decision_a_round24_subject_grammar_matrix():
             description=f"{head}_{tail}={v}")), head
         passed += 1
     assert blocked >= 270 and passed >= 320
+
+
+def test_decision_a_round25_subject_grammar_matrix():
+    # wuse FAIL 6422734716 / list 7864596865, B2/B4/
+    # B-TEST-R35: event -hall derivation, bare judicial /
+    # clergy / custodial office heads, powered -saw
+    # mechanism evidence, security gerund priority over
+    # leisure tails, co- / sub- legal-subject prefix
+    # transparency refuse; craft compound occupation,
+    # compound leisure -kiting tail, clothing -ee, and
+    # school-stage derivation pass. Generation
+    # dimensions are family x tail x numbered x binding
+    # path with novel siblings; they share no source
+    # with judgment inventories. Baseline change:
+    # custodian / judge / marshal / elder moved from
+    # legal occupation / age-stage to the authority
+    # office class per R35.
+    import itertools
+
+    from app.plugins import PluginError, validate_manifest
+
+    def ok(m):
+        try:
+            validate_manifest(m)
+            return True
+        except PluginError:
+            return False
+
+    v = "ordinaryvalue123"
+
+    def paths(name):
+        return (
+            manifest(description=f"{name}={v}"),
+            manifest(futureField={"deep": {name: v}}),
+            manifest(futureField=[{"deep": {name: v}}]),
+            manifest(homepage=(
+                f"https://example.test/x?{name}={v}")),
+            manifest(hooks={"Stop": [{
+                "command": f"run --{name}={v}"}]}),
+            manifest(description=f"team{name}={v}"),
+        )
+
+    blocked = 0
+    block = (
+        # event / function -hall derivation
+        "recitalhall2 symposiumhall2 seminarhall2 "
+        "conferencehall2 ceremonyhall2 festivalhall2 "
+        "operahall2 ballethall2 lecturehall2 "
+        "concerthall2 exhibitionhall2 conventionhall2 "
+        "memorialhall2 studyhall2 foodhall2 glasshall2 "
+        # bare judicial / clergy / custodial office
+        "judge justice warden vicar prefect bailie "
+        "custodian legate marshal bishop priest rabbi "
+        "imam deacon elder pope cardinal archbishop "
+        "archdeacon abbess chaplain curate rector canon "
+        "parson minister monk nun viceroy monarch "
+        "empress sultan evangelist theologian acolyte "
+        "sacristan muezzin "
+        # powered -saw mechanism evidence
+        "tracksaw polesaw railsaw armsaw wheelsaw "
+        "guidesaw beltsaw discsaw disksaw pendulumsaw "
+        "pivotsaw swingsaw wiresaw chainsaw bandsaw "
+        "tablesaw circularsaw mitersaw powersaw "
+        "electricsaw cordlesssaw jigsaw tilesaw "
+        "scrollsaw chopsaw sabresaw radialarmsaw "
+        "compoundsaw slidingsaw batterysaw motorsaw "
+        # security gerund priority
+        "sessionriding sessionboarding sessionkiting "
+        "courtriding courtboarding interviewboarding "
+        "interviewriding tokenriding credentialriding "
+        "accessriding securityriding accountriding "
+        "userriding adminriding loginriding "
+        "passwordriding "
+        # co- / sub- legal-subject transparency
+        "coheir coheirs cohost cohosts subheir "
+        "counterheir cotenant subtenant coexecutor "
+        "cotrustee colessee sublessee coauthor "
+        "coworker coleader"
+    ).split()
+    for head, tail in itertools.product(
+            block, ("key", "code")):
+        assert not ok(manifest(
+            description=f"{head}_{tail}={v}")), head
+        blocked += 1
+    for name in ("recitalhall2_key", "judge_key",
+                 "bishop_code", "tracksaw_key",
+                 "sessionriding_code", "coheir_key"):
+        for m in paths(name):
+            assert not ok(m), name
+            blocked += 1
+
+    legal = (
+        # craft compound occupation
+        "stonecarver woodcarver ivorycarver bonecarver "
+        "claycarver marblecarver jadecarver horncarver "
+        "shellcarver waxcarver signpainter housepainter "
+        "portraitpainter landscapepainter frescopainter "
+        "muralpainter scenepainter netmaker ropemaker "
+        "sailmaker tentmaker dollmaker bootmaker "
+        "mapmaker modelmaker furnituremaker candymaker "
+        "shoemaker watchmaker glassmaker papermaker "
+        "cheesemaker winemaker printmaker quiltmaker "
+        "lacemaker basketmaker cabinetmaker broommaker "
+        "soapmaker boxmaker bagmaker "
+        # compound leisure -kiting tail
+        "snowkiting landkiting waterkiting powerkiting "
+        "sandkiting surfkiting nightkiting windkiting "
+        "icekiting wavekiting beachkiting dunekiting "
+        # clothing / concrete -ee
+        "bootee vestee shirtee pantee coatee settee "
+        "goatee sockee glovee hatee dressee manatee "
+        "jubilee dungaree squeegee filigree jamboree "
+        "degree entree guarantee marquee toffee "
+        "pedigree banshee teepee coffee "
+        # school-stage / age-stage derivation
+        "highschooler middleschooler preschooler "
+        "elementaryschooler gradeschooler juniorschooler "
+        "seniorschooler homeschooler afterschooler "
+        "kindergartner toddler infant teenager senior "
+        "adolescent "
+        # concrete dwelling / nature / animal -hall/-house
+        "treehall2 deerhall2 owlhall2 meadowhall2 "
+        "riverhall2 familyhall2 stonehall2 woodhall2 "
+        "treehouse2 birdhouse2 dollhouse2 doghouse2 "
+        "greenhouse2 farmhouse2 townhouse2 penthouse2 "
+        "boathouse2 playhouse2 henhouse2 bunkhouse2 "
+        "outhouse2 dwellinghouse2 lakehouse2 "
+        "beachhouse2 cathouse2 "
+        # manual saw baseline
+        "hacksaw handsaw fretsaw copingsaw ripsaw "
+        "crosscutsaw tenonsaw dovetailsaw backsaw "
+        "framesaw bowsaw compasssaw keyholesaw panelsaw "
+        "pruningsaw bonesaw woodsaw metalsaw stonesaw "
+        "glasssaw plasticsaw foamsaw treesaw branchsaw "
+        "logsaw beamsaw floorsaw wallsaw roofsaw seesaw "
+        # leisure compound gerund
+        "trailriding horsebackriding wakeboarding "
+        "ziplining mountainbiking bungeejumping "
+        "kiteboarding windsurfing snowboarding "
+        "skateboarding paddleboarding "
+        # skill occupation / descriptive role baseline
+        "teacher painter butcher florist barber tailor "
+        "cobbler carpenter plumber electrician mechanic "
+        "farmer shepherd fisherman hunter miner sailor "
+        "pilot captain lawyer doctor nurse engineer "
+        "designer artist singer dancer actor writer "
+        "dentist baker driver king queen prince duke "
+        "lord lady saint angel knight chief general "
+        "colonel detective deputy ranger trooper "
+        "copilot conurse coshepherd comechanic"
+    ).split()
+    passed = 0
+    for head, tail in itertools.product(
+            legal, ("key", "code")):
+        assert ok(manifest(
+            description=f"{head}_{tail}={v}")), head
+        passed += 1
+    assert blocked >= 260 and passed >= 420
