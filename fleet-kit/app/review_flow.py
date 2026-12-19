@@ -21,6 +21,7 @@ source project are deliberate:
 """
 import base64
 import binascii
+import html
 import hashlib
 import json
 import math
@@ -29,6 +30,7 @@ import unicodedata
 import urllib.parse
 
 from app import mentions as mention_service
+from app.unicode_fold import UNICODE_FOLD_MAP
 
 # --- structured guard -------------------------------------------------------
 
@@ -47,14 +49,15 @@ HIGH_RISK_KINDS = frozenset({
 })
 USER_CONFIRMERS = frozenset({"user", "owner"})
 
-# Cyrillic/Greek lookalikes that NFKC does not fold to Latin.
-_CONFUSABLES = {
-    "а": "a", "е": "e", "о": "o", "р": "p", "с": "c", "у": "y",
-    "х": "x", "і": "i", "ј": "j", "ѕ": "s", "һ": "h", "ԁ": "d",
-    "α": "a", "ε": "e", "ι": "i", "κ": "k", "ν": "v", "ο": "o",
-    "ρ": "p", "τ": "t", "υ": "u", "χ": "x", "ω": "w",
-}
-_ESCAPE_RE = re.compile(r"\\(?:u[0-9a-fA-F]{4}|x[0-9a-fA-F]{2})")
+# Confusable folding uses the generated UTS #39 skeleton table
+# (app.unicode_fold, mirrored from the Dart closure table; Armenian,
+# Cherokee, Cyrillic, Greek, ...). No hand-enumerated lookalike list:
+# a hand table is exactly what sibling variants walk around (B6-R3).
+def _skeleton_fold(text):
+    return "".join(UNICODE_FOLD_MAP.get(ord(ch), ch) for ch in text)
+
+
+_ESCAPE_RE = re.compile(r"\\(?:u[0-9a-fA-F]{4}|U[0-9a-fA-F]{8}|x[0-9a-fA-F]{2})")
 _B64_RE = re.compile(r"^[A-Za-z0-9+/=_-]{4,}$")
 
 
@@ -72,7 +75,9 @@ def _try_base64(text):
     """Decode only when the WHOLE token is base64 for printable text;
     anything else is left untouched (classification then fails closed
     if it is not an allowlisted kind)."""
-    token = text.strip()
+    # Whitespace/newlines inside an encoded spelling are separators,
+    # not a different token (B6-R3: base64 with newline/space).
+    token = re.sub(r"\s+", "", text.strip())
     if not _B64_RE.match(token) or len(token) % 4 == 1:
         return text
     # A plain word (all-lower / all-upper / Capitalized, no padding)
@@ -95,17 +100,26 @@ def _try_base64(text):
 
 
 def canonical_kind(raw):
-    """One normalization layer, run to a fixpoint (bounded): layered
-    encodings (percent-of-percent, base64-of-base64, NFKC producing a
-    fresh escape) cannot slip a different spelling past the guard
-    than the one classified. Returns '' for empty/malformed input;
-    callers fail closed on ''."""
-    if not isinstance(raw, str) or len(raw) > 200:
+    """One normalization layer, run to a TRUE fixpoint: layered
+    encodings (percent/base64/escape/HTML-entity, nested past any
+    small fixed bound) decode until a full pass changes nothing.
+    Every decode step shrinks or preserves length, so the loop
+    terminates; the generous bound is a safety net, and a token
+    still changing at the bound is refused as unmatchable rather
+    than stored half-decoded (B6-R3). Confusables fold via the
+    UTS #39 skeleton table; any residual non-ASCII alphanumeric
+    (a script the skeleton does not fold to ASCII) yields a
+    "nonascii:"-prefixed form that can never equal an ASCII enum
+    (user/owner/original/relay/kinds/outcomes), so visual
+    impersonation cannot be stored as a relay source. Returns ''
+    for empty/malformed input; callers fail closed on ''."""
+    if not isinstance(raw, str) or len(raw) > 4096:
         return ""
     text = raw
-    for _ in range(6):
+    for _ in range(64):
         before = text
         text = unicodedata.normalize("NFKC", text)
+        text = html.unescape(text)
         text = _decode_escapes(text)
         text = urllib.parse.unquote(text)
         text = _try_base64(text.strip())
@@ -114,19 +128,21 @@ def canonical_kind(raw):
         text = unicodedata.normalize("NFKC", text)
         if text == before:
             break
-    text = text.casefold()
-    # Fold accents and confusables, drop every non-alphanumeric
-    # (zero-width, bidi controls, separators, punctuation) so split
-    # spellings reassemble before classification.
+    else:
+        return "nonascii:unresolved-encoding"
+    text = _skeleton_fold(text.casefold()).casefold()
     decomposed = unicodedata.normalize("NFKD", text)
     out = []
     for ch in decomposed:
         if unicodedata.combining(ch):
             continue
-        ch = _CONFUSABLES.get(ch, ch)
+        ch = _skeleton_fold(ch).casefold()
         if ch.isalnum():
             out.append(ch)
-    return "".join(out)
+    folded = "".join(out)
+    if any(ord(ch) > 127 for ch in folded):
+        return "nonascii:" + folded
+    return folded
 
 
 def action_fingerprint(action, assignee):
@@ -292,10 +308,11 @@ def validate_commander_card(card):
                                     "card.instruction.kind"))
     source = canonical_kind(_nonblank(instruction.get("source"),
                                       "card.instruction.source"))
-    if not kind or not source:
+    if not kind or not source or source.startswith("nonascii:"):
         raise ValueError(
             "card.instruction.kind/source must canonicalize to a "
-            "non-empty token")
+            "non-empty ASCII token (unfoldable-script spellings are "
+            "refused, never stored as a visual impersonation)")
     if kind not in ("original", "relay"):
         raise ValueError("card.instruction.kind must be original or relay")
     if kind == "original" and source not in ("user", "owner"):
@@ -407,7 +424,7 @@ def _norm_name(raw):
     for ch in decomposed:
         if unicodedata.combining(ch):
             continue
-        ch = _CONFUSABLES.get(ch, ch)
+        ch = _skeleton_fold(ch)
         if ch.isalnum():
             out.append(ch)
     return "".join(out)
@@ -429,9 +446,11 @@ def mention_token(member, members=None):
                  == _norm_name(name)
                  and _norm_name(m.get("channel") or "hub")
                  == _norm_name(channel)]
+        # Case-SENSITIVE prefix uniqueness (B7-R3b): ids differing
+        # only by case are different members, and resolution matches
+        # prefixes case-sensitively, so their tokens already differ.
         while prefix_len < len(agent_id) and any(
-                peer.casefold().startswith(
-                    agent_id[:prefix_len].casefold())
+                peer.startswith(agent_id[:prefix_len])
                 for peer in peers):
             prefix_len += 1
     return f"@{name}({channel}#{agent_id[:prefix_len]})"
@@ -443,8 +462,13 @@ _TOKEN_RE = re.compile(r"^@?([^\s@()]+)(?:\(([^()#\s]+)#([^\s()]+)\))?$")
 def resolve_mention(token, members):
     """Resolve one @token against members [{agent_id, name, channel}].
 
-    Exact agent id wins; name(channel#id-prefix) must match name,
-    channel AND an id prefix of at least 4 chars, uniquely; a bare
+    One contract for generation and resolution (B7-R3a/R3b): exact
+    agent id matches EXACTLY (case-only difference is a different
+    member, never folded); name(channel#id-prefix) matches name and
+    channel normalized but the id prefix case-sensitively, at any
+    length >= 1, so every generated candidate token -- short ids
+    and case-only-distinct ids included -- resolves to exactly its
+    member. A full-id prefix beats longer ids it prefixes. A bare
     name resolves only when unique, otherwise AmbiguousMention.
     """
     raw = str(token or "").strip()
@@ -452,23 +476,28 @@ def resolve_mention(token, members):
     if not match:
         raise ValueError(f"malformed mention token {token!r}")
     name_part, channel, prefix = match.groups()
-    # Exact agent-id mention (ids are unique by construction).
-    for member in members:
-        if str(member["agent_id"]).casefold() == name_part.casefold() \
-                and channel is None:
-            return member["agent_id"]
+    if channel is None:
+        for member in members:
+            if str(member["agent_id"]) == name_part:
+                return member["agent_id"]
+        # A case-only variant of an existing id is NOT that member:
+        # refuse instead of folding onto the wrong member.
+        if any(str(m["agent_id"]).casefold() == name_part.casefold()
+               for m in members):
+            raise ValueError(
+                f"mention {token!r} differs from an agent id only by "
+                "case; use the exact id or a disambiguation token")
     wanted = _norm_name(name_part)
     named = [m for m in members
              if _norm_name(m.get("name") or m["agent_id"]) == wanted]
     if channel is not None:
-        if len(prefix) < 4:
-            raise ValueError(
-                "disambiguation id prefix must be at least 4 characters")
         hits = [m for m in named
                 if _norm_name(m.get("channel") or "hub")
                 == _norm_name(channel)
-                and str(m["agent_id"]).casefold().startswith(
-                    prefix.casefold())]
+                and str(m["agent_id"]).startswith(prefix)]
+        exact = [m for m in hits if str(m["agent_id"]) == prefix]
+        if exact:
+            hits = exact
         if len(hits) == 1:
             return hits[0]["agent_id"]
         if not hits:

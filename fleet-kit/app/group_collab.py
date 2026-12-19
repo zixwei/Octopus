@@ -383,7 +383,7 @@ def _plan(mode, participants, lead_reviewer, chain, commander, assignments,
     if participants or lead_reviewer or chain or drafter or reviewer \
             or finalizer:
         raise ValueError("commander mode takes commander + assignments only")
-    if not commander:
+    if not isinstance(commander, str) or not commander.strip():
         raise ValueError("commander mode requires commander")
     if not assignments:
         raise ValueError("commander mode requires at least one assignment")
@@ -393,7 +393,7 @@ def _plan(mode, participants, lead_reviewer, chain, commander, assignments,
             raise ValueError("each assignment must be an object")
         agent_id = item.get("agent_id")
         instruction = item.get("instruction")
-        if not agent_id:
+        if not isinstance(agent_id, str) or not agent_id.strip():
             raise ValueError("each assignment requires agent_id")
         if instruction is not None and (
                 not isinstance(instruction, str)
@@ -417,7 +417,11 @@ def _plan(mode, participants, lead_reviewer, chain, commander, assignments,
                               item.get("action"), agent_id)
                           if kind in review_flow.HIGH_RISK_KINDS
                           else None)})
-    if commander in [s["agent_id"] for s in steps]:
+    # The board lowercases reviewer/assignee (fleet.add_task), so a
+    # case-only commander/assignee pair IS self-review there; refuse
+    # at plan time instead of landing cards then orphaning (B3-R3).
+    if isinstance(commander, str) and commander.casefold() in [
+            str(s["agent_id"]).casefold() for s in steps]:
         raise ValueError("commander must not be one of the assignees")
     steps.append({"role": "commander", "agent_id": commander,
                   "instruction": None})
@@ -489,29 +493,54 @@ def _run_view(conn, run):
             "created_at": run["created_at"], "updated_at": run["updated_at"]}
 
 
+_PLAN_STR_FIELDS = ("drafter", "reviewer", "finalizer", "commander",
+                    "lead_reviewer")
+_PLAN_STR_LIST_FIELDS = ("participants", "chain", "stages")
+
+
 def _normalize_plan(plan):
-    """One stored-plan shape normalization at read: degraded rows
-    (assignments dict/str, entry non-dict, card non-dict, plan
-    non-dict) degrade to empty fields instead of 500ing GET /
-    advance / list and dispatch progression."""
+    """One stored-plan shape normalization at read (B5/B5-R3): EVERY
+    plan field consumed with type assumptions degrades to a typed
+    empty value instead of 500ing GET / advance / list or the
+    review-return insert -- assignments and their entry fields, and
+    the scalar/list role fields (drafter/reviewer/finalizer/
+    commander/lead_reviewer/participants/chain/stages)."""
     if not isinstance(plan, dict):
         return {}
     plan = dict(plan)
-    if "assignments" not in plan:
-        return plan
-    assignments = plan.get("assignments")
-    if not isinstance(assignments, list):
-        assignments = []
-    normalized = []
-    for entry in assignments:
-        if not isinstance(entry, dict):
-            normalized.append({})
-            continue
-        entry = dict(entry)
-        if not isinstance(entry.get("card"), dict):
-            entry["card"] = {}
-        normalized.append(entry)
-    plan["assignments"] = normalized
+    for field in _PLAN_STR_FIELDS:
+        if field in plan and not isinstance(plan[field], str):
+            plan[field] = None
+    for field in _PLAN_STR_LIST_FIELDS:
+        if field in plan:
+            value = plan[field]
+            plan[field] = ([v for v in value if isinstance(v, str)]
+                           if isinstance(value, list) else [])
+    if "assignments" in plan:
+        assignments = plan.get("assignments")
+        if not isinstance(assignments, list):
+            assignments = []
+        normalized = []
+        for entry in assignments:
+            if not isinstance(entry, dict):
+                normalized.append({})
+                continue
+            entry = dict(entry)
+            for field in ("agent_id", "instruction", "action_kind",
+                          "card_id"):
+                if field in entry and not isinstance(entry[field], str):
+                    entry[field] = None
+            card = entry.get("card")
+            if not isinstance(card, dict):
+                entry["card"] = {}
+            else:
+                card = dict(card)
+                lease = card.get("lease_minutes")
+                if isinstance(lease, bool) or not isinstance(lease, int):
+                    card["lease_minutes"] = None
+                entry["card"] = card
+            normalized.append(entry)
+        plan["assignments"] = normalized
     return plan
 
 
@@ -601,14 +630,24 @@ def _release_confirmations(fingerprints):
 
 
 def _void_cards(tenant_id, auth, card_ids):
+    """Compensation void with one retry; returns card ids that could
+    NOT be voided. Failures are never silently swallowed (B3-R3):
+    callers surface them in the raised error / audit."""
     from app import fleet as fleet_service
+    failed = []
     for card_id in card_ids:
-        try:
-            fleet_service.transition(
-                tenant_id, auth, card_id, "void",
-                "commander dispatch rolled back: card landing failed")
-        except Exception:  # noqa: BLE001 -- best-effort compensation
-            logger.exception("commander card void failed card=%s", card_id)
+        for attempt in (1, 2):
+            try:
+                fleet_service.transition(
+                    tenant_id, auth, card_id, "void",
+                    "commander dispatch rolled back: card landing failed")
+                break
+            except Exception:  # noqa: BLE001 -- compensation, retried
+                if attempt == 2:
+                    logger.exception(
+                        "commander card void failed card=%s", card_id)
+                    failed.append(card_id)
+    return failed
 
 
 def _create_commander_cards(tenant_id, chat_id, goal, commander, steps,
@@ -646,15 +685,22 @@ def _create_commander_cards(tenant_id, chat_id, goal, commander, steps,
                 acceptance_criteria=card["acceptance_criteria"],
                 non_goals=card["non_goals"])
             created.append(card_id)
-        except FleetError as exc:
-            if "exists" not in str(exc):
-                # Atomic landing: void every card THIS attempt
-                # created, so a partial failure never orphans a
-                # board card (pre-existing reused cards stay).
-                _void_cards(tenant_id, auth, created)
-                raise ValueError(
-                    f"commander card {card_id} rejected: {exc}") from exc
-            # Idempotent retry of the same run: card already landed.
+        except Exception as exc:  # noqa: BLE001 -- B3-R3: ANY failure
+            if isinstance(exc, FleetError) and "exists" in str(exc):
+                # Idempotent retry of the same run: card already landed.
+                continue
+            # Atomic landing: void every card THIS attempt created,
+            # whatever the exception type (FleetError, the board's
+            # plain ValueError on case-normalized self-review, or
+            # anything else), so a partial failure never orphans a
+            # board card (pre-existing reused cards stay). Void
+            # failures surface in the error, never swallowed.
+            unvoided = _void_cards(tenant_id, auth, created)
+            suffix = (f"; WARNING unvoided orphan cards {unvoided}"
+                      if unvoided else "")
+            raise ValueError(
+                f"commander card {card_id} rejected: {exc}{suffix}"
+            ) from exc
     return created
 
 
@@ -758,8 +804,13 @@ def _create_run_inner(tenant_id, chat_id, mode, goal, participants,
         # Lost a cross-process same-key race after landing cards:
         # void this attempt's cards and release its confirmations so
         # the loser never orphans board cards.
-        _void_cards(tenant_id, auth, created_cards)
+        unvoided = _void_cards(tenant_id, auth, created_cards)
         _release_confirmations(consumed_confirmations)
+        if unvoided:
+            raise ValueError(
+                "commander dispatch lost a same-key race and could "
+                f"not void its cards {unvoided}; manual cleanup "
+                "required")
         # Reconcile only after the connection above is returned:
         # _reconcile borrows its own connections, and a nested borrow
         # here fail-fasts to 503 under contention (F6 variant).
@@ -874,13 +925,20 @@ def _step_outcomes(steps):
                     outcome["report"] = gc._message_text(payload)
                     # Structured reviewer outcome only: a payload field,
                     # canonicalized; free text never decides rollback.
-                    if isinstance(payload, dict):
+                    if isinstance(payload, dict) and (
+                            "review_outcome" in payload
+                            or "outcome" in payload):
                         raw_outcome = payload.get("review_outcome")
                         if raw_outcome is None:
                             raw_outcome = payload.get("outcome")
-                        if isinstance(raw_outcome, str):
-                            outcome["review_outcome"] = \
-                                review_flow.canonical_kind(raw_outcome)
+                        # A present-but-malformed structured outcome
+                        # (non-string, empty after canonicalization)
+                        # is marked, never ignored (B4-R3 fail-open).
+                        outcome["review_outcome"] = (
+                            review_flow.canonical_kind(raw_outcome)
+                            if isinstance(raw_outcome, str)
+                            else "nonascii:malformed-outcome") or \
+                            "nonascii:malformed-outcome"
         # report_message_id is only written on completion, so a failed /
         # cancelled step that replied before failing would lose its
         # partial report. Fall back to the task agent's latest message
@@ -991,14 +1049,33 @@ def _handle_review_return(run, view):
     review_step = review_steps[-1]
     outcome = _step_outcomes([review_step]).get(
         review_step["task_id"]) or {}
-    if outcome.get("review_outcome") != "returned":
+    structured = outcome.get("review_outcome")
+    if structured in (None, "completed"):
         return False
     plan = view.get("plan") or {}
-    drafter, reviewer = plan.get("drafter"), plan.get("reviewer")
+    # Roles derive from the steps themselves (plan fields may be
+    # degraded, B5-R3); plan is only a fallback.
+    draft_steps = [s for s in steps if s["role"] == "draft"]
+    drafter = (draft_steps[-1]["agent_id"] if draft_steps
+               else plan.get("drafter"))
+    reviewer = review_step["agent_id"] or plan.get("reviewer")
     finalize = next((s for s in steps if s["role"] == "finalize"
                      and not s["task_id"]), None)
-    if not drafter or not reviewer or finalize is None:
-        return False
+    if structured != "returned" or not drafter or not reviewer \
+            or finalize is None:
+        # Unknown/malformed structured outcome (or a return that
+        # cannot be honored): fail closed -- mark the review step
+        # and fail the run; finalize NEVER dispatches (B4-R3).
+        with db.connect() as conn:
+            _ensure(conn)
+            conn.execute(
+                "UPDATE group_collab_steps SET status = 'returned' "
+                "WHERE run_id = ? AND step_index = ?",
+                (run["run_id"], review_step["step_index"]))
+            conn.commit()
+        _set_run_status(run, "failed",
+                        failure_reason="review_outcome_malformed")
+        return True
     returns_done = sum(1 for s in steps if s["role"] == "draft") - 1
     with db.connect() as conn:
         _ensure(conn)
@@ -1041,6 +1118,30 @@ def _handle_review_return(run, view):
             (run["run_id"], base + 1, reviewer))
         conn.commit()
     return True
+
+
+def _dispatch_still_due(chat_id, run, index, step):
+    """B4-R3 race guard: re-read steps inside the dispatch decision.
+    A reconcile holding a pre-return view must not dispatch finalize
+    after another reconcile handled the return (inserted draft/review
+    steps shift indexes and change what is due). The step at this
+    index must still be the same role/agent, undispatched, and due
+    on the fresh view."""
+    with db.connect() as conn:
+        _ensure(conn)
+        fresh_run = _load_run(conn, chat_id, run["run_id"])
+        if fresh_run["status"] != "running":
+            return False
+        view = _run_view(conn, fresh_run)
+        conn.commit()
+    if index >= len(view["steps"]):
+        return False
+    fresh = view["steps"][index]
+    if fresh["task_id"] or fresh["role"] != step["role"] \
+            or fresh["agent_id"] != step["agent_id"]:
+        return False
+    due, forced = _due_steps(fresh_run["mode"], view["steps"])
+    return forced is None and index in due
 
 
 def _reconcile(tenant_id, chat, run, auth):
@@ -1112,6 +1213,11 @@ def _reconcile(tenant_id, chat, run, auth):
                 blocked[index] = reason
                 run = {**run, "status": "failed", "failure_reason": reason}
                 break
+            if not _dispatch_still_due(chat_id, run, index, step):
+                # State moved under us (e.g. a concurrent reconcile
+                # handled a review return): skip; the next reconcile
+                # on a fresh view decides.
+                continue
             try:
                 task = orchestration.create_task(
                     tenant_id, step["agent_id"],
