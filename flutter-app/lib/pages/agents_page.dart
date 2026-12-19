@@ -390,6 +390,8 @@ class _AgentsPageState extends ConsumerState<AgentsPage> {
   }
 
   void _scheduleRefresh() {
+    // SSE event = server state changed; cached GETs are stale.
+    ref.read(apiClientProvider).invalidateGetCache();
     _refreshDebounce?.cancel();
     _refreshDebounce = Timer(const Duration(milliseconds: 300), () {
       if (!mounted) return;

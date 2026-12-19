@@ -84,15 +84,22 @@ class ApiClient {
 
   void _invalidateGetCache() {
     _cacheGeneration++;
-    _invalidateGetCache();
+    _getCache.clear();
     _inFlightGets.clear();
   }
 
+  /// SSE 事件到达时调用: 事件意味着服务端状态已变, 缓存必须
+  /// 失效, 否则事件触发的刷新会读到事件前数据。
+  void invalidateGetCache() => _invalidateGetCache();
+
   String _getKey(String path, Map<String, dynamic>? query) {
     if (query == null || query.isEmpty) return path;
-    final List<MapEntry<String, dynamic>> entries = query.entries.toList()
-      ..sort((a, b) => a.key.compareTo(b.key));
-    return '$path?${entries.map((e) => '${e.key}=${e.value}').join('&')}';
+    final List<String> keys = query.keys.toList()..sort();
+    // Structured encoding: bare k=v joins collide
+    // ({q:'x&types=y'} vs {q:'x',types:'y'}).
+    return '$path?${jsonEncode(<String, dynamic>{
+      for (final String k in keys) k: query[k],
+    })}';
   }
 
   Future<dynamic> _cachedGetData(
@@ -101,16 +108,27 @@ class ApiClient {
     Future<dynamic> Function() load,
   ) async {
     final String hubUrl = await _authStore.readHubUrl();
-    final String key = '$hubUrl|${_getKey(path, queryParameters)}';
+    final String? tenantKey = await _authStore.readTenantKey();
+    // Tenant scope in key: same Hub URL, different profile must
+    // never read the previous profile's cache.
+    final String scope = tenantKey == null
+        ? 'none'
+        : tenantKey.hashCode.toRadixString(36);
+    final String key = '$hubUrl|$scope|${_getKey(path, queryParameters)}';
     final int generation = _cacheGeneration;
     final ({dynamic data, DateTime expiresAt})? hit = _getCache[key];
-    if (hit != null && DateTime.now().isBefore(hit.expiresAt)) {
-      return Future<dynamic>.value(hit.data);
+    if (hit != null) {
+      if (DateTime.now().isBefore(hit.expiresAt)) {
+        return Future<dynamic>.value(hit.data);
+      }
+      _getCache.remove(key); // expired: evict, no unbounded growth
     }
     final Future<dynamic>? pending = _inFlightGets[key];
     if (pending != null) return pending;
-    final Future<dynamic> future = load().then((dynamic data) {
+    late final Future<dynamic> future;
+    future = load().then((dynamic data) {
       if (generation == _cacheGeneration) {
+        if (_getCache.length >= 128) _getCache.clear();
         _getCache[key] =
             (data: data, expiresAt: DateTime.now().add(_getCacheTtl));
       }
@@ -188,11 +206,17 @@ class ApiClient {
     bool retryable = false,
   }) async {
     _invalidateGetCache();
-    final Response<dynamic> response = await _request(
-      () => _dio.post<dynamic>(path, data: data),
-      retryable: retryable,
-    );
-    return asJsonMap(response.data);
+    try {
+      final Response<dynamic> response = await _request(
+        () => _dio.post<dynamic>(path, data: data),
+        retryable: retryable,
+      );
+      return asJsonMap(response.data);
+    } finally {
+      // Write-complete bump: a GET issued mid-write captured the
+      // new generation but may hold pre-write server state.
+      _invalidateGetCache();
+    }
   }
 
   Future<Map<String, dynamic>> put(
@@ -201,11 +225,17 @@ class ApiClient {
     bool retryable = false,
   }) async {
     _invalidateGetCache();
-    final Response<dynamic> response = await _request(
-      () => _dio.put<dynamic>(path, data: data),
-      retryable: retryable,
-    );
-    return asJsonMap(response.data);
+    try {
+      final Response<dynamic> response = await _request(
+        () => _dio.put<dynamic>(path, data: data),
+        retryable: retryable,
+      );
+      return asJsonMap(response.data);
+    } finally {
+      // Write-complete bump: a GET issued mid-write captured the
+      // new generation but may hold pre-write server state.
+      _invalidateGetCache();
+    }
   }
 
   Future<Map<String, dynamic>> patch(
@@ -214,11 +244,17 @@ class ApiClient {
     bool retryable = false,
   }) async {
     _invalidateGetCache();
-    final Response<dynamic> response = await _request(
-      () => _dio.patch<dynamic>(path, data: data),
-      retryable: retryable,
-    );
-    return asJsonMap(response.data);
+    try {
+      final Response<dynamic> response = await _request(
+        () => _dio.patch<dynamic>(path, data: data),
+        retryable: retryable,
+      );
+      return asJsonMap(response.data);
+    } finally {
+      // Write-complete bump: a GET issued mid-write captured the
+      // new generation but may hold pre-write server state.
+      _invalidateGetCache();
+    }
   }
 
   Future<Map<String, dynamic>> delete(
@@ -226,11 +262,15 @@ class ApiClient {
     bool retryable = false,
   }) async {
     _invalidateGetCache();
-    final Response<dynamic> response = await _request(
-      () => _dio.delete<dynamic>(path),
-      retryable: retryable,
-    );
-    return asJsonMap(response.data);
+    try {
+      final Response<dynamic> response = await _request(
+        () => _dio.delete<dynamic>(path),
+        retryable: retryable,
+      );
+      return asJsonMap(response.data);
+    } finally {
+      _invalidateGetCache();
+    }
   }
 
   /// GET /bootstrap: 首屏四分区一次拿齐; 分区为 null/形状不对
@@ -709,6 +749,7 @@ class ApiClient {
         ),
       ),
     );
+    _invalidateGetCache();
     return SharedFile.fromJson(asJsonMap(response.data));
   }
 
@@ -754,9 +795,13 @@ class ApiClient {
   /// DELETE /files/{id}: 删元数据 + 字节。
   Future<void> deleteSharedFile(String fileId) async {
     _invalidateGetCache();
-    await _request(
-      () => _dio.delete<dynamic>('/files/${_enc(fileId)}'),
-    );
+    try {
+      await _request(
+        () => _dio.delete<dynamic>('/files/${_enc(fileId)}'),
+      );
+    } finally {
+      _invalidateGetCache();
+    }
   }
 
   /// 共享记忆库 (docs/shared-memory.md): 程序端用租户 key 管理三层;

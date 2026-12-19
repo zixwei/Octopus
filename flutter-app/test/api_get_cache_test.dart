@@ -38,12 +38,13 @@ class _CountingAdapter implements HttpClientAdapter {
 
 class _FakeAuthStore extends AuthStore {
   String hubUrl = 'https://hub-a.example';
+  String tenantKey = 'test-key';
 
   @override
   Future<String> readHubUrl() async => hubUrl;
 
   @override
-  Future<String?> readTenantKey() async => 'test-key';
+  Future<String?> readTenantKey() async => tenantKey;
 }
 
 void main() {
@@ -91,6 +92,43 @@ void main() {
     final ApiClient api = client(adapter, store);
     await api.get('/agents');
     store.hubUrl = 'https://hub-b.example';
+    await api.get('/agents');
+    expect(adapter.calls, 2);
+  });
+
+  test('失效函数可重入调用不崩', () async {
+    final _CountingAdapter adapter = _CountingAdapter();
+    final ApiClient api = client(adapter, _FakeAuthStore());
+    api.invalidateGetCache();
+    api.invalidateGetCache();
+    expect((await api.get('/agents'))['v'], 1);
+  });
+
+  test('同 Hub 切档案不读旧缓存', () async {
+    final _CountingAdapter adapter = _CountingAdapter();
+    final _FakeAuthStore store = _FakeAuthStore();
+    final ApiClient api = client(adapter, store);
+    await api.get('/agents');
+    store.tenantKey = 'other-key';
+    await api.get('/agents');
+    expect(adapter.calls, 2);
+  });
+
+  test('查询键结构化不碰撞', () async {
+    final _CountingAdapter adapter = _CountingAdapter();
+    final ApiClient api = client(adapter, _FakeAuthStore());
+    await api.get('/search',
+        queryParameters: <String, dynamic>{'q': 'x&types=y'});
+    await api.get('/search',
+        queryParameters: <String, dynamic>{'q': 'x', 'types': 'y'});
+    expect(adapter.calls, 2);
+  });
+
+  test('SSE 失效后读必新', () async {
+    final _CountingAdapter adapter = _CountingAdapter();
+    final ApiClient api = client(adapter, _FakeAuthStore());
+    await api.get('/agents');
+    api.invalidateGetCache();
     await api.get('/agents');
     expect(adapter.calls, 2);
   });
