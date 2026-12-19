@@ -97,10 +97,18 @@ Mechanism rewrite inspired by ldjx7/multi-agent-account-manager
   account/identity change, delete, publish, create/delete bot,
   merge, deploy) require `confirmation{confirmed_by: user|owner,
   fingerprint}` where the fingerprint binds canonical kind + raw
-  spelling + target + amount + assignee -- a member/commander cannot
-  confirm their own dispatch, and a confirmation cannot be replayed
-  onto another action. Unknown/malformed kinds fail closed. Free-text
-  wording never classifies an action.
+  spelling + target + amount + exact assignee. Confirmation validity
+  binds the authenticated actor class: only a user-authenticated
+  (tenant-key) request may assert user confirmation -- an
+  agent-authenticated dispatch can never confirm by computing the
+  (unkeyed) fingerprint. Each confirmation is consumed once, bound
+  to its dispatch instance (chat + client key + assignment index);
+  replay in another run is refused, same-instance retry is
+  idempotent. Unknown/malformed kinds fail closed. Free-text
+  wording never classifies an action, which makes declaring the
+  structured `action` the dispatcher's duty: an undeclared
+  high-risk instruction is not classified here and downstream
+  execution-side R-01 still applies.
 - **@mention disambiguation**: same-name members are addressed as
   `@name(channel#id-prefix)` (prefix >= 4 chars) or by exact agent
   id. A bare `@name` matching several members raises a clarification
@@ -110,6 +118,11 @@ Mechanism rewrite inspired by ldjx7/multi-agent-account-manager
 - **Review three-stage**: `review_flow.next_stage` is the stage
   machine (draft -> review -> finalize, review may return work to
   draft); the collab run enforces the same gate at dispatch time.
+  The reviewer outcome is structured: reply payload
+  `{text, review_outcome: "completed" | "returned"}`. `returned`
+  inserts a new draft + review round before finalize and finalize
+  never runs on a return (cap 10 returns, then the run fails);
+  free text alone never decides the outcome.
 
 Real-device behaviour is UNKNOWN until verified on the desktop app;
 the API above is covered by tests only.

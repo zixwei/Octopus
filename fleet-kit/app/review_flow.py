@@ -75,6 +75,14 @@ def _try_base64(text):
     token = text.strip()
     if not _B64_RE.match(token) or len(token) % 4 == 1:
         return text
+    # A plain word (all-lower / all-upper / Capitalized, no padding)
+    # is a word, not an encoding: "User"/"Sign" are themselves valid
+    # base64 for printable junk and must not canonicalize away from
+    # their meaning. Encoded spellings carry padding or mixed-case
+    # entropy a plain word does not.
+    if token.isalpha() and (token.islower() or token.isupper()
+                            or token == token.capitalize()):
+        return text
     padded = token + "=" * (-len(token) % 4)
     try:
         raw = base64.b64decode(padded, altchars=b"-_", validate=False)
@@ -101,9 +109,12 @@ def canonical_kind(raw):
         text = _decode_escapes(text)
         text = urllib.parse.unquote(text)
         text = _try_base64(text.strip())
-        text = unicodedata.normalize("NFKC", text).casefold()
+        # No casefold inside the loop: it would destroy the case
+        # information a nested base64 layer still needs.
+        text = unicodedata.normalize("NFKC", text)
         if text == before:
             break
+    text = text.casefold()
     # Fold accents and confusables, drop every non-alphanumeric
     # (zero-width, bidi controls, separators, punctuation) so split
     # spellings reassemble before classification.
@@ -135,7 +146,9 @@ def action_fingerprint(action, assignee):
         # target string than the one the user confirmed.
         "target": target if isinstance(target, str) else "",
         "amount": amount,
-        "assignee": str(assignee or "").strip().lower(),
+        # Exact assignee: g1 and G1 are distinct assignees; a
+        # confirmation bound to one never validates for the other.
+        "assignee": assignee if isinstance(assignee, str) else "",
     }
     return hashlib.sha256(json.dumps(
         payload, sort_keys=True, ensure_ascii=False).encode("utf-8")
@@ -146,7 +159,20 @@ class GuardRefusal(ValueError):
     """Structured-guard refusal (400 at the route)."""
 
 
-def guard_action(action, *, assignee, actor):
+AMOUNT_MAX = 10 ** 15
+
+
+def _amount_ok(amount):
+    # Total over JSON inputs: never float-convert a big int
+    # (math.isfinite(10**400) raises OverflowError -> 500).
+    if isinstance(amount, bool) or not isinstance(amount, (int, float)):
+        return False
+    if isinstance(amount, int):
+        return 0 <= amount <= AMOUNT_MAX
+    return math.isfinite(amount) and 0 <= amount <= AMOUNT_MAX
+
+
+def guard_action(action, *, assignee, actor, actor_is_user=None):
     """Classify a structured action. Returns the canonical kind when
     the dispatch may proceed; raises GuardRefusal otherwise.
 
@@ -167,10 +193,10 @@ def guard_action(action, *, assignee, actor):
         raise GuardRefusal(f"action has unknown fields {sorted(extra)}")
     kind = canonical_kind(action.get("kind"))
     amount = action.get("amount")
-    if amount is not None and (
-            isinstance(amount, bool) or not isinstance(amount, (int, float))
-            or not math.isfinite(amount) or amount < 0):
-        raise GuardRefusal("action.amount must be a finite non-negative number")
+    if amount is not None and not _amount_ok(amount):
+        raise GuardRefusal(
+            "action.amount must be a finite non-negative number "
+            f"no greater than {AMOUNT_MAX}")
     if kind in ALLOW_KINDS:
         return kind
     if kind not in HIGH_RISK_KINDS:
@@ -188,15 +214,23 @@ def guard_action(action, *, assignee, actor):
         raise GuardRefusal(
             f"high-risk action {kind} requires R-01 user confirmation "
             "bound to this action fingerprint")
-    confirmer = str(confirmation.get("confirmed_by") or "").strip().lower()
+    confirmer = canonical_kind(confirmation.get("confirmed_by"))
     if confirmer not in USER_CONFIRMERS:
         raise GuardRefusal(
             "R-01 confirmation must come from the user; a member or "
             "commander cannot confirm their own high-risk dispatch")
-    actor_norm = str(actor or "").strip().lower()
-    if actor_norm and actor_norm == confirmer \
-            and actor_norm not in USER_CONFIRMERS:
-        raise GuardRefusal("actor may not confirm their own dispatch")
+    # Confirmation validity binds the AUTHENTICATED actor class, not
+    # the claimed confirmed_by string: the fingerprint is an unkeyed
+    # hash over public fields, so an agent-authenticated dispatch can
+    # never assert user confirmation by computing it. Only a
+    # user-authenticated (tenant-key) request may satisfy the gate.
+    if actor_is_user is None:
+        actor_is_user = canonical_kind(actor) in USER_CONFIRMERS
+    if not actor_is_user:
+        raise GuardRefusal(
+            "R-01 confirmation may only be asserted by a "
+            "user-authenticated request; an agent-authenticated "
+            "dispatch cannot confirm a high-risk action")
     if confirmation.get("fingerprint") != action_fingerprint(action, assignee):
         raise GuardRefusal(
             "R-01 confirmation fingerprint does not match this exact "
@@ -249,12 +283,19 @@ def validate_commander_card(card):
         raise ValueError("card.instruction must be {text, kind, source}")
     if set(instruction) - {"text", "kind", "source"}:
         raise ValueError("card.instruction has unknown fields")
-    # One normalization for kind/source: case/whitespace variants of
-    # "user"/"owner" are still the user, never a named member source.
-    kind = _nonblank(instruction.get("kind"),
-                     "card.instruction.kind").casefold()
-    source = _nonblank(instruction.get("source"),
-                       "card.instruction.source").casefold()
+    # Guard-grade canonicalization for kind/source (same layer as
+    # action kinds): fullwidth/Cyrillic/zero-width/NBSP/accented/
+    # percent/base64/separated spellings of "user" are still the
+    # user, and legit variants normalize instead of false-blocking.
+    # The canonical form is what gets stored.
+    kind = canonical_kind(_nonblank(instruction.get("kind"),
+                                    "card.instruction.kind"))
+    source = canonical_kind(_nonblank(instruction.get("source"),
+                                      "card.instruction.source"))
+    if not kind or not source:
+        raise ValueError(
+            "card.instruction.kind/source must canonicalize to a "
+            "non-empty token")
     if kind not in ("original", "relay"):
         raise ValueError("card.instruction.kind must be original or relay")
     if kind == "original" and source not in ("user", "owner"):
@@ -372,11 +413,28 @@ def _norm_name(raw):
     return "".join(out)
 
 
-def mention_token(member):
-    """The unambiguous spelling for one member: name(channel#id6)."""
+def mention_token(member, members=None):
+    """The unambiguous spelling for one member: name(channel#prefix).
+    The id prefix lengthens past 6 until unique among same-name +
+    same-channel members, so a clarification candidate token always
+    resolves to exactly its member (shared-prefix ids included)."""
     name = str(member.get("name") or member["agent_id"])
     channel = str(member.get("channel") or "hub")
-    return f"@{name}({channel}#{str(member['agent_id'])[:6]})"
+    agent_id = str(member["agent_id"])
+    prefix_len = min(6, len(agent_id))
+    if members:
+        peers = [str(m["agent_id"]) for m in members
+                 if m is not member
+                 and _norm_name(m.get("name") or m["agent_id"])
+                 == _norm_name(name)
+                 and _norm_name(m.get("channel") or "hub")
+                 == _norm_name(channel)]
+        while prefix_len < len(agent_id) and any(
+                peer.casefold().startswith(
+                    agent_id[:prefix_len].casefold())
+                for peer in peers):
+            prefix_len += 1
+    return f"@{name}({channel}#{agent_id[:prefix_len]})"
 
 
 _TOKEN_RE = re.compile(r"^@?([^\s@()]+)(?:\(([^()#\s]+)#([^\s()]+)\))?$")
@@ -416,14 +474,14 @@ def resolve_mention(token, members):
         if not hits:
             raise ValueError(f"no member matches mention {token!r}")
         raise AmbiguousMention(raw.lstrip("@"), [
-            {"agent_id": m["agent_id"], "token": mention_token(m)}
+            {"agent_id": m["agent_id"], "token": mention_token(m, members)}
             for m in hits])
     if len(named) == 1:
         return named[0]["agent_id"]
     if not named:
         raise ValueError(f"no member matches mention {token!r}")
     raise AmbiguousMention(name_part, [
-        {"agent_id": m["agent_id"], "token": mention_token(m)}
+        {"agent_id": m["agent_id"], "token": mention_token(m, members)}
         for m in named])
 
 
@@ -434,7 +492,11 @@ def parse_mentions(text, members):
     """Resolve every @token in text (code spans / URLs / emails never
     count). Ambiguity raises AmbiguousMention instead of guessing a
     dispatch target."""
-    cleaned = mention_service.strip_non_mention_spans(text or "")
+    if not isinstance(text, str):
+        return []
+    members = [m for m in (members or [])
+               if isinstance(m, dict) and m.get("agent_id")]
+    cleaned = mention_service.strip_non_mention_spans(text)
     out = []
     for match in _MENTION_TEXT_RE.finditer(cleaned):
         token = match.group(1).rstrip(".,;:!?，。；：！？")
