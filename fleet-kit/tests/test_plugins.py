@@ -1377,8 +1377,10 @@ def test_decision_a_descriptive_ambiguity_passes_recorded():
         "heartbeat", "keystroke", "corneal", "pupillary",
         "dermal", "cutaneous", "epidermal", "cornea", "pupil",
         "pulse", "breath",
-        # B4 identity / place derivations
-        "superintendent", "correspondent", "auctioneer",
+        # B4 identity / place derivations (superintendent moved to the
+        # explicit office-role taxonomy in R36; its unbound descriptive
+        # form passes, but superintendent_key is a bound office subject).
+        "correspondent", "auctioneer",
         "pioneer", "mountaineer", "profiteer", "racketeer",
         "cameraman", "youngster", "gangster",
         "mobster", "trickster", "spinster", "underling",
@@ -1394,9 +1396,11 @@ def test_decision_a_descriptive_ambiguity_passes_recorded():
         good.append(manifest(
             description=f"{head}_value=ordinaryvalue"))
         for tail in ("code", "key"):
-            target = good
-            target.append(manifest(
+            good.append(manifest(
                 description=f"{head}_{tail}=ordinaryvalue"))
+    # Unbound superintendent remains descriptive, while the bound office
+    # forms are checked as R36 credential subjects below.
+    good.append(manifest(description="superintendent_value=ordinaryvalue"))
     # B5 payment / identity compounds with ordinary values
     for name in ("gift_card_number", "membership_card_number",
                  "loyalty_card_number", "library_card_number",
@@ -3449,7 +3453,7 @@ def test_decision_a_round21_venue_relation_activity_matrix():
         "attorney detective guard sentry soldier marine "
         "veteran colonel general admiral deputy "
         "ranger trooper professor "
-        "dean clerk teller coach trainer "
+        "clerk teller coach trainer "
         "advisor counselor hammer ladder mirror curtain "
         "carpet pillow blanket towel basket bottle "
         "saddle candle lantern compass anchor umbrella "

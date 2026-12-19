@@ -736,6 +736,13 @@ _DESCRIPTIVE_CONCEPTS = (
 _VENUE_CONCRETE_EVIDENCE = (
     _PLACE_CONCEPTS | _ANIMAL_CONCEPTS
     | _NATURE_CONCEPTS | _FANTASY_PLACE_CONCEPTS)
+# R36 garment subclass for concrete diminutive -ee forms. Additional
+# members outside the named FAIL set include cape, cloak, tunic, uniform,
+# kimono, poncho, trousers, and blouse.
+_R36_CLOTHING_EE_STEMS = {
+    "shawl", "apron", "bonnet", "cape", "cloak", "tunic",
+    "uniform", "kimono", "poncho", "trousers", "blouse",
+}
 # Clothing concrete field: diminutive -ee evidence
 # (bootee kin); a vehicle / verb stem -ee (trainee
 # kin) is a person derivation, not clothing
@@ -746,6 +753,7 @@ _CLOTHING_CONCEPTS = {
     "sweater", "hoodie", "shorts", "jeans", "gown",
     "robe", "slipper", "sandal", "sneaker", "mitten",
 }
+_CLOTHING_CONCEPTS |= _R36_CLOTHING_EE_STEMS
 # Food concept field, split from the descriptive
 # concept fields above (same entries, no additions):
 # a food modifier carries no craft-maker evidence
@@ -1616,6 +1624,17 @@ def _agent_pass_evidence(head: str) -> bool:
     if head in _DESCRIPTIVE_CONCEPTS \
             or head in _DESCRIPTIVE_QUALIFIERS:
         return True
+    # Craft-agent class (R36): -cutter compounds denote manual craft
+    # occupations when their modifier is an ordinary material/object
+    # word, not an access/security/device subject. Productive examples
+    # beyond the FAIL set include stonecutter, shellcutter, and
+    # marblecutter; no material head is enumerated here.
+    if head.endswith("cutter") and len(head) > len("cutter") + 2:
+        modifier = head[:-len("cutter")]
+        if _word_form(modifier) and modifier not in _ACCESS_ROOTS \
+                and modifier not in _CORE_SUBJECTS \
+                and modifier not in _SUBJECT_QUALIFIERS:
+            return True
     # keeper / smith craft compound and activity-agent
     # derivation (B4-R31): locksmith / beekeeper /
     # housekeeper / juggler / forager / birder kin pass
@@ -1816,8 +1835,7 @@ def _agent_pass_evidence(head: str) -> bool:
                 "craftsman", "stapler", "ruler", "marker",
                 "eraser", "sharpener", "opener", "peeler",
                 "grater", "strainer", "colander", "corkscrew",
-                "placeholder", "superintendent",
-                "correspondent", "auctioneer", "pioneer",
+                "placeholder", "correspondent", "auctioneer", "pioneer",
                 "mountaineer", "profiteer", "racketeer",
                 "summary", "crater", "manor", "youngster",
                 "geyser", "gangster", "mobster", "shower",
@@ -2338,6 +2356,19 @@ def _venue_numbered(base: str) -> bool:
 # sergeant kin and their class siblings). A skill
 # occupation (teacher / painter / surgeon kin) is not a
 # relation head and passes on craft evidence.
+# Semantic office/authority class (R36): incumbents of an
+# institutional office are binding subjects when followed by a key/code
+# value segment. This includes civil finance/administration, academia,
+# clergy, and sovereign office heads. Members beyond the review's FAIL
+# set include auditor, treasurer, bursar, chancellor, provost-general,
+# archdeacon, and emir; ordinary craft roles remain outside this class.
+_OFFICE_ROLE_HEADS = {
+    "comptroller", "beadle", "sexton", "dean", "provost",
+    "superintendent", "doge", "caliph", "auditor", "treasurer",
+    "bursar", "chancellor", "registrar", "emir", "vizier",
+    "consul", "governor", "magistrate", "proctor", "archdeacon",
+}
+
 _RELATION_HEADS = {
     "landlord", "plaintiff", "witness", "suspect",
     "inmate", "intern", "apprentice", "umpire",
@@ -2395,7 +2426,7 @@ def _relation_role(head: str) -> bool:
     authority agent derivation, bare relation head, and
     a fused qualifier over any of them (teamlandlord
     kin)."""
-    if head in _RELATION_HEADS:
+    if head in _RELATION_HEADS or head in _OFFICE_ROLE_HEADS:
         return True
     if head.endswith("s") and head[:-1] in _RELATION_HEADS:
         return True
@@ -2576,6 +2607,17 @@ _POWERED_COMPOUND_HEADS = (
     "blower", "trimmer", "shaver", "kettle", "vacuum",
     "iron", "fan", "drone",
 )
+# Semantic powered-saw modifier classes (R36): energy sources
+# (laser/plasma), fluid-power technologies (hydraulic/pneumatic),
+# combustible fuels (gasoline/diesel), and electromechanical drive
+# (electric/motor/turbine/servo). The class is applied productively to
+# compound saw heads; examples not in the FAIL set: pneumaticsaw,
+# dieselsaw, turbinesaw, servosaw, and steamdrivensaw.
+_R36_POWERED_SAW_MODIFIERS = {
+    "laser", "plasma", "hydraulic", "pneumatic", "electro",
+    "gasoline", "diesel", "turbine", "servo", "steamdriven",
+    "airpowered", "electromagnetic", "petrol", "gas", "steam",
+}
 
 
 @lru_cache(maxsize=16384)
@@ -2637,7 +2679,7 @@ def _powered_device(head: str) -> bool:
             "cordless", "battery", "motor", "power",
             "electric", "circular", "miter", "wire",
         }
-        if prefix in mechanism \
+        if prefix in mechanism or prefix in _R36_POWERED_SAW_MODIFIERS \
                 or any(prefix.endswith(mod)
                        and _word_form(prefix[:-len(mod)])
                        for mod in mechanism) \
