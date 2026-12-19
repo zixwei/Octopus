@@ -430,11 +430,39 @@ def _norm_name(raw):
     return "".join(out)
 
 
+_TOKEN_SAFE = frozenset(
+    "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._~-")
+
+
+def _encode_token_part(raw):
+    """Percent-encode one token part (B7-R5): every byte outside the
+    safe alphabet [A-Za-z0-9._~-] becomes %XX of its UTF-8 encoding,
+    '%' itself included. Generation is therefore injective and the
+    emitted token never contains space/paren/@/# inside a part, so
+    it always parses back -- for every legitimate name/channel/id
+    shape (agent name is only min_length=1). Ordinary names are
+    unchanged: @muse(hub#muse-a)."""
+    out = []
+    for byte in str(raw).encode("utf-8", "surrogatepass"):
+        ch = chr(byte)
+        out.append(ch if ch in _TOKEN_SAFE else f"%{byte:02X}")
+    return "".join(out)
+
+
+def _decode_token_part(raw):
+    """Inverse of _encode_token_part, decoded exactly ONCE: a name
+    literally containing '%20' generates '%2520' and decodes back to
+    '%20', never to a space. Hand-written plain parts pass through."""
+    return urllib.parse.unquote(str(raw), encoding="utf-8",
+                                  errors="replace")
+
+
 def mention_token(member, members=None):
-    """The unambiguous spelling for one member: name(channel#prefix).
-    The id prefix lengthens past 6 until unique among same-name +
-    same-channel members, so a clarification candidate token always
-    resolves to exactly its member (shared-prefix ids included)."""
+    """The unambiguous spelling for one member: name(channel#prefix),
+    each part percent-encoded (B7-R5). The id prefix lengthens past
+    6 until unique among same-name + same-channel members, so a
+    clarification candidate token always resolves to exactly its
+    member (shared-prefix ids included)."""
     name = str(member.get("name") or member["agent_id"])
     channel = str(member.get("channel") or "hub")
     agent_id = str(member["agent_id"])
@@ -453,7 +481,9 @@ def mention_token(member, members=None):
                 peer.startswith(agent_id[:prefix_len])
                 for peer in peers):
             prefix_len += 1
-    return f"@{name}({channel}#{agent_id[:prefix_len]})"
+    return (f"@{_encode_token_part(name)}"
+            f"({_encode_token_part(channel)}#"
+            f"{_encode_token_part(agent_id[:prefix_len])})")
 
 
 _TOKEN_RE = re.compile(r"^@?([^\s@()]+)(?:\(([^()#\s]+)#([^\s()]+)\))?$")
@@ -476,6 +506,19 @@ def resolve_mention(token, members):
     if not match:
         raise ValueError(f"malformed mention token {token!r}")
     name_part, channel, prefix = match.groups()
+    if channel is None:
+        # A bare token that is already an exact id (including one
+        # containing a literal '%') wins before any decoding.
+        for member in members:
+            if str(member["agent_id"]) == name_part:
+                return member["agent_id"]
+    # Parts are percent-encoded at generation (B7-R5); decode each
+    # exactly once before comparing. The decoded text is only ever
+    # compared as a string, never re-parsed as token grammar.
+    name_part = _decode_token_part(name_part)
+    if channel is not None:
+        channel = _decode_token_part(channel)
+        prefix = _decode_token_part(prefix)
     if channel is None:
         for member in members:
             if str(member["agent_id"]) == name_part:

@@ -668,55 +668,89 @@ def _create_commander_cards(tenant_id, chat_id, goal, commander, steps,
                             client_key, auth):
     """Land every assignment on a fleet board card BEFORE any hub
     dispatch. Deterministic card ids make a retry idempotent: an
-    already-created card for this run+step is reused, never doubled.
-    Any card failure raises ValueError and no run is stored."""
+    already-created LIVE card for this run+step is reused, never
+    doubled. A card voided by a previous attempt's compensation is
+    never reused (B3-R5 retry): the retry lands a fresh generation
+    id (-r2, -r3, ...) so a released confirmation can actually be
+    reused and the step never points at a void card. Any card
+    failure raises ValueError and no run is stored."""
     from app import fleet as fleet_service
     from octopus.fleet import FleetError
 
     created = []
     for index, step in enumerate(steps[:-1]):
         card = step["card"]
-        card_id = _commander_card_id(chat_id, client_key, index,
+        base_id = _commander_card_id(chat_id, client_key, index,
                                      step=step, commander=commander)
-        step["card_id"] = card_id
         binding = card["conclusion_binding"]
         change = card["change_record"]
-        try:
-            fleet_service.add_task(
-                tenant_id, auth, card_id,
-                gc._task_title("commander", goal),
-                reviewer=commander, assignee=step["agent_id"],
-                acceptance="; ".join([
-                    f"lease_minutes={card['lease_minutes']}",
-                    f"change_record: {change['change']} "
-                    f"(impact: {change['impact']})",
-                    f"conclusion_binding: instruction_version="
-                    f"{binding['instruction_version']} head={binding['head']} "
-                    f"invalidation={binding['invalidation']}",
-                ]),
-                instruction=card["instruction"],
-                deliverables=card["deliverables"],
-                acceptance_criteria=card["acceptance_criteria"],
-                non_goals=card["non_goals"])
+        generation = 1
+        while True:
+            card_id = base_id if generation == 1 else \
+                f"{base_id}-r{generation}"
+            try:
+                fleet_service.add_task(
+                    tenant_id, auth, card_id,
+                    gc._task_title("commander", goal),
+                    reviewer=commander, assignee=step["agent_id"],
+                    acceptance="; ".join([
+                        f"lease_minutes={card['lease_minutes']}",
+                        f"change_record: {change['change']} "
+                        f"(impact: {change['impact']})",
+                        f"conclusion_binding: instruction_version="
+                        f"{binding['instruction_version']} "
+                        f"head={binding['head']} "
+                        f"invalidation={binding['invalidation']}",
+                    ]),
+                    instruction=card["instruction"],
+                    deliverables=card["deliverables"],
+                    acceptance_criteria=card["acceptance_criteria"],
+                    non_goals=card["non_goals"])
+            except Exception as exc:  # noqa: BLE001 -- B3-R3: ANY failure
+                if isinstance(exc, FleetError) and "exists" in str(exc):
+                    try:
+                        existing = fleet_service.read_board(
+                            tenant_id).tasks.get(card_id)
+                    except Exception as read_exc:  # noqa: BLE001
+                        # Cannot tell live from dead: compensate this
+                        # attempt's cards, never orphan them behind
+                        # a board-read failure.
+                        unvoided = _void_cards(
+                            tenant_id, auth, created)
+                        suffix = (f"; WARNING unvoided orphan cards "
+                                  f"{unvoided}" if unvoided else "")
+                        raise ValueError(
+                            f"commander card {card_id} exists but "
+                            f"board read failed: {read_exc}{suffix}"
+                        ) from read_exc
+                    status = str(getattr(
+                        getattr(existing, "status", None), "value",
+                        getattr(existing, "status", ""))).lower()
+                    if status in ("void", "cancelled", "done",
+                                  "completed"):
+                        generation += 1
+                        if generation > 10000:
+                            raise ValueError(
+                                f"commander card {base_id}: too many "
+                                "void generations") from exc
+                        continue
+                    # Idempotent retry: live card already landed.
+                    step["card_id"] = card_id
+                    break
+                # Atomic landing: void every card THIS attempt
+                # created, whatever the exception type, so a partial
+                # failure never orphans a board card (pre-existing
+                # reused cards stay). Void failures surface.
+                unvoided = _void_cards(tenant_id, auth, created)
+                suffix = (f"; WARNING unvoided orphan cards {unvoided}"
+                          if unvoided else "")
+                raise ValueError(
+                    f"commander card {card_id} rejected: {exc}{suffix}"
+                ) from exc
             created.append(card_id)
-        except Exception as exc:  # noqa: BLE001 -- B3-R3: ANY failure
-            if isinstance(exc, FleetError) and "exists" in str(exc):
-                # Idempotent retry of the same run: card already landed.
-                continue
-            # Atomic landing: void every card THIS attempt created,
-            # whatever the exception type (FleetError, the board's
-            # plain ValueError on case-normalized self-review, or
-            # anything else), so a partial failure never orphans a
-            # board card (pre-existing reused cards stay). Void
-            # failures surface in the error, never swallowed.
-            unvoided = _void_cards(tenant_id, auth, created)
-            suffix = (f"; WARNING unvoided orphan cards {unvoided}"
-                      if unvoided else "")
-            raise ValueError(
-                f"commander card {card_id} rejected: {exc}{suffix}"
-            ) from exc
+            step["card_id"] = card_id
+            break
     return created
-
 
 def create_run(tenant_id, chat_id, mode, goal, participants, lead_reviewer,
                chain, commander, assignments, client_key, auth,
@@ -776,8 +810,48 @@ def _create_run_inner(tenant_id, chat_id, mode, goal, participants,
         except Exception:
             _release_confirmations(consumed_confirmations)
             raise
-        for assignment, step in zip(plan["assignments"], steps):
-            assignment["card_id"] = step["card_id"]
+    # Compensation boundary (B3-R5): from card landing through the
+    # run-row commit, ANY failure voids this attempt's created cards
+    # and releases its consumed confirmations -- a stopped room /
+    # round cap, step insert, envelope or commit raising after the
+    # cards landed must not orphan live T-cmd-* cards or burn the
+    # confirmation. Once the run row commits (or the same-key race
+    # path already compensated), failures no longer void: the run
+    # exists and its cards are legitimately landed.
+    state = {"committed": False, "compensated": False}
+    try:
+        if mode == "commander":
+            for assignment, step in zip(plan["assignments"], steps):
+                assignment["card_id"] = step["card_id"]
+        return _insert_and_dispatch_run(
+            tenant_id, chat, chat_id, mode, goal, steps, plan,
+            client_key, auth, created_cards, consumed_confirmations,
+            state)
+    except Exception as exc:
+        if state["committed"] or state["compensated"] or (
+                not created_cards and not consumed_confirmations):
+            raise
+        unvoided = _void_cards(tenant_id, auth, created_cards)
+        try:
+            _release_confirmations(consumed_confirmations)
+        except Exception as release_exc:  # noqa: BLE001 -- surface both
+            raise ValueError(
+                f"commander dispatch failed after card landing: "
+                f"{exc}; confirmation release also failed: "
+                f"{release_exc}; unvoided orphan cards {unvoided}"
+            ) from exc
+        if unvoided:
+            raise ValueError(
+                f"commander dispatch failed after card landing: "
+                f"{exc}; WARNING unvoided orphan cards {unvoided}"
+            ) from exc
+        raise
+
+
+def _insert_and_dispatch_run(tenant_id, chat, chat_id, mode, goal,
+                             steps, plan, client_key, auth,
+                             created_cards, consumed_confirmations,
+                             state):
     now = db.now_iso()
     run_id = "gcr-" + str(uuid.uuid4())
     existing = None
@@ -824,11 +898,13 @@ def _create_run_inner(tenant_id, chat_id, mode, goal, participants,
                                 event_type="group.collab.created",
                                 envelope=envelope)
             conn.commit()
+            state["committed"] = True
             run = _load_run(conn, chat_id, run_id)
     if existing is not None:
         # Lost a cross-process same-key race after landing cards:
         # void this attempt's cards and release its confirmations so
         # the loser never orphans board cards.
+        state["compensated"] = True
         unvoided = _void_cards(tenant_id, auth, created_cards)
         _release_confirmations(consumed_confirmations)
         if unvoided:
@@ -922,6 +998,44 @@ def _stored_payload(raw):
         raw, (str, bytes, bytearray, memoryview)) else {}
 
 
+def _structured_outcome(payload):
+    """The ONE definition of structured review-outcome semantics
+    (B4-R3/B4-R5). Returns None when neither key is present (no
+    structured outcome; free text never decides). Every PRESENT
+    key -- 'review_outcome' and the legacy 'outcome' alike -- must
+    be a string canonicalizing to a non-empty value: explicit
+    null, non-string, empty/whitespace-only are malformed, never
+    treated as absent. When both keys are present they must
+    canonicalize to the SAME value (case/whitespace/encoding
+    variants of one value are consistent); a conflicting pair is
+    malformed and must never resolve to the finalize-permitting
+    value. Malformed returns the 'nonascii:malformed-outcome'
+    marker, which downstream fails closed (run failed, finalize
+    never dispatches)."""
+    if not isinstance(payload, dict):
+        return None
+    # Key spellings canonicalize too: 'Review_Outcome', ' outcome ',
+    # 'review-outcome' are the same structured field, never a
+    # fail-open side channel around the conflict check.
+    present = [value for key, value in payload.items()
+               if isinstance(key, str)
+               and review_flow.canonical_kind(key)
+               in ("reviewoutcome", "outcome")]
+    if not present:
+        return None
+    values = []
+    for raw in present:
+        if not isinstance(raw, str):
+            return "nonascii:malformed-outcome"
+        value = review_flow.canonical_kind(raw)
+        if not value:
+            return "nonascii:malformed-outcome"
+        values.append(value)
+    if len(set(values)) > 1:
+        return "nonascii:malformed-outcome"
+    return values[0]
+
+
 def _step_outcomes(steps):
     """Outcome text for earlier steps, fetched on ONE connection.
 
@@ -961,22 +1075,12 @@ def _step_outcomes(steps):
                 payload = payloads.get(outcome.pop("_report_id", None))
                 if payload is not None:
                     outcome["report"] = gc._message_text(payload)
-                    # Structured reviewer outcome only: a payload field,
-                    # canonicalized; free text never decides rollback.
-                    if isinstance(payload, dict) and (
-                            "review_outcome" in payload
-                            or "outcome" in payload):
-                        raw_outcome = payload.get("review_outcome")
-                        if raw_outcome is None:
-                            raw_outcome = payload.get("outcome")
-                        # A present-but-malformed structured outcome
-                        # (non-string, empty after canonicalization)
-                        # is marked, never ignored (B4-R3 fail-open).
-                        outcome["review_outcome"] = (
-                            review_flow.canonical_kind(raw_outcome)
-                            if isinstance(raw_outcome, str)
-                            else "nonascii:malformed-outcome") or \
-                            "nonascii:malformed-outcome"
+                    # Structured reviewer outcome only: payload
+                    # fields under the one semantics definition
+                    # (B4-R5 dual-key conflict/null fail closed);
+                    # free text never decides rollback.
+                    outcome["review_outcome"] = \
+                        _structured_outcome(payload)
         # report_message_id is only written on completion, so a failed /
         # cancelled step that replied before failing would lose its
         # partial report. Fall back to the task agent's latest message
