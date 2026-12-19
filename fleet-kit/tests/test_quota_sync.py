@@ -1023,3 +1023,83 @@ def test_pr303_r21_real_word_baseline_passes():
                  "token xylophone music", "password value banana",
                  "secret code is window", "password is required"):
         assert not quota_sync._secret_shaped_value(note), note
+
+
+# ---------------------------------------------------------------------------
+# PR #303 r22 repair: exemption gating.  Reduplicative / x-final /
+# loan / rare-initial classes no longer pass unconditionally;
+# quadgram-attestation density (common vs attested misses) is the
+# bar for every token, derived/plural forms judged by stem.
+# ---------------------------------------------------------------------------
+
+_R22_OPAQUE = ["xicxur", "puzpuz", "niqnig", "tottoq", "hishic",
+               "cesced", "poppov", "orrnx", "zinxx", "ompkx",
+               "doohxx", "afflx", "ARROX", "ECNEX", "sezrx",
+               "oambx", "useyx", "meamx", "zulox"]
+_R22_WORDS = ["zigzag", "zigzags", "zigzagged", "onyx", "lynx",
+              "ibex", "jinx", "apex", "onyxes", "lynxes", "jinxes",
+              "fjord", "khaki", "czar", "schwa", "khakis", "schwas",
+              "glyph", "nymph", "zephyr", "daffodil", "azalea",
+              "kiwi", "kiwis", "kiwifruit", "kiwifruits",
+              "xylophone", "jukebox", "xerox", "hydrangea",
+              "tranquil", "murmur", "tartar", "berber", "circus",
+              "cancer", "pepper", "velvet", "paypal", "tested"]
+_R22_LEN4_WORDS = (
+    "daze defi eels egos fawn gist glib gush gust jigs jowl jugs "
+    "kiln kiwi loaf mews mope mown muff mugs naan odes ogle ooze "
+    "orgs oust pews plod puny rims roes roil scab sewn sift skew "
+    "skim snip snub snug spar swab swag thud toff tofu trod tuft "
+    "tugs tusk veal veer viol waft wept whir xray yens yeps yogi "
+    "yoke yolk yowl yule zany zaps zebu zeds zest zeta").split()
+
+
+def test_pr303_r22_named_opaque_refuse_all_forms():
+    """B1/B2-R22 named escapes refuse in every binding form."""
+    for value in _R22_OPAQUE:
+        for subject in ("password", "token", "secret"):
+            for form in _B1_FORMS.values():
+                note = form.format(s=subject, v=value)
+                assert quota_sync._secret_shaped_value(note), note
+
+
+def test_pr303_r22_real_baseline_passes_all_forms():
+    """B3-R22: exemption-class words, their plurals/derived
+    forms, and the broad len-4 real-word set pass everywhere."""
+    notes = _b1_legal_notes(_R22_WORDS + _R22_LEN4_WORDS)
+    assert len(notes) >= 3000
+    false_blocks = [n for n in notes
+                    if quota_sync._secret_shaped_value(n)]
+    assert false_blocks == [], false_blocks[:5]
+    for note in ("secret kiwi fruit", "password kiwi smoothie",
+                 "password: kiwi"):
+        assert not quota_sync._secret_shaped_value(note), note
+
+
+def test_pr303_r22_family_escape_rates_bounded():
+    """Generative families (disjoint from the legal baseline):
+    reduplicative CVC+CVC, x-final and len-4 opaque draws escape
+    only at word-lookalike residual rates, never wholesale."""
+    assert set(_R22_OPAQUE).isdisjoint(_R22_WORDS + _R22_LEN4_WORDS)
+    rnd = random.Random(20261222)
+    cons = "bcdfghjklmnpqrstvwxz"
+    families = {}
+    families["cvcvcv"] = [
+        (lambda a: a + rnd.choice("aeiou") + rnd.choice(cons) + a
+         + rnd.choice("aeiou") + rnd.choice(cons))(rnd.choice(cons))
+        for _ in range(2000)]
+    families["xfinal5"] = [
+        "".join(rnd.choice(string.ascii_lowercase) for _ in range(4))
+        + "x" for _ in range(2000)]
+    families["xfinal5_upper"] = [
+        "".join(rnd.choice(string.ascii_uppercase) for _ in range(4))
+        + "X" for _ in range(2000)]
+    families["len4"] = [
+        "".join(rnd.choice(string.ascii_lowercase) for _ in range(4))
+        for _ in range(2000)]
+    bounds = {"cvcvcv": 0.08, "xfinal5": 0.03,
+              "xfinal5_upper": 0.03, "len4": 0.12}
+    for name, values in families.items():
+        escaped = [v for v in values
+                   if not quota_sync._alpha_value_shaped(v)]
+        assert len(escaped) / len(values) <= bounds[name], (
+            name, len(escaped), escaped[:5])
