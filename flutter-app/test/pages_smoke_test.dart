@@ -22,6 +22,10 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 class _FakeApiClient extends ApiClient {
+  @override
+  Future<BootstrapSnapshot> fetchBootstrap() async =>
+      const BootstrapSnapshot();
+
   _FakeApiClient() : super(authStore: AuthStore());
 
   @override
