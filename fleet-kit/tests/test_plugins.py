@@ -3246,7 +3246,9 @@ def test_decision_a_round20_subject_grammar_matrix():
         "scanning indexing replicating phishing spoofing "
         "sniffing hacking cracking exploiting injecting "
         "flooding spamming scraping mining counterfeiting "
-        "laundering smuggling trafficking impersonating "
+        # laundering moved to legal repair gerund
+        # baseline in B4-R33 (round-23)
+        "smuggling trafficking impersonating "
         "eavesdropping wiretapping bruteforcing "
         "arppoisoning signaljamming sensorjamming "
         "retyping routing provisioning deploying scaling "
@@ -3612,3 +3614,278 @@ def test_decision_a_round22_kinship_powered_activity_matrix():
             description=f"{head}_{tail}={v}")), head
         passed += 1
     assert blocked >= 330 and passed >= 180
+
+
+def test_decision_a_round23_subject_grammar_matrix():
+    # wuse FAIL 6422170885 / list 7862729071, B2/B4-R33:
+    # numbered institution derivation, kinship compound /
+    # fused forms, powered food -maker, security gerund,
+    # -ee person and authority / duty subjects refuse in
+    # assign / nested / list-nested / query / flag /
+    # fused paths; living keeper open set, repair and
+    # leisure gerund, craft occupation, family address /
+    # child stage, numbered concrete, manual / optical
+    # and non-person -ee pass. Generated cross-products
+    # with holdouts named in no FAIL list; the generation
+    # tables below share no source with the judgment
+    # inventories in app/plugins.py.
+    import itertools
+
+    from app.plugins import PluginError, validate_manifest
+
+    def ok(m):
+        try:
+            validate_manifest(m)
+            return True
+        except PluginError:
+            return False
+
+    v = "ordinaryvalue123"
+
+    def paths(name):
+        return (
+            manifest(description=f"{name}={v}"),
+            manifest(futureField={"deep": {name: v}}),
+            manifest(futureField=[{"deep": {name: v}}]),
+            manifest(homepage=(
+                f"https://example.test/x?{name}={v}")),
+            manifest(hooks={"Stop": [{
+                "command": f"run --{name}={v}"}]}),
+            manifest(description=f"team{name}={v}"),
+        )
+
+    blocked = 0
+    # numbered institution derivation class x tail x path
+    venue = (
+        "vicariate episcopate patriarchate caliphate "
+        "emirate sultanate protectorate nunciature "
+        "magistrature chancery shogunate diaconate "
+        "rabbinate cardinalate khanate legislature "
+        "judicature prefecture chancellery rectory "
+        "deanery academy tribunal secretariat "
+        "directorate inspectorate bishopric distillery"
+    ).split()
+    for base, tail in itertools.product(
+            venue, ("key", "code")):
+        for m in paths(f"{base}2_{tail}"):
+            assert not ok(m), f"{base}2_{tail}"
+            blocked += 1
+
+    # kinship relation derivation x tail x numbered
+    kin = (
+        "fosterchild fosterparent fosterbrother "
+        "fostersister adoptivechild adoptiveparent "
+        "stepchild stepson stepdaughter grandson "
+        "granddaughter grandchild godchild godson "
+        "goddaughter halfbrother halfsister "
+        "greatgrandmother nephew niece cousin sibling"
+    ).split()
+    for head, tail, num in itertools.product(
+            kin, ("key", "code"), ("", "2")):
+        assert not ok(manifest(
+            description=f"{head}{num}_{tail}={v}")), head
+        blocked += 1
+    for name in ("fosterchild_key", "godchild_code",
+                 "stepson_key"):
+        for m in paths(name):
+            assert not ok(m), name
+            blocked += 1
+
+    # powered food -maker derivation x tail
+    maker = (
+        "soupmaker sandwichmaker pizzamaker noodlemaker "
+        "crepemaker muffinmaker burgermaker tacomaker "
+        "saladmaker pancakemaker cupcakemaker "
+        "smoothiemaker juicemaker breadmaker "
+        "coffeemaker icemaker wafflemaker pastamaker "
+        "yoghurtmaker sodamaker popcornmaker donutmaker "
+        "ricemaker espressomaker"
+    ).split()
+    for head, tail, num in itertools.product(
+            maker, ("key", "code"), ("", "2")):
+        assert not ok(manifest(
+            description=f"{head}{num}_{tail}={v}")), head
+        blocked += 1
+    for name in ("soupmaker_key", "pizzamaker_code"):
+        for m in paths(name):
+            assert not ok(m), name
+            blocked += 1
+
+    # security attack gerund class x path
+    security = (
+        "shouldersurfing dumpsterdiving tailgating "
+        "piggybacking eavesdropping trespassing "
+        "lockpicking safekeeping wiretapping "
+        "bruteforcing arppoisoning signaljamming "
+        "sensorjamming offboarding credentialstuffing "
+        "passwordspraying sessionhijacking "
+        "tokenstealing keylogging gatecrashing "
+        "fencejumping screening"
+    ).split()
+    for head in security:
+        for m in paths(f"{head}_key"):
+            assert not ok(m), head
+            blocked += 1
+
+    # -ee person derivation and authority / duty subject
+    person_ee = (
+        "licensee nominee trustee assignee payee "
+        "addressee lessee retiree trainee interviewee "
+        "absentee devotee refugee committee appointee "
+        "draftee evacuee inductee mortgagee obligee "
+        "parolee pledgee vendee bailee donee grantee "
+        "patentee attendee escapee returnee deportee "
+        "detainee examinee honoree invitee referee "
+        "employee transferee divorcee fiancee"
+    ).split()
+    duty = (
+        "director governor senator ambassador supervisor "
+        "manager agent assistant secretary guest visitor "
+        "subscriber editor author publisher producer "
+        "supplier customer vendor user member developer "
+        "partner merchant administrator operator "
+        "moderator contributor reviewer owner buyer "
+        "seller reader viewer follower leader recipient "
+        "sender participant applicant candidate delegate "
+        "representative consultant accountant auditor "
+        "keeper gatekeeper shopkeeper bookkeeper "
+        "zookeeper innkeeper groundskeeper timekeeper "
+        "scorekeeper peacekeeper recordkeeper "
+        "stockkeeper cryptkeeper flamekeeper oathkeeper "
+        "dragonkeeper hotelier financier brigadier "
+        "chainsaw bandsaw tablesaw circularsaw "
+        "mitersaw powersaw electricsaw cordlesssaw"
+    ).split()
+    for head, tail in itertools.product(
+            person_ee + duty, ("key", "code")):
+        assert not ok(manifest(
+            description=f"{head}_{tail}={v}")), head
+        blocked += 1
+
+    # legal baselines by domain x derivation form
+    legal = (
+        # living keeper open set
+        "alpacakeeper llamakeeper ostrichkeeper "
+        "peacockkeeper swankeeper falconkeeper "
+        "hawkkeeper owlkeeper snakekeeper lizardkeeper "
+        "turtlekeeper frogkeeper spiderkeeper antkeeper "
+        "wormkeeper snailkeeper oysterkeeper clamkeeper "
+        "shrimpkeeper crabkeeper salmonkeeper "
+        "troutkeeper koikeeper parrotkeeper "
+        "pigeonkeeper beekeeper housekeeper "
+        "animalkeeper parkkeeper gamekeeper "
+        "forestkeeper gardenkeeper horsekeeper "
+        "dogkeeper catkeeper birdkeeper fishkeeper "
+        "plantkeeper goatkeeper sheepkeeper henkeeper "
+        "cowkeeper pigkeeper chickenkeeper duckkeeper "
+        "rabbitkeeper deerkeeper camelkeeper "
+        "donkeykeeper mulekeeper goosekeeper "
+        "turkeykeeper lambkeeper calfkeeper ponykeeper "
+        # repair gerund class
+        "buffing sharpening oiling lubricating "
+        "unclogging darning hemming laundering scouring "
+        "honing stropping whetting grinding filing "
+        "rasping burnishing greasing draining flushing "
+        "plunging stitching mending patching wiring "
+        "plumbing tiling grouting surfacing finishing "
+        "upholstering plastering piping shingling "
+        "staining pointing flooring roofing sanding "
+        "spackling caulking varnishing lacquering "
+        "waxing polishing scrubbing sweeping mopping "
+        "dusting vacuuming washing drying ironing "
+        "wallpapering paneling framing drywalling "
+        "paving landscaping pruning weeding mulching "
+        "composting watering planting harvesting "
+        "milking shearing herding fixing restoring "
+        "remodeling refurbishing redecorating "
+        "repainting reroofing reflooring replastering "
+        "repiping reshingling restaining repointing "
+        "rewiring replumbing retiling regrouting "
+        "resurfacing refinishing reupholstering "
+        "repairing insulating decking stuccoing "
+        "weatherstripping trimming siding concreting "
+        "bricklaying glazing guttering "
+        # leisure gerund class
+        "glamping sunbathing picnicking barbecuing "
+        "frolicking ballooning paragliding snowshoeing "
+        "applepicking flowerpicking hanggliding "
+        "juggling foraging birding kayaking snorkeling "
+        "beachcombing stargazing birdwatching "
+        "mushrooming clamming crabbing shelling "
+        "antiquing thrifting orienteering spelunking "
+        "canyoning bouldering caving rafting canoeing "
+        "kiteboarding windsurfing kitesurfing "
+        "snowboarding skateboarding rollerblading "
+        "rollerskating trailrunning metaldetecting "
+        "magnetfishing letterboxing mudlarking "
+        "rockpooling whalewatching moonwatching "
+        "blackberrying oystering shrimping weaving "
+        "braiding knotting raveling winding folding "
+        "embroidering spinning felting tatting tying "
+        "dyeing crocheting woodworking glassblowing "
+        "breadmaking storytelling daydreaming beekeeping "
+        "bookkeeping housekeeping housesitting swimming "
+        "running cycling jogging skating surfing "
+        "sailing camping fishing hunting cooking "
+        "painting drawing dancing singing reading "
+        "writing climbing gardening shopping traveling "
+        "tracking watching boarding gazing meditating "
+        "celebrating knitting quilting dining sewing "
+        "gaming hiking baking flying rowing skiing "
+        "diving boxing screenwriting songwriting "
+        "copywriting dogwalking "
+        # craft occupation class
+        "saddler cutler sommelier couturier glazier "
+        "farrier clothier hosier furrier currier "
+        "shoemaker glovemaker hatmaker dressmaker "
+        "toymaker watchmaker candlemaker clockmaker "
+        "basketmaker cabinetmaker broommaker soapmaker "
+        "glassmaker filmmaker musicmaker sailmaker "
+        "papermaker cheesemaker candymaker winemaker "
+        "locksmith blacksmith goldsmith "
+        # family address and child stage class
+        "grandma grandpa mother father son daughter "
+        "brother sister husband wife aunt uncle baby "
+        "toddler infant teenager senior elder adolescent "
+        "preschooler child kid teen adult youth newborn "
+        "mom dad mama papa nana granny granddad "
+        # numbered concrete structure and room class
+        "museum2 theater2 barn2 garage2 carport2 "
+        "castle2 villa2 lodge2 manor2 pyramid2 "
+        "obelisk2 treehouse2 birdhouse2 dollhouse2 "
+        "doghouse2 greenhouse2 farmhouse2 townhouse2 "
+        "penthouse2 boathouse2 playhouse2 farmyard2 "
+        "barnyard2 courtyard2 vineyard2 orchard2 "
+        "cottage2 cabin2 meadow2 forest2 island2 "
+        "beach2 village2 street2 avenue2 plaza2 patio2 "
+        "porch2 terrace2 balcony2 attic2 pantry2 "
+        "curtain2 table2 drawer2 harbor2 ridge2 "
+        "woodland2 lavender2 aster2 sunflower2 chair2 "
+        "lamp2 clock2 pencil2 wallet2 umbrella2 "
+        "mountain2 river2 garden2 kitchen2 stadium2 "
+        "henhouse2 smokehouse2 icehouse2 bunkhouse2 "
+        "outhouse2 dwellinghouse2 history2 cutlery2 "
+        "furniture2 architecture2 nature2 picture2 "
+        "mixture2 fixture2 texture2 gesture2 posture2 "
+        "creature2 adventure2 temperature2 literature2 "
+        "chocolate2 estate2 mandate2 update2 graduate2 "
+        "pirate2 accurate2 delicate2 separate2 "
+        "moderate2 doctorate2 laureate2 magistrate2 "
+        "potentate2 surrogate2 celibate2 apostate2 "
+        # manual tool and simple optical class
+        "fretsaw hacksaw handsaw jigsaw seesaw "
+        "copingsaw ripsaw crosscutsaw tenonsaw "
+        "dovetailsaw backsaw framesaw bowsaw compasssaw "
+        "keyholesaw panelsaw pruningsaw magnifier "
+        "telescope microscope periscope kaleidoscope "
+        "horoscope stethoscope "
+        # non-person -ee word class
+        "marquee toffee pedigree guarantee banshee teepee"
+    ).split()
+    passed = 0
+    for head, tail in itertools.product(
+            legal, ("key", "code")):
+        assert ok(manifest(
+            description=f"{head}_{tail}={v}")), head
+        passed += 1
+    assert blocked >= 700 and passed >= 800
