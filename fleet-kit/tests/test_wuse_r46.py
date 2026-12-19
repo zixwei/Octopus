@@ -101,10 +101,15 @@ def _families():
         for t in _WEAK]
     # Recorded s-final whole words: legal face allows,
     # person/authority primary refuses.
+    # Fused passkey/passcode are core subjects and refuse;
+    # separated pass_key/pass-code allow.
     fam["r46-s-final-legal"] = [
         (f"{b}{sep}{t}={_VALUE}", True)
         for b in _S_FINAL_LEGAL for sep in _SEPS
-        for t in _WEAK]
+        for t in _WEAK
+        if not (b == "pass" and sep == "")]
+    fam["r46-s-final-fused-subject"] = [
+        (f"pass{t}={_VALUE}", False) for t in _WEAK]
     fam["r46-s-final-subject"] = [
         (f"{b}{sep}{t}={_VALUE}", False)
         for b in _S_FINAL_SUBJECT for sep in _SEPS

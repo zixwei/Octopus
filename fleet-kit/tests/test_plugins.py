@@ -3369,7 +3369,9 @@ def test_decision_a_round21_venue_relation_activity_matrix():
     role = (
         "landlord plaintiff witness suspect inmate intern "
         "apprentice umpire inspector officer corporal "
-        "sergeant tenant heir ward student recruit cadet "
+        # tenant removed B4-R47: payer/renter descriptive
+        # class, tenant_key allows (wuse attempt39)
+        "sergeant heir ward student recruit cadet "
         "rookie subordinate colleague host rival ally "
         "spouse widow orphan bailiff accused convict "
         "criminal felon thief burglar associate affiliate "

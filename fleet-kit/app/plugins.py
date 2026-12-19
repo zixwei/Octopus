@@ -5022,6 +5022,7 @@ def _s_final_whole_legal(word: str) -> bool:
     primary s-final words (princess / boss / access /
     status kin) carry no such face."""
     return word.endswith("s") and word in _KNOWN_WORDS \
+        and (word not in _CORE_SUBJECTS or word == "pass") \
         and (_prim_lex(word) in (3, 4, 5, 6, 13, 15, 17,
                                  20, 27)
              or word in _DESCRIPTIVE_CONCEPTS
@@ -5401,6 +5402,8 @@ def _legal_evidence(base: str) -> bool:
     if lex in (3, 5, 13, 15, 17, 20, 27) and not auth \
             and base not in _SUBJECT_QUALIFIERS \
             and base not in _ACCESS_DOMAIN_STEMS \
+            and base not in _ORG_NUMBERED_BASES \
+            and base not in _METADATA_TAILS \
             and base not in _CORE_SUBJECTS:
         return True
     return False
@@ -5521,7 +5524,7 @@ def _semantic_subject_name(key: str) -> bool:
         if _tail == "code" and "".join(
                 segments[:-1]) in (
                 _DESCRIPTIVE_QUALIFIERS
-                | _DESCRIPTIVE_CONCEPTS):
+                - _METADATA_TAILS):
             return False
         if _tail in (
                 "token", "secret", "password",
@@ -5543,6 +5546,8 @@ def _semantic_subject_name(key: str) -> bool:
                         ("master", "ee"))):
                 return False
     joined = "".join(segments)
+    if len(segments) == 1 and joined in _CORE_SUBJECTS:
+        return True
     if _tail_core(joined) is not None:
         # Whole name is an iterated credential tail
         # (key2s2s2s / tokeniis kin): refuse like the tail.
