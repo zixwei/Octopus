@@ -5020,16 +5020,79 @@ def _s_final_whole_legal(word: str) -> bool:
     primary sense is the legal face; secondary strong /
     powered senses do not outvote it. Person / authority
     primary s-final words (princess / boss / access /
-    status kin) carry no such face."""
-    return word.endswith("s") and word in _KNOWN_WORDS \
-        and any(c in "aeiou" for c in word) \
-        and (word not in _CORE_SUBJECTS or word == "pass") \
-        and (_prim_lex(word) in (3, 4, 5, 6, 13, 15, 17,
-                                 20, 27)
-             or (_prim_lex(word) == 18
-                 and word in _DESCRIPTIVE_CONCEPTS
-                 - _OCCUPATION_CONCEPTS)) \
+    status kin) carry no such face.
+
+    B4-R48: a recorded -ss whole word whose primary sense
+    is not a person and which is not a -ness derivation
+    takes the same legal face by primary-sense evidence
+    (harness / address / congress / fortress / process /
+    success / excess kin); -ness derivations (business /
+    fitness / darkness kin), person-primary -ss words
+    (princess / boss / witness kin) and strong-authority
+    -ss words (access kin) carry no such face."""
+    if not word.endswith("s") or word not in _KNOWN_WORDS \
+            or not any(c in "aeiou" for c in word) \
+            or (word in _CORE_SUBJECTS and word != "pass"):
+        return False
+    if word.endswith("ss") and _prim_lex(word) != 18 \
+            and not _bits(word) & 262144 and not (
+                word.endswith("ness") and any(
+                    v in _ADJ_QUALITY
+                    for v in _base_variants(word[:-4]))):
+        # -ness derivation over a quality-adjective base
+        # (business / fitness / darkness kin) is abstract
+        # derivation, not a recorded -ss whole word
+        # (harness kin, whose stem carries no adjective).
+        return True
+    return (_prim_lex(word) in (3, 4, 5, 6, 13, 15, 17,
+                                20, 27)
+            or (_prim_lex(word) == 18
+                and word in _DESCRIPTIVE_CONCEPTS
+                - _OCCUPATION_CONCEPTS)) \
         and not _bits(word) & _PRIM_AUTH
+
+
+def _s_final_subject(word: str) -> bool:
+    """S-final bound-label subject class (B2-R48): a
+    recorded s-final word with no s-final legal face
+    whose primary sense is an organization (business kin)
+    or a metadata state label (status kin) refuses in
+    every form -- bare, weak-tail, numbered and fused
+    alike. Descriptive s-final classification words with
+    neither evidence (class / series / species / crisis
+    kin) and -ss legal-face words (congress kin) do not."""
+    return word.endswith("s") and word in _KNOWN_WORDS \
+        and not _s_final_whole_legal(word) \
+        and bool(_bits(word) & _PRIM_ORG
+                 or (_prim_lex(word) == 26
+                     and word in _METADATA_TAILS))
+
+
+def _access_device_subject(word: str) -> bool:
+    """Access / device evidence class (B2-R48): a recorded
+    base with a device sense that is an electric device,
+    a bare device head, a network-mediation instance
+    class member, or a communication / location-primary
+    device surface (interface / screen / endpoint kin by
+    class, with display / keyboard / desktop / panel
+    kin) is the operated access surface itself,
+    not a descriptive slot; it refuses a weak tail and
+    bare alike. A device sense alone under a concrete
+    legal primary (instrument / tool / window kin) and an
+    s-final legal face (glass / harness kin) do not."""
+    bits = _bits(word)
+    if _s_final_whole_legal(word):
+        return False
+    if _prim_lex(word) == 15 and word in _METADATA_TAILS \
+            and word in _ORG_NUMBERED_BASES:
+        # Location-primary metadata instance class
+        # (endpoint / workspace kin): the bound seat /
+        # entry point itself, in both weak tails and bare.
+        return True
+    return word in _KNOWN_WORDS and bool(bits & 16) \
+        and bool(word in _BARE_DEVICE_HEADS
+                 or word in _ORG_NUMBERED_BASES
+                 or _prim_lex(word) in (10, 15))
 
 
 def _whole_word_subject(word: str) -> bool:
@@ -5042,6 +5105,12 @@ def _whole_word_subject(word: str) -> bool:
     if bits & _PAYER_BIT and not word.endswith(
             ("master", "ee")):
         return False
+    # S-final bound-label and access/device classes refuse
+    # by primary evidence in every form (B2-R48), before
+    # the subject-mask gate their sense bits do not reach.
+    if _s_final_subject(word) \
+            or _access_device_subject(word):
+        return True
     if not bits & _SUBJECT_MASK:
         return False
     # Kin class is legal (sibling / mother kin); -ling
@@ -5099,14 +5168,31 @@ def _manner_ly(word: str) -> bool:
     is recorded sense class, never an -ly word list:
     chiefly carries no quality-adjective base (chief is
     attributive-only), secretly binds a credential tail,
-    sovereignly carries primary-authority sense, and
-    person -ly coinage (kingly / nunly kin) is not a
-    recorded adverb."""
+    sovereignly is not a recorded adverb, and person -ly
+    coinage (kingly / nunly kin) is not a recorded adverb.
+
+    B4-R48: -ally / -ically formation judges the same
+    quality-adjective base through the -al stem
+    (basically / specifically / automatically kin over
+    basic / specific / automatic; logically kin over the
+    recorded -al adjective itself) and the prosthetic-e
+    variant (especially kin over special). The adjective
+    class is the evidence; a noun-primary authority sense
+    of the same spelling (normally kin) does not outvote
+    the recorded manner derivation."""
     if word not in _LY_ADVERBS or not word.endswith("ly"):
         return False
-    for v in _base_variants(word[:-2]):
+    stem = word[:-2]
+    variants = set(_base_variants(stem))
+    if stem.endswith("al") and len(stem) > 4:
+        variants |= _base_variants(stem[:-2])
+    if stem.startswith("e") and len(stem) > 4:
+        variants |= _base_variants(stem[1:])
+        if stem[1:].endswith("al"):
+            variants |= _base_variants(stem[1:-2])
+    for v in variants:
         if v in _ADJ_QUALITY and v not in _CRED_TAILS \
-                and not _bits(v) & (262144 | _PRIM_AUTH):
+                and not _bits(v) & 262144:
             return True
     return False
 
@@ -5201,7 +5287,13 @@ def _split_subject(word: str, depth: int) -> bool:
         if _tail_core(head) is not None:
             if _tail_core(head) == "code" and (
                     mod in _FUSED_PREFIXES
-                    or mod in _DESCRIPTIVE_QUALIFIERS):
+                    or mod in _DESCRIPTIVE_QUALIFIERS) \
+                    and not (_access_device_subject(mod)
+                             or _s_final_subject(mod)):
+                # Descriptive fused code face; access /
+                # device and s-final subject modifiers carry
+                # no such face (interfacecode / statuscode
+                # kin, B2-R48).
                 continue
             if _tail_core(head) in ("key", "code") and (
                     _s_final_whole_legal(mod)
@@ -5429,6 +5521,14 @@ def _semantic_base(word: str, depth: int = 0) -> bool:
         return False
     if word == "corps":
         return True
+    if _access_device_subject(word.rstrip("0123456789")) \
+            or _s_final_subject(word.rstrip("0123456789")):
+        # Access/device and s-final bound-label evidence
+        # outvotes a concrete legal face of the same
+        # spelling (keyboard / desktop kin,
+        # B2-R48); ordinary concrete device-sense words
+        # (instrument / tool kin) keep their legal face.
+        return True
     if _legal_evidence(word.rstrip("0123456789")):
         return False
     if word.endswith("ing") and not word.endswith("ling"):
@@ -5478,6 +5578,83 @@ def _semantic_base(word: str, depth: int = 0) -> bool:
     return False
 
 
+_SPELLED_WORDS = tuple(sorted(
+    ("seventeen", "eighteen", "nineteen", "thirteen",
+     "fourteen", "fifteen", "sixteen", "seventy",
+     "eighty", "ninety", "twenty", "thirty", "forty",
+     "fifty", "sixty", "hundred", "thousand", "million",
+     "eleven", "twelve", "seven", "eight", "three",
+     "four", "five", "nine", "zero", "one", "two",
+     "six", "ten", "first", "second", "third", "fourth",
+     "fifth", "sixth", "seventh", "eighth", "ninth",
+     "tenth", "eleventh", "twelfth", "thirteenth",
+     "fourteenth", "fifteenth", "sixteenth",
+     "seventeenth", "eighteenth", "nineteenth",
+     "twentieth", "thirtieth", "fortieth", "fiftieth",
+     "sixtieth", "seventieth", "eightieth", "ninetieth",
+     "hundredth", "thousandth"),
+    key=len, reverse=True))
+
+
+def _recorded_base(word: str) -> bool:
+    """Remainder evidence for spelled-number stripping:
+    a recorded noun, a recorded manner adverb, or a
+    payer / s-final legal-face base. Ordinary words that
+    merely start or end with a number syllable (tenant /
+    onetime kin) are never rewritten."""
+    return word in _KNOWN_WORDS or _manner_ly(word) \
+        or bool(_bits(word) & _PAYER_BIT) \
+        or _s_final_whole_legal(word)
+
+
+def _spelled_prefix_remainder(base: str):
+    """Closed-class cardinal/ordinal prefix over the full
+    class (B2-R48: ten / twenty / hundred / first /
+    twentieth kin, not only two / three / seven)."""
+    for num in _SPELLED_WORDS:
+        if base.startswith(num) \
+                and len(base) > len(num) + 2 \
+                and not _bits(base) & _PAYER_BIT \
+                and _recorded_base(base[len(num):]):
+            return base[len(num):]
+    return None
+
+
+def _spelled_suffix_remainder(base: str):
+    """Closed-class spelled-number suffix (tenantthree
+    kin): the same closed class as the prefix form."""
+    for num in _SPELLED_WORDS:
+        if base.endswith(num) \
+                and len(base) > len(num) + 2 \
+                and _recorded_base(base[:-len(num)]):
+            return base[:-len(num)]
+    return None
+
+
+def _instance_subject(base: str,
+                      payer_transparent: bool = False) -> bool:
+    """Numbered-instance judgment (B2/B4-R48): digit and
+    spelled-suffix numbering on a payer, organization,
+    subject, access/device or core base is instance
+    numbering and refuses (tenant2 / tenantthree /
+    departmenttwo kin); spelled-prefix numbering is
+    transparency for the payer legal face only
+    (two_tenant allows, tenant2 refuses), and an s-final
+    legal face or manner derivation allows under every
+    numbering form (congresstwo / two_congress /
+    basicallytwo kin)."""
+    if base in _CORE_SUBJECTS:
+        return True
+    if _s_final_whole_legal(base) or _manner_ly(base):
+        return False
+    if _bits(base) & _PAYER_BIT \
+            and not base.endswith(("master", "ee")):
+        return not payer_transparent
+    return _whole_word_subject(base) \
+        or base in _ORG_NUMBERED_BASES \
+        or bool(_bits(base) & _PRIM_ORG)
+
+
 @lru_cache(maxsize=32768)
 def _semantic_subject_name(key: str) -> bool:
     """V3 steps 2-7 for one explicitly bound name."""
@@ -5489,6 +5666,7 @@ def _semantic_subject_name(key: str) -> bool:
     segments = [s for s in segments if s]
     if not segments:
         return False
+    _had_tail = False
     # Stage-0 numbering segment (B2-R47): a pure numbering
     # segment after a tail segment is the same numbering
     # the tail-core fixed point strips fused (token_two /
@@ -5526,7 +5704,13 @@ def _semantic_subject_name(key: str) -> bool:
         if _tail == "code" and "".join(
                 segments[:-1]) in (
                 _DESCRIPTIVE_QUALIFIERS
-                - _METADATA_TAILS):
+                - _METADATA_TAILS) and not (
+                _access_device_subject("".join(segments[:-1]))
+                or _s_final_subject("".join(segments[:-1]))):
+            # Descriptive code-system face (country_code
+            # kin); the access/device and s-final subject
+            # classes carry no such face (interface_code /
+            # screen_code kin, B2-R48).
             return False
         if _tail in (
                 "token", "secret", "password",
@@ -5538,6 +5722,7 @@ def _semantic_subject_name(key: str) -> bool:
             # only the weak key/code tail judges the base.
             return True
         segments = segments[:-1]
+        _had_tail = True
         if not segments:
             return False
         if _tail in ("key", "code"):
@@ -5550,12 +5735,76 @@ def _semantic_subject_name(key: str) -> bool:
     joined = "".join(segments)
     if len(segments) == 1 and joined in _CORE_SUBJECTS:
         return True
-    if len(segments) == 1 and joined.endswith(
-            ("keys", "codes")) and (
-            joined[:-4] in _CORE_SUBJECTS
-            or _s_final_whole_legal(joined[:-4])):
-        # Plural fused weak tail (passkeys kin) refuses.
+    _plural_base = joined[:-4] if joined.endswith("keys") \
+        else joined[:-5] if joined.endswith("codes") else ""
+    if len(segments) == 1 and _plural_base and (
+            _plural_base in _CORE_SUBJECTS
+            or _s_final_whole_legal(_plural_base)
+            or (_bits(_plural_base) & _PAYER_BIT
+                and not _plural_base.endswith(
+                    ("master", "ee")))):
+        # Plural fused weak tail refuses for core, s-final
+        # legal-face and payer bases alike (passkeys /
+        # glasskeys / tenantkeys kin, B2-R48); the
+        # separated plural weak tail judges the base
+        # (tenant_keys allows with tenant_key).
         return True
+    # Spelled-number instance judgment over the full
+    # closed cardinal/ordinal class (B2/B4-R48): a
+    # spelled prefix is transparency for legal / payer /
+    # manner bases and instance numbering for subject /
+    # organization bases (ten_department refuses with
+    # department2, two_tenant allows with tenant); a
+    # spelled suffix is instance numbering exactly like
+    # a digit suffix (tenantthree refuses with tenant2).
+    _bare_base = joined
+    _prefix_rem = _spelled_prefix_remainder(joined)
+    if _prefix_rem is not None:
+        if _instance_subject(_prefix_rem,
+                             payer_transparent=True):
+            return True
+        _bare_base = _prefix_rem
+    _suffix_rem = _spelled_suffix_remainder(joined)
+    if _suffix_rem is not None:
+        if _instance_subject(_suffix_rem):
+            return True
+        _bare_base = _suffix_rem
+    if len(segments) == 1 and not _had_tail:
+        # Fused weak tail judges the same spelled-number
+        # instance base as the separated form
+        # (tendepartmentkey / tenanttwokey kin refuse
+        # with ten_department_key / tenanttwo_key).
+        for _ftail in ("key", "code"):
+            if joined.endswith(_ftail) \
+                    and len(joined) > len(_ftail) + 3:
+                _fbase = joined[:-len(_ftail)]
+                _fpre = _spelled_prefix_remainder(_fbase)
+                if _fpre is not None and _instance_subject(
+                        _fpre, payer_transparent=True):
+                    return True
+                _fsuf = _spelled_suffix_remainder(_fbase)
+                if _fsuf is not None \
+                        and _instance_subject(_fsuf):
+                    return True
+    if len(segments) == 1 and not _had_tail:
+        # Bare whole-word consistency (B2-R48): a bare
+        # bound name in the payer, s-final (legal-face or
+        # subject) or access/device class refuses like
+        # its weak-tail / numbered forms (tenant / glass
+        # / status / business / interface kin, digit and
+        # spelled numbering included); descriptive,
+        # manner and concrete bare names allow
+        # (basically / department / class kin).
+        _bare = _bare_base.rstrip("0123456789")
+        if _s_final_whole_legal(_bare) \
+                or _s_final_subject(_bare) \
+                or _access_device_subject(_bare) \
+                or _bare in _SUBJECT_QUALIFIERS \
+                or _bare in _BARE_DEVICE_HEADS \
+                or (_bits(_bare) & _PAYER_BIT
+                    and not _bare.endswith(
+                        ("master", "ee"))):
+            return True
     if _tail_core(joined) is not None:
         # Whole name is an iterated credential tail
         # (key2s2s2s / tokeniis kin): refuse like the tail.
@@ -5646,31 +5895,33 @@ def _semantic_legal_name(key: str) -> bool:
     # above (2department_key refuses with department2_key;
     # 2apricot_key allows with apricot_key).
     base = base.lstrip("0123456789")
-    # Spelled-number numbering is numbering too: strip a
-    # closed-class cardinal/ordinal prefix before judging
-    # the base (three_apricot_key allows with apricot_key,
-    # three_department_key refuses with department2_key).
-    # The remainder must be a recorded word, so ordinary
-    # words that merely start with a number syllable
-    # (tenant / onetime kin) are not rewritten.
-    for _num in ("seventeen", "eighteen", "nineteen",
-                 "thirteen", "fourteen", "fifteen",
-                 "sixteen", "seventy", "eighty",
-                 "ninety", "twenty", "thirty", "forty",
-                 "fifty", "sixty", "hundred",
-                 "thousand", "million", "eleven",
-                 "twelve", "seven", "eight", "three",
-                 "four", "five", "nine", "zero", "one",
-                 "two", "six", "ten", "first", "second",
-                 "third", "fourth", "fifth", "sixth",
-                 "seventh", "eighth", "ninth", "tenth"):
-        if base.startswith(_num) \
-                and len(base) > len(_num) + 2 \
-                and not _bits(base) & _PAYER_BIT \
-                and base[len(_num):] in _KNOWN_WORDS:
-            base = base[len(_num):]
-            numbered = True
-            break
+    # Spelled-number prefix transparency (B4-R48): strip
+    # a closed-class cardinal/ordinal prefix over the
+    # full class before judging the base, and judge the
+    # remainder on its own legal face -- spelled
+    # numbering is transparency, digit instance numbering
+    # is the subject judgment, and the two stay distinct
+    # (two_tenant_key allows with tenant_key while
+    # tenant2_key refuses; ten_department_key refuses at
+    # stage 1 with department2_key; two_basically_key
+    # allows with basically_key). The remainder must
+    # carry recorded evidence, so ordinary words that
+    # merely start with a number syllable (tenant /
+    # onetime kin) are not rewritten. Only digit
+    # numbering sets `numbered` for the org-instance
+    # exclusions below.
+    _spelled_rem = _spelled_prefix_remainder(base)
+    if _spelled_rem is not None:
+        base = _spelled_rem
+    _spelled_suf = _spelled_suffix_remainder(base)
+    if _spelled_suf is not None and not _instance_subject(
+            _spelled_suf):
+        # Spelled-suffix numbering on a legal / manner /
+        # -ss base judges the remainder legal face
+        # (apricotthree / congresstwo / basicallytwo kin);
+        # payer / org / subject instances already refused
+        # at stage 1.
+        base = _spelled_suf
     if _s_final_whole_legal(base) or (
             not numbered
             and _bits(base) & _PAYER_BIT
@@ -5762,7 +6013,22 @@ def _key_is_credential_name(key: str, context: str = "assign",
     refuses. This stage alone decides every name whose
     base carries subject sense-class evidence, including
     novel siblings of named cases, because the evidence
-    is sense class, not a word list.
+    is sense class, not a word list. The R48 classes are
+    decided here by the same evidence: s-final bound
+    labels (status / business kin) and access/device
+    surfaces (interface / screen kin) refuse in every
+    form; a fused plural weak tail refuses for core,
+    s-final legal-face and payer bases (tenantkeys kin)
+    while the separated plural judges the base; spelled
+    numbering over the full closed cardinal/ordinal
+    class is instance numbering for subject / org /
+    payer-suffix bases (ten_department / tenantthree
+    kin) and transparency for legal / payer-prefix /
+    manner bases (two_tenant kin), digit instance
+    numbering staying distinct; and a bare bound name
+    in the payer, s-final or access/device class
+    refuses like its weak-tail form (tenant / glass
+    kin).
 
     Stage 2, semantic-legal (_semantic_legal_name): only
     reached when stage 1 did not refuse; only for weak
@@ -5772,7 +6038,14 @@ def _key_is_credential_name(key: str, context: str = "assign",
     (token / secret / password / credential / auth) never
     reach an allow here. A generic known word with no
     legal sense-class evidence gets no allow and falls
-    through.
+    through. The R48 legal faces are decided here by
+    primary-sense / derivation evidence: recorded -ss
+    whole words that are not -ness derivations or
+    person-primary (harness / congress kin), -ally
+    manner derivation over a quality-adjective base
+    (basically / especially kin), and spelled-prefix
+    transparency restoring the payer legal face
+    (two_tenant kin).
 
     Stage 3, legacy grammar (_is_subject_name /
     _fused_subject_name, incl. _credential_head): decides

@@ -169,6 +169,20 @@ def main():
             1 for text, want in cases
             if r46._valid_text(text) != want))
 
+    # Attempt41 (B-TEST-R48) adds the seven generation
+    # dimensions attempt40 lacked: fused plural weak
+    # tails, bare whole-word forms, access/device
+    # siblings, spelled-suffix payer instances,
+    # department spelled-prefix full cardinal class,
+    # -ally manner derivation and -ss legal stems, each
+    # family counted separately for before/after counts
+    # vs 446e9bf5.
+    r48 = load("test_wuse_r48")
+    for fam, cases in r48._families().items():
+        add(fam, len(cases), sum(
+            1 for text, want in cases
+            if r48._valid_text(text) != want))
+
     print("| family | cases | bad |")
     print("|---|---|---|")
     for fam, cases, bad in rows:
