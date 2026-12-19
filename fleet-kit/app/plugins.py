@@ -392,7 +392,7 @@ _OPERATION_SUFFIXES = (
 )
 _ACCESS_ROOTS = {
     "door", "entry", "motion", "gate", "lock", "alarm",
-    "keypad", "deadbolt", "doorknob", "turnstile",
+    "keypad", "deadbolt", "turnstile",
 }
 _KEY_ONLY_ACCESS_ROOTS = {"invite", "form"}
 _DEVICE_TECH_SUFFIXES = (
@@ -502,6 +502,11 @@ _OBJECT_CONCEPTS = {
     "plastic", "ceramic", "fabric", "acrylic", "elastic",
     "metallic", "denim", "nylon", "rayon", "latex", "vinyl",
     "metal", "mortar", "pedal", "medal", "portal", "paper",
+    # sheet / board material field (veneer / plywood kin):
+    # material noun, not -eer agent derivation
+    "veneer", "plywood", "laminate", "linoleum", "melamine",
+    "formica", "particleboard", "fiberboard", "drywall",
+    "cellophane", "membrane", "hardboard", "chipboard",
 }
 
 _ACTIVITY_CONCEPTS = {
@@ -564,7 +569,8 @@ _ANIMAL_CONCEPTS = {
     "kingfisher", "woodpecker", "cuckoo", "swallow",
     "lobster", "oyster", "pheasant", "lemur", "bobcat",
     "coyote", "wolf", "bear", "frog", "toad", "snake",
-    "ostrich",
+    "ostrich", "genet", "civet", "serval", "ocelot",
+    "margay", "jaguarundi", "kodkod", "oncilla",
 }
 
 _OCCUPATION_CONCEPTS = {
@@ -629,6 +635,7 @@ _FOOD_FIELD_CONCEPTS = {
     "tangerine", "clementine", "mandarin", "kumquat",
     "lychee", "durian", "jackfruit", "plantain", "yam",
     "cassava", "taro", "truffle", "morel", "shiitake",
+    "borscht", "schnitzel", "sauerkraut", "goulash",
     "enoki", "maitake",
 }
 
@@ -674,7 +681,8 @@ _NATURE_CONCEPTS = {
     "eclipse", "solstice", "equinox", "twilight", "dawn",
     "dusk", "midnight", "noon", "morning", "evening",
     "winter", "summer", "spring", "autumn", "harvest",
-    "estuary", "tributary",
+    "estuary", "tributary", "escarpment", "headland",
+    "promontory", "bluff",
     "weather", "climate", "breeze", "frost", "dew", "mist",
     "fog", "hail", "sleet", "ember", "flame", "spark",
 }
@@ -1249,6 +1257,7 @@ _BARE_DEVICE_HEADS = {
     "slotmachine", "answeringmachine", "faxmachine",
     "photocopier", "typewriter", "calculator", "recorder",
     "player", "repeater", "extender", "terminal", "bot",
+    "lathe",
     "staff", "guest", "member", "keeper", "agent",
 }
 # Organization / institution / classification bases: pass
@@ -1586,46 +1595,46 @@ def _activity_evidence(head: str) -> bool:
 
 
 def _singular_candidates(head: str):
-    """Plural normalization candidates (B2-R37): the plural
-    inherits the singular verdict, so office plurals refuse
-    with their singular and descriptive plurals pass with
-    theirs. -ss / -us / -is endings are not plurals (glass /
-    campus / analysis kin)."""
-    out = []
-    # irregular plurals (closed English morphology class):
-    # -men -> -man (aldermen / chairmen kin; Latin -men
-    # singulars specimen / regimen / abdomen kin carry a
-    # vowel-final stem and are not plurals), women -> woman,
-    # and the closed suppletive set below.
+    """Plural normalization, single pipeline (B2-R39): a
+    plural generates only its valid singular candidate(s),
+    never a garbage sibling that can outvote the credential
+    singular (secretaries -> secretary only, not secretarie;
+    chairwomen -> chairwoman; wolves -> wolf/wolfe). The
+    plural inherits that singular verdict. -ss / -us / -is
+    endings are not plurals (glass / campus / analysis kin),
+    and Latin -men singulars (specimen / regimen kin) carry
+    a vowel-final stem and are not plurals."""
     irregular = {"women": "woman", "children": "child",
                  "geese": "goose", "mice": "mouse",
                  "feet": "foot", "teeth": "tooth",
                  "people": "person"}
     if head in irregular:
-        out.append(irregular[head])
+        return (irregular[head],)
+    if head.endswith("women") and len(head) > 5:
+        return (head[:-5] + "woman",)
     if head.endswith("men") and len(head) >= 5:
         stem = head[:-3]
         if stem == "wo" or (len(stem) >= 3
                             and stem[-1] not in "aeiou") \
                 or stem.endswith(("ce", "ke", "re", "se",
                                   "ve", "ge", "te", "le")):
-            out.append(stem + "man")
+            return (stem + "man",)
+        return ()
     if head.endswith("ies") and len(head) > 4:
-        out.append(head[:-3] + "y")
+        return (head[:-3] + "y",)
     if head.endswith("ves") and len(head) > 4:
-        out.append(head[:-3] + "fe")
-        out.append(head[:-3] + "f")
+        return (head[:-3] + "fe", head[:-3] + "f")
     if head.endswith("es") and len(head) > 4 \
             and head[:-2].endswith(("s", "x", "z", "ch", "sh")):
-        out.append(head[:-2])
+        return (head[:-2],)
     if head.endswith("s") and not head.endswith(
             ("ss", "us")) and len(head) > 3 and (
             not head.endswith("is")
             or head[-3] in "twb"):
         # i-stem plural (muftis kin); -is singular nouns
         # (analysis / tennis kin) are not plurals
-        out.append(head[:-1])
-    return tuple(dict.fromkeys(out))
+        return (head[:-1],)
+    return ()
 
 
 # Closed bare-modifier classes for powered -saw / -cutter
@@ -1676,8 +1685,11 @@ _ENERGY_BARE_MODIFIERS = {
 # neon / argon / krypton / xenon / radon / oganesson),
 # actinides (actinium through lawrencium), the radioactive
 # decay-chain elements radium / polonium / francium /
-# astatine / tennessine, and the battery alkali metal
-# lithium. A structural-metal -ium (titanium / magnesium /
+# astatine / tennessine, the no-stable-isotope elements
+# technetium / promethium, hydrogen isotopes deuterium /
+# tritium, and the complete alkali-metal group (IUPAC
+# group 1: lithium / sodium / potassium / rubidium /
+# caesium / francium). A structural-metal -ium (titanium / magnesium /
 # chromium kin) is material evidence and carries no power
 # reading; -ium alone is neither mineral nor energy.
 _POWER_ELEMENTS = {
@@ -1688,7 +1700,9 @@ _POWER_ELEMENTS = {
     "berkelium", "californium", "einsteinium", "fermium",
     "mendelevium", "nobelium", "lawrencium",
     "radium", "polonium", "francium", "astatine",
-    "tennessine", "lithium",
+    "tennessine", "lithium", "sodium", "potassium",
+    "rubidium", "caesium", "cesium", "technetium",
+    "promethium", "deuterium", "tritium", "protium",
     # superheavy synthetic elements (IUPAC Z >= 104)
     "rutherfordium", "dubnium", "seaborgium", "bohrium",
     "hassium", "meitnerium", "darmstadtium", "roentgenium",
@@ -2397,7 +2411,29 @@ def _agent_derivation(head: str) -> bool:
         return not _ee_descriptive(head)
     if head.endswith(_DESCRIPTIVE_COMPOUND_HEADS):
         return False
-    for suffix in ("er", "or", "ant", "ent", "ary", "ist",
+    if head.endswith("ment"):
+        # -ment is abstract/concrete noun derivation, not
+        # agent -ent (B4-R39): subject -ment (enrollment
+        # kin) refuses on abstract stem evidence in the
+        # guard; ordinary -ment (pavement / garment /
+        # escarpment kin) passes by default
+        return False
+    if head.endswith("ary") and len(head) > 5:
+        # -ary person derivation only on subject stem
+        # evidence (secretary / notary / emissary /
+        # beneficiary kin); ordinary -ary nouns
+        # (sanctuary / salary / boundary / estuary kin)
+        # pass by default, suffix shape alone is not
+        # agent evidence (B4-R39)
+        stem = head[:-3]
+        return stem in (
+            "secret", "not", "emiss", "actu", "burs",
+            "commiss", "dignit", "function", "mission",
+            "mercen", "advers", "benefici", "judici",
+            "intermedi", "auxili") \
+            or stem in _AUTHORITY_AGENT_STEMS \
+            or stem in _ACCESS_DOMAIN_STEMS
+    for suffix in ("er", "or", "ant", "ent", "ist",
                    "ian", "eer", "ster"):
         if head.endswith(suffix) \
                 and len(head) > len(suffix) + 2:
@@ -2438,7 +2474,7 @@ def _bare_device(head: str) -> bool:
                    "proxy", "server", "printer", "camera",
                    "firewall", "device", "sensor", "monitor",
                    "bot", "staff", "guest", "member",
-                   "keeper", "agent"):
+                   "keeper", "agent", "lathe"):
         if head.endswith(suffix) \
                 and len(head) > len(suffix) + 2:
             prefix = head[:-len(suffix)]
@@ -2869,6 +2905,13 @@ _RELATION_HEADS = {
     "chancellor", "mayor", "governor", "senator",
     "legislator", "councilor", "councillor", "principal",
     "superintendent", "comptroller",
+    # religious / diplomatic / regency incumbents, same
+    # closed office-title class (caliph / nuncio /
+    # vicereine kin); royalty labels (duke / earl / baron
+    # kin) remain descriptive baseline
+    "caliph", "emir", "sheikh", "sheik", "ayatollah",
+    "mullah", "lama", "nuncio", "internuncio",
+    "vicereine", "regent",
 }
 # Authority agent stems: the -er / -or derivation of an
 # authority / operation stem is an organization role
@@ -3064,6 +3107,14 @@ def _relation_role(head: str) -> bool:
         if head.endswith(tail) and len(head) > len(tail) + 2:
             if _agent_pass_evidence(head):
                 return False
+            if tail == "woman" and _agent_pass_evidence(
+                    head[:-5] + "man"):
+                # occupation -woman inherits the -man
+                # verdict (craftswoman / policewoman kin,
+                # consistent with craftsmen / policemen);
+                # office -woman (chairwoman kin) carries
+                # no such pass evidence and refuses below
+                return False
             for cut in range(3, len(head) - len(tail) - 2):
                 rest = head[cut:]
                 if rest.endswith(tail) \
@@ -3134,6 +3185,7 @@ _POWERED_HEADS = {
 }
 _POWERED_COMPOUND_HEADS = (
     "washer", "dryer", "cleaner", "sweeper", "mower",
+    "blender",
     "blower", "trimmer", "shaver", "kettle", "vacuum",
     "iron", "fan", "drone",
 )
@@ -3474,6 +3526,64 @@ def _keeper_craft_pass(head: str) -> bool:
     return False
 
 
+# Abstract-subject stems (B4-R39): closed credential /
+# identity / operation / authority stem class under an
+# abstract suffix (-tion / -ment / -ance / -ity / -ship
+# kin). The suffix alone is ordinary noun morphology;
+# only these stems carry subject evidence.
+_ABSTRACT_SUBJECT_STEMS = {
+    "enroll", "enrol", "deploy", "assign", "manage",
+    "govern", "develop", "pay", "employ", "invest",
+    "recruit", "retire", "certifica", "certify",
+    "subscrip", "subscribe", "subscrib", "member",
+    "entitle", "approv", "approve", "compli", "comply",
+    "maintain", "owner", "leader", "partner", "persist",
+    "registra", "register", "activa", "activate",
+    "authentica", "authenticate", "authoriza",
+    "authorize", "provision", "revoca", "revoke",
+    "rota", "rotate", "issu", "issue", "grant",
+    "licens", "license", "permit", "consent", "access",
+    "identi", "identity", "securi", "security",
+    "authori", "authority", "integri", "integrity",
+    "confidentia", "confidentiality", "permiss",
+    "permission", "admiss", "admission", "submiss",
+    "submission", "transmiss", "transmission",
+    "encryp", "encrypt", "decryp", "decrypt",
+    "verifica", "verify", "valida", "validate",
+    "federa", "federate", "delega", "delegate",
+    "impersona", "impersonate", "escala", "escalate",
+    "attesta", "attest", "procure", "fulfill", "onboard",
+    "offboard", "commission", "deprovision", "rekey",
+    "reset", "recover", "pair", "bind", "connect",
+    "unlock", "disarm", "trigger", "signing", "session",
+    "token", "secret", "credential", "account", "admin",
+    "opera", "operate", "supervis", "supervise", "audit",
+    "inspect", "direct", "execut", "execute",
+    "administra", "administer", "moderat", "moderate",
+    "prosecut", "prosecute", "solicit", "credit", "debt",
+    "sponsor", "mentor", "representa", "represent",
+    "advoca", "advocate", "candida", "candidate",
+    "employee", "vendor", "customer", "supplier",
+    "visitor", "assistant", "worker", "manager",
+    "developer", "author", "editor", "publisher",
+    "producer", "merchant", "clear", "insur", "insure",
+    "settle", "agree", "steward", "authorship",
+    "mainten", "integr", "permis", "admis", "submis",
+    "transmis", "ident", "secur", "author",
+    "confidential", "availabil", "availability",
+    "nova", "novate", "notariza", "notarize", "legaliza",
+    "legalize", "apostille", "endorse", "ratifica",
+    "ratify", "redemp", "redeem", "identifica",
+    "identify", "migra", "migrate", "negotia",
+    "negotiate", "obfusca", "obfuscate", "tokeniza",
+    "anonymiza", "pseudonymiza", "randomiza",
+    "deriva", "derive", "genera", "generate",
+    "aggrega", "aggregate", "distribu", "distribute",
+    "induc", "induct", "irriga", "irrigate",
+    "audi", "audience", "asser", "assert", "ledv",
+}
+
+
 @lru_cache(maxsize=16384)
 def _credential_head(head: str, tail: str) -> bool:
     """Credential subject guard (B2-R24/R25), judged on
@@ -3550,13 +3660,11 @@ def _credential_head(head: str, tail: str) -> bool:
     if head not in _DESCRIPTIVE_CONCEPTS \
             and head not in _DESCRIPTIVE_QUALIFIERS \
             and head not in _CLOTHING_CONCEPTS:
-        candidates = _singular_candidates(head)
-        if not any(_descriptive_derivation(singular)
-                   and not _credential_head(singular, tail)
-                   for singular in candidates):
-            for singular in candidates:
-                if _credential_head(singular, tail):
-                    return True
+        # credential singular has priority (B2-R39): a
+        # descriptive candidate never outvotes it
+        for singular in _singular_candidates(head):
+            if _credential_head(singular, tail):
+                return True
     if head.endswith("house") and len(head) > 8:
         prefix = head[:-5]
         if prefix == "court" or (
@@ -3565,18 +3673,38 @@ def _credential_head(head: str, tail: str) -> bool:
             return True
     if head.endswith("signature") and len(head) > 9:
         return True
-    # abstract process noun default (B2-R27):
+    # abstract process noun (B2-R27, narrowed B4-R39):
     # certification / approval / entitlement /
     # subscription / membership kin are operation /
-    # identity subjects; exact descriptive qualifiers
-    # and concepts (operation / station kin) exempt
+    # identity subjects on their stem evidence, never on
+    # suffix shape alone -- an ordinary noun (escarpment /
+    # pavement / ambulance / purity / friendship kin)
+    # passes by default and -ment / -ance / -ity / -ship
+    # shape does not overturn it. Exact descriptive
+    # qualifiers and concepts (operation / station kin)
+    # exempt.
     if head not in _DESCRIPTIVE_QUALIFIERS \
             and head not in _DESCRIPTIVE_CONCEPTS \
-            and len(head) >= 6 and head.endswith(
-                ("tion", "sion", "ment", "ance", "ence",
-                 "ity", "ship", "ism",
-                 "approval", "consent")):
-        return True
+            and len(head) >= 6:
+        for suffix in ("tion", "sion", "ment", "ance",
+                       "ence", "ity", "ship", "ism"):
+            if head.endswith(suffix):
+                stem = head[:-len(suffix)]
+                variants = {stem, stem + "e", stem + "y"}
+                if stem.endswith("i"):
+                    variants.add(stem[:-1] + "y")
+                if stem.endswith("a"):
+                    variants.add(stem[:-1] + "y")
+                    variants.add(stem[:-1] + "e")
+                if variants & _ABSTRACT_SUBJECT_STEMS \
+                        or variants & _ACCESS_DOMAIN_STEMS \
+                        or variants & _AUTHORITY_AGENT_STEMS \
+                        or variants & _ACCESS_ROOTS \
+                        or variants & _RELATION_HEADS:
+                    return True
+                break
+        if head.endswith(("approval", "consent")):
+            return True
     # no -al abstract rule (B4-R29): ordinary -al
     # adjectives and concrete compounds pass
     # (material / natural / sundial kin); approval
@@ -3708,10 +3836,15 @@ def _credential_head(head: str, tail: str) -> bool:
         # short-prefix bus protocol (modbus / canbus
         # kin); syllabus / omnibus kin pass
         return True
-    if head.endswith("net") and (
-            len(head) <= 6 or head[:-3] in (
-                "ether", "inter", "intra", "extra",
-                "dark", "bot", "fish", "hair", "drag")):
+    if head.endswith("net") and head[:-3] in (
+            # network-compound prefixes only (B4-R39):
+            # ordinary -net nouns (genet / sonnet / bonnet /
+            # clarinet / cabernet kin) pass by default
+            "ether", "inter", "intra", "extra", "dark",
+            "bot", "fish", "hair", "drag", "sub", "mesh",
+            "test", "main", "dev", "sky", "star", "local",
+            "wide", "metro", "carrier", "virtual",
+            "private", "public", "home", "office"):
         return True
     if head.endswith("sonic") and len(head) > 5:
         return True
@@ -3816,6 +3949,7 @@ _ONSETS = {
     "scr", "squ", "chr", "ph", "sh", "ch", "th", "wh",
     "qu", "gn", "kn", "wr", "ps", "sch", "scl", "spl", "rh", "sq", "gh",
     "fj", "bj", "dj", "gj", "hj", "kj", "lj", "mj", "nj",
+    "schn", "schm", "schw", "schr",
     "pj", "rj", "sj", "tj", "vj", "zj", "hl", "thl",
 }
 _CODAS = {
@@ -3833,6 +3967,7 @@ _CODAS = {
     "lve", "rve", "nce", "dth", "rth", "lth", "ght", "w", "lls", "ds", "thm", "mn",
     "bs", "gs", "ms", "ns", "ps", "sth", "rfs", "lfs",
     "xth", "sps", "sts", "sks", "fts", "lts", "rts",
+    "scht", "rscht", "sm", "nc",
     "nts", "nds", "mps", "nks", "ngs", "rds", "rks",
     "lps", "rps", "cts", "pts", "xts", "sch", "tch",
 }
@@ -4693,6 +4828,26 @@ def _word_like(token: str) -> bool:
         entropy = -sum((stripped.count(c) / n)
                        * math.log2(stripped.count(c) / n)
                        for c in set(stripped))
+        return entropy <= 3.9
+    if len(alpha) == 1 and not digits:
+        # Long fused descriptive name (B4-R39):
+        # polypropylenecuttercount kin is one ordinary
+        # compound segment, judged like the long word +
+        # digit tail above -- ordinary phonotactics,
+        # vowel ratio and a tight entropy ceiling a
+        # random single-class string does not meet.
+        seg = alpha[0].lower()
+        if len(seg) < 22 or not alpha[0].islower():
+            return False
+        if not _ordinary_form(seg):
+            return False
+        vowels = sum(c in "aeiouy" for c in seg)
+        if not 0.32 * len(seg) <= vowels <= 0.58 * len(seg):
+            return False
+        n = len(seg)
+        entropy = -sum((seg.count(c) / n)
+                       * math.log2(seg.count(c) / n)
+                       for c in set(seg))
         return entropy <= 3.9
     if len(alpha) < 2:
         return False
