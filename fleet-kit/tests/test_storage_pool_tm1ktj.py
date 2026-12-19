@@ -78,8 +78,10 @@ def test_concurrent_borrowers_no_open_failures(db_path):
 
 
 def test_backpressure_timeout_and_queue_full(db_path):
-    pool._reset_for_tests(size=2, wait_seconds=0.3, queue_max=1)
-    held = [pool.connect(db_path), pool.connect(db_path)]
+    # size=1: nested borrows now share one connection (2026-12-19
+    # hemostasis), so one held borrow exhausts a 1-connection pool.
+    pool._reset_for_tests(size=1, wait_seconds=0.3, queue_max=1)
+    held = [pool.connect(db_path)]
     waiter_errors = []
 
     def waiter():
@@ -175,7 +177,10 @@ def test_commit_failure_destroys_connection(db_path, monkeypatch):
     assert stats["in_use"] == 0
 
 
-def test_nested_borrow_fast_fails_under_contention(db_path):
+def test_nested_borrow_shares_under_contention(db_path):
+    # 2026-12-19 hemostasis: nested borrow shares the outer
+    # connection, so it succeeds instantly even when the pool is
+    # fully held -- it no longer fast-fails or drains a second slot.
     pool._reset_for_tests(size=2, wait_seconds=2.0, queue_max=8)
     results = {}
     barrier = threading.Barrier(2)
@@ -205,9 +210,7 @@ def test_nested_borrow_fast_fails_under_contention(db_path):
     for t in threads:
         t.join(timeout=10)
     assert not any(t.is_alive() for t in threads)
-    # At least one nested borrow failed fast (<< 2s wait budget), and
-    # the pool is usable again afterwards (outer rollback released).
-    assert any(kind == "nested" and elapsed < 1.0
+    assert all(kind == "ok" and elapsed < 1.0
                for kind, elapsed in results.values()), results
     with pool.connect(db_path) as conn:
         conn.execute("INSERT INTO t VALUES (99)")
