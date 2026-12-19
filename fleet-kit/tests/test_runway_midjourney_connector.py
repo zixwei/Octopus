@@ -6035,6 +6035,99 @@ def _lifecycle_binds(other):
                "ing", "ed"}
         ):
             return True
+    # Verb-class paradigm beyond the root core
+    # (B4-R35a): the lifecycle class is judged by
+    # derivation, not root membership. Negation /
+    # reversal prefix derivation over an attested
+    # stem (de+frock, dis+allow, un+approve,
+    # ex+communicate, over+throw, for+swear,
+    # with+draw, inter+dict, pro+scribe, ab+ort),
+    # irregular past/participle shapes under such a
+    # prefix (withdrew, undid/undone, overthrew/
+    # overthrown, forsworn), and regular -ed/-ing
+    # inflection of an attested verb stem outside
+    # the descriptive lexicon (blacklisted,
+    # embargoed, purged, recalled) bind by paradigm
+    # whatever the root. Descriptive-lexicon forms
+    # (calling / warning) release. Bare derivation
+    # suffix classes -ott/-argo/-urge/-unge and
+    # -ize on an unattested stem bind the same way;
+    # residual, recorded: an ordinary verb in
+    # exactly these suffix shapes binds with the
+    # lifecycle class.
+    if other in _DESCRIPTIVE_LEXICON:
+        return False
+    _neg_prefixes = (
+        "counter", "over", "inter", "with", "for",
+        "dis", "pro", "de", "un", "ex", "ab",
+    )
+    for _prefix in _neg_prefixes:
+        if other.startswith(_prefix):
+            _stem = other[len(_prefix):]
+            if len(_stem) >= 2 and (
+                _stem in _ATTESTED
+                or _stem.rstrip("edning") in _ATTESTED
+                or any(
+                    _stem[:-len(_suf)] in _ATTESTED
+                    or _stem[:-len(_suf)] + "e" in _ATTESTED
+                    for _suf in ("ing", "ed", "en", "n")
+                    if _stem.endswith(_suf)
+                    and len(_stem) > len(_suf) + 2
+                )
+                or _stem.endswith((
+                    "ew", "ewn", "own", "orn", "one", "id",
+                ))
+            ):
+                return True
+    if other.startswith("re") and len(other) >= 6:
+        _stem = other[2:]
+        if _stem.endswith(("ed", "ing")) and (
+            _stem[:-2] in _ATTESTED
+            or _stem[:-3] in _ATTESTED
+            or _stem[:-2] + "e" in _ATTESTED
+        ):
+            # re- derivation in inflected form
+            # (recalled / reversing); bare re- ordinary
+            # words (research / return) release.
+            return True
+        if _stem in _ATTESTED and _stem.endswith((
+            "call", "verse", "voke", "scind", "peal",
+            "tract", "nounce", "pudiate", "cant",
+        )):
+            return True
+    if other.endswith(("ed", "ing")) and len(other) >= 5:
+        for _suf in ("ing", "ed"):
+            if other.endswith(_suf):
+                _stem = other[:-len(_suf)]
+                if (
+                    _stem in _ATTESTED
+                    or _stem + "e" in _ATTESTED
+                    or (
+                        len(_stem) >= 2
+                        and _stem[-1] == _stem[-2]
+                        and _stem[:-1] in _ATTESTED
+                    )
+                ):
+                    return True
+    if other.endswith(("ott", "argo", "urge", "unge")):
+        return True
+    if (
+        other.endswith("ize")
+        and len(other) >= 7
+        and other[:-3] not in _ATTESTED
+    ):
+        return True
+    if other.endswith("list") and len(other) >= 8:
+        _spec = other[:-4]
+        if _spec in _ATTESTED and _spec.endswith((
+            "ack", "ite", "ay", "eck", "ish",
+        )):
+            # Deny-list compound shape (blacklist
+            # class): a colour/deny specifier on list
+            # binds; ordinary list compounds
+            # (playlist / checklist) release by
+            # specifier shape.
+            return _spec.startswith("bl")
     return False
 
 
@@ -6548,10 +6641,21 @@ def _short_coinage_shape(other):
         # the voiceless-fricative final ordinary class
         # (saz / daf). Residual, recorded: a coinage
         # in exactly the saz/daf shape releases.
+        # Voicing-mismatch fricative CVC release class
+        # (B4-R35a): a rare-attested CVC whose initial
+        # and fricative final disagree in voicing
+        # (saz / daf shape) releases by shape class;
+        # voicing-matched members (daz / kef / vaz
+        # shape) bind whatever their rare attestation.
+        # Release is the shape class, never attested
+        # membership of a named member.
+        _voiced = set("bdgvzjlmnrw")
         return not (
             other[2] in "zf"
             and other in _ATTESTED
             and other not in _ATTESTED_COMMON
+            and (other[0] in _voiced)
+            != (other[2] in _voiced)
         )
     if (
         len(other) in (5, 6)
@@ -7060,6 +7164,7 @@ def _descriptive_primary(spec):
 
 
 @functools.lru_cache(maxsize=8192)
+@functools.lru_cache(maxsize=16384)
 def _binding_side(side):
     return (
         side in _ACCESS_FUNCTION
@@ -7080,6 +7185,176 @@ def _binding_side(side):
             and side in _ATTESTED
             and side not in _DESCRIPTIVE_LEXICON
         )
+    )
+
+
+# Architecture / person morphology classes (B4-R35a/
+# B4-R35b): a side is architecture by structural
+# final (-house/-box/-way/-sept/-ium/-eum/-ory/-ary/
+# -ery/-ica/-ade/-theca/-yard/-ogue/-hedra and the
+# retained architecture finals), person by agent /
+# role derivation (-ite/-yte/-ate/-ice/-ic/-er/-or/
+# -ar/-ot/-ist/-ian/-ant/-ent/-ess/-ain and the
+# retained role classes), descriptive by nature /
+# descriptive-lexicon / common ordinary attestation
+# outside those derivations. Judgment is over these
+# shape classes in compound position, never over
+# membership of a named side in a semantic core:
+# a fresh -ite person on a fresh -ium architecture
+# final binds exactly like a listed pair, and a
+# descriptive side on a -house/-box/-way final
+# releases in either order.
+_ARCH_FINAL_SUFFIXES = (
+    "house", "box", "way", "sept", "ium", "eum",
+    "ory", "ary", "ery", "ica", "ade", "theca",
+    "yard", "ogue", "hedra", "dral", "tower",
+    "hall", "room", "gate", "bridge", "path",
+    "walk", "mill", "cote", "vault", "jetty",
+    "silo", "chapel", "temple", "castle", "palace",
+    "church", "mosque", "barn", "cottage", "villa",
+    "mansion", "dome", "spire", "arena", "square",
+    "market", "marina", "depot", "factory", "cabin",
+    "lodge", "crypt",
+)
+_PERSON_SUFFIXES = (
+    "ite", "yte", "ate", "ice", "ic", "er", "or",
+    "ar", "ot", "ist", "ian", "ant", "ent",
+    "ain", "monger", "man", "woman", "keeper",
+    "master", "warden", "guard", "host", "clerk",
+    "iff", "boy", "ess", "it", "im", "le", "et",
+    "yr", "on",
+)
+# Broad person suffixes bind only on an attested
+# side outside the descriptive lexicon and the
+# access/channel/device classes (hermit / pilgrim /
+# disciple / prophet / apostle / martyr / canon /
+# anchoress shape; apple / temple / access shape
+# releases).
+_BROAD_PERSON_SUFFIXES = (
+    "er", "or", "ar", "ot", "ess", "it", "im",
+    "le", "et", "yr", "on", "ate", "ice", "ic",
+    "ist", "ian", "ant", "ent", "ain",
+)
+
+
+@functools.lru_cache(maxsize=8192)
+@functools.lru_cache(maxsize=16384)
+def _arch_shape(side):
+    _suffix = side in _ARCH_FINAL_SUFFIXES or (
+        len(side) >= 5
+        and side.endswith(_ARCH_FINAL_SUFFIXES)
+        and len(side) - max(
+            len(_suf) for _suf in _ARCH_FINAL_SUFFIXES
+            if side.endswith(_suf)
+        ) >= 2
+    )
+    if side in _DEVICE_FINALS_R31:
+        # Device finals retained in the architecture
+        # inventory (cable / sensor / reader class)
+        # are architecture only by place suffix
+        # (tower / gate / house), never by inventory.
+        return _suffix
+    return side in _ARCHITECTURE_NOUNS or _suffix
+
+
+@functools.lru_cache(maxsize=8192)
+@functools.lru_cache(maxsize=16384)
+def _person_shape(side):
+    if (
+        side in _PERSON_SPECIFIERS
+        or side in _PERSON_ROLE_NOUNS
+        or _person_spec(side)
+    ):
+        return True
+    if len(side) < 5 or side in _NATURE_SPECIFIERS:
+        return False
+    if not side.endswith(_PERSON_SUFFIXES):
+        return False
+    if side.endswith(_BROAD_PERSON_SUFFIXES):
+        if (
+            side in _ACCESS_FUNCTION
+            or side in _CHANNEL_SPECIFIERS
+            or side in _DEVICE_FINALS_R31
+            or side in _CREDENTIAL_KEYS
+        ):
+            return False
+        if side.endswith(("er", "or", "ar", "ot")):
+            # Agent derivation on an attested side
+            # (butcher / baker / friar / abbot shape),
+            # whatever the descriptive lexicon lists.
+            return side in _ATTESTED
+        return (
+            side in _ATTESTED
+            and side not in _DESCRIPTIVE_LEXICON
+        ) or side.endswith("ess")
+    return True
+
+
+@functools.lru_cache(maxsize=8192)
+@functools.lru_cache(maxsize=16384)
+def _descriptive_side(side):
+    if side in _NATURE_SPECIFIERS:
+        return True
+    if (
+        side in _ANATOMY_FINALS
+        or side in _BIOMETRIC_SPECIFIERS
+        or side in _ACCESS_FUNCTION
+        or side in _CHANNEL_SPECIFIERS
+        or side in _DEVICE_FINALS_R31
+        or side in _CREDENTIAL_KEYS
+        or side in (
+            "gift", "license", "serial", "magic",
+            "voucher", "coupon", "promo",
+            "subscription", "entitlement", "wallet",
+            "user", "session", "device", "hardware",
+            "sim", "fob", "dongle", "pager", "auth",
+            "login", "identity",
+        )
+    ):
+        return False
+    if _person_shape(side) and side not in (
+        _NATURE_SPECIFIERS
+    ):
+        # Agent/role derivation is a person side even
+        # when the lexicon lists it descriptively
+        # (butcher / baker class); nature specifiers
+        # in the same suffix shape (amber / juniper)
+        # stay descriptive above.
+        return False
+    return (
+        _descriptive_primary(side)
+        or side in _DESCRIPTIVE_LEXICON
+        or (
+            side in _ATTESTED_COMMON
+            and not _binding_side(side)
+            and not _arch_shape(side)
+        )
+    )
+
+
+@functools.lru_cache(maxsize=8192)
+def _descriptive_compound_side(side):
+    return any(
+        _descriptive_side(side[:i])
+        and (
+            _arch_shape(side[i:])
+            or side[i:] in _DESCRIPTIVE_LEXICON
+            or side[i:] in _ATTESTED_COMMON
+        )
+        and side[:i] in _ATTESTED
+        and side[i:] in _ATTESTED
+        for i in range(3, len(side) - 2)
+    )
+
+
+@functools.lru_cache(maxsize=8192)
+def _descriptive_arch_compound_side(side):
+    return any(
+        _descriptive_side(side[:i])
+        and _arch_shape(side[i:])
+        and side[:i] in _ATTESTED
+        and side[i:] in _ATTESTED
+        for i in range(3, len(side) - 2)
     )
 
 
@@ -7108,10 +7383,12 @@ def _structural_compound(other):
     attestation in the caller. Returns True (bind),
     False (release), or None (no structural verdict).
     """
-    if other.endswith("ite") and len(other) >= 6:
-        # Mineral/ordinary -ite form (magnetite /
-        # dunite): no structural compound verdict.
-        return None
+    # Mineral/ordinary -ite form (magnetite / dunite)
+    # has no person/architecture split below and
+    # falls through the suffix-fragment guard; a
+    # person -ite/-yte side beside an architecture
+    # final (anchorite+apiary, apiary+anchorite)
+    # binds by the category algebra (B4-R35a).
     for _noun in (
         "key", "token", "secret", "password",
         "passphrase", "credential",
@@ -7177,6 +7454,241 @@ def _structural_compound(other):
                 # pinacothecavideo), whatever the
                 # remainder's attestation.
                 return True
+    # Category algebra over morphology classes
+    # (B4-R35a/B4-R35b), both compound orders: a
+    # person/access/non-descriptive side beside an
+    # architecture-shape side binds; a descriptive
+    # side beside an architecture-shape side
+    # releases. Candidates include suffix splits
+    # whose architecture side is unattested Greek
+    # morphology (apodyterium class). Junk splits
+    # never outrank the compound's own split:
+    # candidates are weighted by attested sides,
+    # and a descriptive release at equal weight
+    # wins over a junk bind (ash+gatehouse over
+    # ashgate+house). A whole attested ordinary
+    # compound releases unless a retained
+    # role/access side binds it.
+    _candidates = list(splits) + [
+        (other[:i], other[i:])
+        for i in range(3, len(other) - 2)
+        if (
+            _arch_shape(other[:i])
+            or _arch_shape(other[i:])
+        )
+        and (
+            other[:i] in _ATTESTED
+            or other[i:] in _ATTESTED
+            or _person_shape(other[:i])
+            or _person_shape(other[i:])
+            or _descriptive_side(other[:i])
+            or _descriptive_side(other[i:])
+        )
+    ]
+    _bind_quality = 0
+    _release_quality = 0
+    for spec, final in _candidates:
+        if len(spec) < 3 or len(final) < 3:
+            continue
+        if final == "card":
+            continue
+        for _side, _arch, _reverse in (
+            (spec, final, False), (final, spec, True),
+        ):
+            if not _arch_shape(_arch):
+                continue
+            if _reverse and _side in _ARCH_FINAL_SUFFIXES:
+                # Bare architecture final as reverse
+                # side (house beside ashgate) is the
+                # same compound read backwards, never
+                # a binding subject.
+                continue
+            if _reverse and not _arch.endswith((
+                "house", "box", "way", "hall", "room",
+                "gate", "bridge", "tower", "yard",
+                "ium", "eum", "ory", "ary", "ery",
+                "ica", "ade", "ogue", "sept", "theca",
+                "hedra", "dral",
+            )) and _descriptive_side(_side):
+                # Reverse descriptive release is a
+                # compound architecture side beside a
+                # descriptive final (gateway+amber);
+                # a bare architecture noun beside a
+                # descriptive coinage final
+                # (silo+bat) is not that compound.
+                continue
+            if not (
+                _side in _ATTESTED
+                or _person_shape(_side)
+                or _binding_side(_side)
+                or _descriptive_side(_side)
+            ):
+                continue
+            _quality = (
+                1
+                + (_side in _ATTESTED)
+                + (_arch in _ATTESTED)
+            )
+            _long = min(len(_side), len(_arch)) >= 5
+            if (
+                _descriptive_side(_side)
+                or _descriptive_compound_side(_side)
+            ) and _side not in (
+                _ANATOMY_FINALS
+                | _BIOMETRIC_SPECIFIERS
+                | _ACCESS_FUNCTION
+                | _CHANNEL_SPECIFIERS
+                | _DEVICE_FINALS_R31
+                | _CREDENTIAL_KEYS
+            ) and not (
+                _person_shape(_side)
+                and _side not in _NATURE_SPECIFIERS
+                and (
+                    _side.endswith(("ite", "yte"))
+                    or (
+                        _side in _ATTESTED
+                        and not (
+                            _descriptive_arch_compound_side(
+                                _side
+                            )
+                        )
+                    )
+                )
+            ):
+                _release_quality = max(
+                    _release_quality,
+                    _quality
+                    + (
+                        (
+                            _long
+                            or len(_side) <= 4
+                        )
+                        and (
+                            _arch in _ATTESTED
+                            or any(
+                                _arch[:-len(_suf)]
+                                in _ATTESTED
+                                for _suf in (
+                                    _ARCH_FINAL_SUFFIXES
+                                )
+                                if _arch.endswith(_suf)
+                                and len(_arch)
+                                - len(_suf) >= 4
+                            )
+                        )
+                    ),
+                )
+                continue
+            if other in _ATTESTED and not (
+                _side in _PERSON_ROLE_NOUNS
+                or _side in _PERSON_SPECIFIERS
+                or _side in _ACCESS_FUNCTION
+                or _side in _CHANNEL_SPECIFIERS
+                or _side in _CREDENTIAL_KEYS
+                or _arch in _PERSON_ROLE_NOUNS
+                or _arch in _PERSON_SPECIFIERS
+            ):
+                _release_quality = max(
+                    _release_quality,
+                    _quality
+                    + (
+                        (
+                            _long
+                            or len(_side) <= 4
+                        )
+                        and (
+                            _arch in _ATTESTED
+                            or any(
+                                _arch[:-len(_suf)]
+                                in _ATTESTED
+                                for _suf in (
+                                    _ARCH_FINAL_SUFFIXES
+                                )
+                                if _arch.endswith(_suf)
+                                and len(_arch)
+                                - len(_suf) >= 4
+                            )
+                        )
+                    ),
+                )
+                continue
+            if _arch not in _ATTESTED and not _arch.endswith((
+                "ium", "eum", "ory", "ary", "ery",
+                "ica", "ogue", "sept", "theca",
+                "hedra", "dral",
+            )):
+                _stem = _arch
+                for _suf in sorted(
+                    _ARCH_FINAL_SUFFIXES,
+                    key=len, reverse=True,
+                ):
+                    if _arch.endswith(_suf):
+                        _stem = _arch[:-len(_suf)]
+                        break
+                if not (
+                    _stem in _ATTESTED_COMMON
+                    or (
+                        len(_stem) >= 4
+                        and _stem in _ATTESTED
+                    )
+                ):
+                    # Unattested architecture remainder
+                    # with an unattested stem is a junk
+                    # split (ashar+chway), not a
+                    # structure side; safebox /
+                    # signalbox / kilnhouse stems are
+                    # attested.
+                    continue
+            if (
+                _arch not in _ATTESTED
+                and _arch.endswith(("ade", "yard"))
+            ):
+                # Unattested -ade/-yard remainder is a
+                # junk split (orator+yjade), not an
+                # architecture side; attested arcade /
+                # courtyard bind by attestation.
+                continue
+            if not (
+                _side in _ATTESTED_COMMON
+                or _person_shape(_side)
+                or _binding_side(_side)
+            ):
+                # Rare-attested junk side (ambers
+                # class) never binds over the
+                # compound's own descriptive split.
+                continue
+            if (
+                _person_shape(_side)
+                or _binding_side(_side)
+                or not _descriptive_side(_side)
+            ):
+                _bind_quality = max(
+                    _bind_quality,
+                    _quality
+                    + _long
+                    + _person_shape(_side)
+                    + (
+                        _binding_side(_side)
+                        or _side in _CHANNEL_SPECIFIERS
+                        or _side in _ACCESS_FUNCTION
+                    )
+                    - (
+                        len(_side) <= 3
+                        and _arch not in _ATTESTED
+                    ),
+                )
+    if _bind_quality > _release_quality:
+        return True
+    if _release_quality >= 3:
+        return False
+    if (
+        other.endswith(("ite", "yte"))
+        and other in _ATTESTED
+    ):
+        # Whole attested mineral/ordinary -ite form
+        # (magnetite / dunite) with no person/
+        # architecture algebra verdict above.
+        return None
     if not splits:
         return None
     for spec, final in splits:
@@ -7203,6 +7715,20 @@ def _structural_compound(other):
             # bell/watch compounds (doorbell / bluebell
             # / stopwatch) release below.
             return True
+    for spec, final in splits:
+        if final in ("watch", "bell", "print") and (
+            _descriptive_side(spec)
+            and not _person_shape(spec)
+            and spec not in _BIOMETRIC_SPECIFIERS
+            and spec not in _ANATOMY_FINALS
+            and spec not in _ACCESS_FUNCTION
+        ):
+            # Descriptive specifier on a weak final
+            # releases by specifier class
+            # (pocketwatch / doorbell / footprint,
+            # B4-R35b); anatomy/biometric specifiers
+            # bind in the loop above.
+            return False
     for spec, final in splits:
         if final == "pad" and spec in (
             "ring", "dial", "call", "voice", "video",
@@ -7258,7 +7784,20 @@ def _structural_compound(other):
     for spec, final in splits:
         if final == "card" and len(spec) >= 2:
             if (
-                spec in _ARCHITECTURE_NOUNS
+                _arch_shape(spec)
+                or _person_shape(spec)
+                or (
+                    spec in _ACCESS_FUNCTION
+                    and spec.endswith(("er", "or"))
+                    and spec in _ATTESTED
+                )
+                or (
+                    len(spec) >= 4
+                    and not any(
+                        ch in "aeiou" for ch in spec
+                    )
+                )
+                or spec in _ARCHITECTURE_NOUNS
                 or (
                     spec in _ATTESTED
                     and spec not in _ATTESTED_COMMON
@@ -12376,6 +12915,189 @@ def test_variant_matrix_mutations_blocked_legal_passes():
     assert _r34_legal >= 1700, _r34_legal
     blocked += _r34_blocked
     legal += _r34_legal
+    # r35 matrix (review 6422796528, fix list
+    # 7864757378): generation pools are disjoint
+    # from the judgment cores (B-TEST-R35). Person
+    # pool is agent/role derivation morphology
+    # outside _PERSON_ROLE_NOUNS/_PERSON_SPECIFIERS;
+    # architecture pool is structural-final
+    # morphology outside _ARCHITECTURE_NOUNS;
+    # lifecycle pool is negation/reversal prefix
+    # derivation and irregular paradigm outside
+    # _LIFECYCLE_ROOTS; descriptive pool is outside
+    # _NATURE_SPECIFIERS. Cross-products in both
+    # orders, segmented forms, card forms, CVC by
+    # voicing class, and shapes.
+    _r35_blocked = 0
+    _r35_legal = 0
+    _person35 = (
+        "eremite", "troglodyte", "anchoress",
+        "hermit", "pilgrim", "disciple", "prophet",
+        "apostle", "martyr", "confessor", "chaplain",
+        "curate", "vicar", "rector", "canon",
+        "abbot", "friar", "butcher", "acolyte",
+        "anchorite", "apostate", "cenobite",
+        "neophyte", "novice", "proselyte", "stylite",
+        "heretic",
+    )
+    _arch35 = (
+        "oratory", "sanatorium", "vivarium",
+        "herbarium", "chapterhouse", "coachhouse",
+        "clubhouse", "courthouse", "greenhouse",
+        "guesthouse", "playhouse", "treehouse",
+        "letterbox", "toolbox", "lunchbox",
+        "sandbox", "alleyway", "breezeway",
+        "driveway", "fairway", "hallway", "parkway",
+        "walkway", "transept", "apiary", "arcade",
+        "aviary", "orangery", "solarium", "henhouse",
+        "boathouse", "longhouse", "apodyterium",
+        "caldarium", "cinerarium", "columbarium",
+        "crematorium", "frigidarium", "lyceum",
+        "mortuary", "presbytery", "tepidarium",
+        "baptistery", "reliquary", "ossuary",
+        "museum", "aquarium", "auditorium",
+        "basilica", "cathedral", "conservatory",
+        "crypt", "dormitory", "gymnasium",
+        "observatory", "planetarium", "synagogue",
+        "terrarium", "kilnhouse", "oasthouse",
+        "penthouse", "signalbox", "vestiary",
+        "courtyard",
+    )
+    for _a, _b in _it.product(_person35, _arch35):
+        for _key in (
+            f"{_a}{_b}_code", f"{_b}{_a}_pin",
+            f"{_a}_{_b}_code",
+        ):
+            assert _credential_key(
+                _key_components(_key)
+            ), _key
+            _r35_blocked += 1
+    for _w in _arch35 + (
+        "driver", "inspector", "rider", "vendor",
+    ):
+        for _key in (f"{_w}card_code", f"{_w}_card_code"):
+            assert _credential_key(
+                _key_components(_key)
+            ), _key
+            _r35_blocked += 1
+    for _w in (
+        "recalled", "recalling", "forsworn",
+        "reverse", "reversed", "reversing",
+        "abort", "blacklist", "blacklisted",
+        "boycott", "defrock", "disallow",
+        "disqualify", "embargo", "excommunicate",
+        "expunge", "interdict", "ostracize",
+        "overthrow", "overthrew", "overthrown",
+        "proscribe", "purge", "unapprove",
+        "unfrock", "withdraw", "withdrew", "undo",
+        "undid", "undone", "disown", "unseat",
+        "dethrone", "expel", "interpose",
+        "disowned", "unseated", "dethroned",
+        "expelled", "interposed",
+    ):
+        for _noun in ("code", "pin", "token"):
+            assert _credential_key(
+                _key_components(f"{_w}_{_noun}")
+            ), f"{_w}_{_noun}"
+            _r35_blocked += 1
+    for _c1, _v, _c2 in _it.product(
+        "bcdfghjklmnpqrstvwxz", "aeiou",
+        "bcdfghjklmnpqrstvwxz",
+    ):
+        _w = _c1 + _v + _c2
+        if (
+            _word_set_hit(_w, _DESCRIPTIVE_LEXICON)
+            or _word_set_hit(_w, _SHORT_ORDINARY_SIGNAL)
+            or _w in _FORMAT_STANDARDS
+            or _w in _DESCRIPTIVE_STANDARDS
+            or _w in _DESCRIPTIVE_COMPONENTS
+            or _w in _VALUE_NOUNS
+            or _w in _CREDENTIAL_KEYS
+        ):
+            continue
+        _voiced = set("bdgvzjlmnrw")
+        if (
+            _c2 in "zf"
+            and _w in _ATTESTED
+            and _w not in _ATTESTED_COMMON
+            and (_c1 in _voiced) != (_c2 in _voiced)
+        ):
+            assert not _credential_key(
+                _key_components(f"{_w}_code")
+            ), f"{_w}_code"
+            _r35_legal += 1
+            continue
+        assert _credential_key(
+            _key_components(f"{_w}_code")
+        ), f"{_w}_code"
+        _r35_blocked += 1
+    for _key in (
+        "butchertransept_code", "dormitorycard_code",
+    ):
+        for _shape in (
+            f'{{"{_key}": "value"}}',
+            f'{{"outer": {{"{_key}": "value"}}}}',
+            f"export const cfg = {{{_key}: 'value'}}",
+            f'[{{"{_key}": "value"}}]',
+            f'{{"{_key}": 12345}}',
+            f'{{"{_key}": true}}',
+            f'{{"{_key}": null}}',
+            f'{{"{_key}": ["value"]}}',
+            f'{{"{_key}": {{"nested": 1}}}}',
+        ):
+            try:
+                _assert_no_mj_template(
+                    "image.json", _shape.encode(),
+                )
+            except AssertionError:
+                pass
+            else:
+                raise AssertionError((_key, _shape))
+            _r35_blocked += 1
+    _desc35 = (
+        "amber", "ash", "birch", "coral", "elm",
+        "fir", "holly", "jade", "jasmine", "juniper",
+        "lotus", "magnolia", "oak", "onyx", "opal",
+        "orchid", "pearl", "ruby", "topaz", "yew",
+    )
+    _arch35_legal = (
+        "bakehouse", "boathouse", "brewhouse",
+        "gatehouse", "gateway", "guardhouse",
+        "henhouse", "icehouse", "kilnhouse",
+        "lighthouse", "longhouse", "malthouse",
+        "oasthouse", "penthouse", "roundhouse",
+        "signalbox", "smokehouse", "storehouse",
+        "tollhouse", "warehouse", "watchtower",
+        "archway", "oratory", "sanatorium",
+        "vivarium", "herbarium", "chapterhouse",
+        "coachhouse",
+    )
+    for _a, _b in _it.product(
+        _desc35, _arch35_legal,
+    ):
+        for _key in (f"{_a}{_b}_code", f"{_b}{_a}_code"):
+            assert not _credential_key(
+                _key_components(_key)
+            ), _key
+            _r35_legal += 1
+    for _w in (
+        "coralmuseum", "jademuseum", "pocketwatch",
+        "riverapse", "giftcard", "mealcard",
+        "indexcard", "librarycard", "creditcard",
+        "accesscard", "simcard", "phonecard",
+        "buscard", "doorbell", "footprint",
+        "watchtower", "lighthouse", "watertower",
+        "saz", "daf",
+    ):
+        for _noun in ("code", "pin"):
+            assert not _credential_key(
+                _key_components(f"{_w}_{_noun}")
+            ), f"{_w}_{_noun}"
+            _r35_legal += 1
+    assert _r35_blocked >= 5000, _r35_blocked
+    assert _r35_legal >= 1000, _r35_legal
+    blocked += _r35_blocked
+    legal += _r35_legal
     # B-TEST-R27: every expect_blocked matrix above,
     # including the r26/r27 matrices appended after the
     # first assert, is enforced here.
