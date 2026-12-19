@@ -2557,14 +2557,16 @@ def create_batch(body: BatchTaskIn, auth=Depends(require_task_auth)):
     return {"group_id": group_id, "tasks": created}
 
 
-def _is_task_participant(task: dict, agent_id: str) -> bool:
+def _is_task_participant(task: dict, agent_id: str, messages=None) -> bool:
     """#qela9z/#axb1ea: an agent takes part in a task as its assignee,
     its creator, or the sender/recipient of one of its messages."""
     if agent_id in (task["agent_id"], task.get("created_by_agent_id")):
         return True
+    if messages is None:
+        messages = bus.list_for_task(task["task_id"])
     return any(
         agent_id in (m.get("sender_agent_id"), m.get("recipient_agent_id"))
-        for m in bus.list_for_task(task["task_id"])
+        for m in messages
     )
 
 
@@ -3868,7 +3870,7 @@ def list_messages(task_id: str, auth=Depends(require_api_key)):
     # part in -- assignee, creator, or sender/recipient of one of its
     # messages. Any other agent in the tenant gets 403 and no text.
     agent_id = auth.get("agent_id")
-    if agent_id is not None and not _is_task_participant(task, agent_id):
+    if agent_id is not None and not _is_task_participant(task, agent_id, messages):
         raise HTTPException(
             status_code=403,
             detail="agent is not a participant of this task",
