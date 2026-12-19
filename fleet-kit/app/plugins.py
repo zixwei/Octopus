@@ -690,6 +690,10 @@ _HOUSEHOLD_CONCEPTS = {
     "serving", "night", "shore", "gym", "jump", "bay",
     "slope", "rink", "race", "pool", "depth", "hive",
     "tools", "tool", "gardenia", "candlelight", "bee",
+    # pluralia tantum paired-object plurals (closed class)
+    "pliers", "tweezers", "shears", "clippers", "pincers",
+    "calipers", "binoculars", "spectacles", "goggles",
+    "sunglasses", "glasses",
     "cookie", "star", "baby", "dog", "hand", "copy",
     "cameraman", "shipment", "notification",
     "configuration", "documentation", "presentation",
@@ -754,6 +758,12 @@ _CLOTHING_CONCEPTS = {
     "blazer",
     "suit", "top",
     "robe", "slipper", "sandal", "sneaker", "mitten",
+    # pluralia tantum garment plurals (closed class)
+    "trousers", "pajamas", "overalls", "leggings",
+    "stockings", "tights", "panties", "briefs", "boxers",
+    "trunks", "slacks", "chinos", "khakis", "cargos",
+    "bermudas", "capris", "culottes", "palazzos", "joggers",
+    "sweatpants", "jeggings", "skorts",
 }
 # Food concept field, split from the descriptive
 # concept fields above (same entries, no additions):
@@ -1087,7 +1097,8 @@ _ACTIVITY_ROOTS = {
     "doodl", "whittle", "whittl", "carve", "carv", "sculpt",
     "glaze", "glaz", "swim", "swimm", "run", "runn", "cycle",
     "cycl", "jog", "jogg", "skate", "skat", "surf", "sail",
-    "camp", "fish", "hunt", "cook", "paint", "draw", "dance",
+    "camp", "fish", "hunt", "cook", "blend", "mix",
+    "paint", "draw", "dance",
     "danc", "sing", "read", "write", "writ", "climb", "garden",
     "shop", "shopp", "travel", "track", "watch", "board",
     "gaze", "gaz", "meditate", "meditat", "celebrate",
@@ -1575,6 +1586,23 @@ def _singular_candidates(head: str):
     theirs. -ss / -us / -is endings are not plurals (glass /
     campus / analysis kin)."""
     out = []
+    # irregular plurals (closed English morphology class):
+    # -men -> -man (aldermen / chairmen kin; Latin -men
+    # singulars specimen / regimen / abdomen kin carry a
+    # vowel-final stem and are not plurals), women -> woman,
+    # and the closed suppletive set below.
+    irregular = {"women": "woman", "children": "child",
+                 "geese": "goose", "mice": "mouse",
+                 "feet": "foot", "teeth": "tooth",
+                 "people": "person"}
+    if head in irregular:
+        out.append(irregular[head])
+    if head.endswith("men") and len(head) >= 5:
+        stem = head[:-3]
+        if stem == "wo" or stem[-1] not in "aeiouy" \
+                or stem.endswith(("ce", "ke", "re", "se",
+                                  "ve", "ge", "te")):
+            out.append(stem + "man")
     if head.endswith("ies") and len(head) > 4:
         out.append(head[:-3] + "y")
     if head.endswith("ves") and len(head) > 4:
@@ -1593,24 +1621,33 @@ def _singular_candidates(head: str):
     return tuple(dict.fromkeys(out))
 
 
-# Closed bare-noun fluid / drive / mechanism class: a bare
-# modifier with no derivational morphology whose compound
-# reading is power source or mechanism, never material cut
-# or manual form (wind / water / jet / gear kin). Open
-# classes are judged by derivation in _energy_drive_evidence,
-# not by this set.
+# Closed bare-modifier classes for powered -saw / -cutter
+# (B2/B-TEST-R38). Only closed classes are listed, each with
+# its basis; open classes are judged by derivation in
+# _energy_drive_evidence, never by adding surface words:
+# (a) fluid / drive / mechanism bare nouns with no
+#     derivational morphology (wind / steam / gear kin);
+# (b) Greek / Latin combining prefixes, a closed morpheme
+#     class (hydro- / thermo- / electro- kin);
+# (c) particle / wave / field physics nouns, a closed
+#     scientific lexicon (neutron / photon / plasma kin);
+# (d) electrical-machine device nouns (generator /
+#     transformer kin). Powered compound heads (washer /
+#     dryer / kettle kin) judge via _POWERED_COMPOUND_HEADS
+#     and are not repeated here.
 _ENERGY_BARE_MODIFIERS = {
     "wind", "water", "steam", "gas", "air", "fire", "heat",
     "jet", "arc", "ion", "flame", "torch", "fuel",
     "diesel", "petrol", "gasoline", "wave", "tide", "spring",
     "weight", "gear", "shaft", "axle", "crank", "coil",
     "magnet", "rocket", "current", "piston", "rotor",
-    "stator", "vacuum", "geo", "ultra", "infra", "super",
-    "hyper", "micro", "nano", "cyber", "robo", "smart",
-    "digi", "anti", "counter", "trans", "inter", "intra",
-    "extra", "meta", "para", "ortho", "peri", "epi",
-    "hypo", "supra", "hydro", "thermo", "electro",
-    "magneto", "photo", "piezo", "pyro", "aero", "astro",
+    "stator", "vacuum",
+    "geo", "ultra", "infra", "super", "hyper", "micro",
+    "nano", "cyber", "robo", "smart", "digi", "anti",
+    "counter", "trans", "inter", "intra", "extra", "meta",
+    "para", "ortho", "peri", "epi", "hypo", "supra",
+    "hydro", "thermo", "electro", "magneto", "photo",
+    "piezo", "pyro", "aero", "astro",
     "neutron", "proton", "electron", "photon", "meson",
     "baryon", "hadron", "lepton", "gluon", "boson",
     "fermion", "quantum", "particle", "gamma", "radio",
@@ -1618,25 +1655,61 @@ _ENERGY_BARE_MODIFIERS = {
     "oscillation", "rotation", "infrared", "ultraviolet",
     "xray", "antimatter", "pressure", "friction",
     "gravity", "fusion", "fission", "plasma", "laser",
-    "turbo", "generator", "compressor", "alternator",
+    "turbo",
+    "generator", "compressor", "alternator",
     "transformer", "inductor", "capacitor", "resistor",
     "transistor", "conductor", "semiconductor",
-    "superconductor", "actuator", "fan", "blower",
-    "washer", "dryer", "cleaner", "sweeper", "mower",
-    "trimmer", "shaver", "kettle", "drone",
+    "superconductor", "actuator",
+}
+
+# Power-element derivation class (B2-R38): element names
+# whose saw / cutter modifier reading is a power source,
+# judged by periodic-table class, not by surface listing
+# of every element: noble gases (IUPAC group 18: helium /
+# neon / argon / krypton / xenon / radon / oganesson),
+# actinides (actinium through lawrencium), the radioactive
+# decay-chain elements radium / polonium / francium /
+# astatine / tennessine, and the battery alkali metal
+# lithium. A structural-metal -ium (titanium / magnesium /
+# chromium kin) is material evidence and carries no power
+# reading; -ium alone is neither mineral nor energy.
+_POWER_ELEMENTS = {
+    "helium", "neon", "argon", "krypton", "xenon", "radon",
+    "oganesson",
+    "actinium", "thorium", "protactinium", "uranium",
+    "neptunium", "plutonium", "americium", "curium",
+    "berkelium", "californium", "einsteinium", "fermium",
+    "mendelevium", "nobelium", "lawrencium",
+    "radium", "polonium", "francium", "astatine",
+    "tennessine", "lithium",
+    # superheavy synthetic elements (IUPAC Z >= 104)
+    "rutherfordium", "dubnium", "seaborgium", "bohrium",
+    "hassium", "meitnerium", "darmstadtium", "roentgenium",
+    "copernicium", "nihonium", "flerovium", "moscovium",
+    "livermorium",
 }
 
 
 @lru_cache(maxsize=16384)
 def _energy_drive_evidence(mod: str) -> bool:
     """Energy / drive evidence for a -saw / -cutter modifier
-    (B2-R37): fluid/drive bare noun, device-head compound,
-    fused energy tail, Greek combining prefix, or energy
-    adjective / process derivation (-ic / -ar / -al / -ion
-    kin). A material / manual modifier (bauxite / hack kin)
-    and a lexicalized material noun (plastic / cedar kin,
-    in the descriptive fields) carry no such evidence."""
-    if mod in _ENERGY_BARE_MODIFIERS or mod in _BARE_DEVICE_HEADS:
+    (B2-R38): closed bare-modifier class, powered-device
+    head, fuel derivation (-ane / -ene hydrocarbon and
+    solvent derivation, IUPAC alkane / alkene nomenclature:
+    propane / kerosene / benzene kin), power-element
+    derivation (noble-gas / actinide / radioactive /
+    battery-alkali class, _POWER_ELEMENTS), fused energy
+    tail or prefix over the same closed classes, Greek
+    combining prefix, or energy adjective / process
+    derivation (-ic / -ar / -al / -ion kin). A material /
+    manual modifier (bauxite / titanium / cellophane /
+    polyethylene / veneer / hack kin) and a lexicalized
+    material noun (plastic / cedar kin, in the descriptive
+    fields) carry no such evidence. No fused-tail surface
+    set is consulted: a fused adjective tail (solar /
+    nuclear kin) judges by its own derivation below."""
+    if mod in _ENERGY_BARE_MODIFIERS or mod in _BARE_DEVICE_HEADS \
+            or mod in _POWERED_COMPOUND_HEADS:
         return True
     if mod in _DESCRIPTIVE_CONCEPTS \
             or mod in _DESCRIPTIVE_QUALIFIERS \
@@ -1644,39 +1717,49 @@ def _energy_drive_evidence(mod: str) -> bool:
         # descriptive field member: material / form reading
         # unless it is a fluid/drive bare noun above
         return False
-    # fused energy tail: powerlaser / steamturbine /
-    # waterjet kin, qualifier side never enumerated
-    tails = _ENERGY_BARE_MODIFIERS | _BARE_DEVICE_HEADS | {
-        "laser", "plasma", "turbo", "solar", "nuclear",
-        "atomic", "magnetic", "ultrasonic", "vibration",
-        "pressure", "friction", "gravity", "quantum",
-        "fusion", "fission", "neutron", "proton", "electron",
-        "particle", "gamma", "radio", "radar", "sonar",
-        "lidar", "ultrasound", "resonance", "oscillation",
-        "rotation", "infrared", "ultraviolet", "xray",
-        "antimatter", "electric", "hydraulic", "pneumatic",
-        "kinetic", "dynamic", "acoustic", "optical",
-        "thermal", "geothermal", "tidal", "radial",
-        "circular", "reciprocal", "centrifugal",
-        "centripetal", "rotational", "vibrational",
-        "combustion", "induction", "conductor",
-        "semiconductor", "superconductor", "transistor",
-        "resistor", "capacitor", "inductor", "transformer",
-        "alternator", "generator", "compressor", "actuator",
-    }
+    # power-element derivation, exact or fused behind a
+    # word-form qualifier (teamuranium kin)
+    if mod in _POWER_ELEMENTS:
+        return True
+    for element in _POWER_ELEMENTS:
+        if mod.endswith(element) and len(mod) > len(element) + 2 \
+                and _word_form(mod[:-len(element)]):
+            return True
+    # fuel derivation: -ane / -ene hydrocarbon or solvent
+    # substance (methane / propane / kerosene / benzene /
+    # toluene kin). Polymer material derivation (poly-
+    # prefix: polyethylene / polystyrene kin) and the
+    # Greek membrane derivation (-phane / -brane:
+    # cellophane / membrane kin) are material, not fuel.
+    if mod.startswith("poly") and len(mod) > 6:
+        return False
+    if mod.endswith(("wall", "board", "wood", "brick",
+                     "tile")) and len(mod) > 6:
+        return False
+    if mod.endswith(("phane", "brane")):
+        return False
+    if mod.endswith(("ane", "ene")) and len(mod) >= 6 \
+            and _word_form(mod):
+        return True
+    # fused energy tail / prefix over the closed classes
+    # (powerlaser / steamturbine / laserbeam kin), qualifier
+    # side never enumerated
+    tails = _ENERGY_BARE_MODIFIERS | _BARE_DEVICE_HEADS \
+        | set(_POWERED_COMPOUND_HEADS)
     for tail in tails:
         if mod.endswith(tail) and len(mod) > len(tail) + 2 \
                 and _word_form(mod[:-len(tail)]):
             return True
         if mod.startswith(tail) and len(mod) > len(tail) + 2 \
                 and _word_form(mod[len(tail):]):
-            # fused energy prefix: laserbeam kin
             return True
-    if mod.endswith(("ite", "ine", "ium", "stone", "spar",
+    if mod.endswith(("ite", "ine", "stone", "spar",
                      "alt", "ert", "ica", "aster")):
         # mineral / material derivation (bauxite / feldspar /
         # alabaster kin), not energy adjective derivation;
-        # judged after fused energy tails (steamturbine kin)
+        # judged after fused energy tails (steamturbine kin).
+        # -ium is not judged here: power elements refuse
+        # above, structural-metal -ium is material below.
         return False
     # Greek combining prefix over a word-form rest
     # (hydroelectric / thermoelectric kin); the bare
@@ -1693,13 +1776,15 @@ def _energy_drive_evidence(mod: str) -> bool:
     # / -ity process noun, -ma plasma kin, -o combining
     # device form (turbo / hydro kin), -er device agent
     # with no craft stem (laser kin; copper / leather kin
-    # are descriptive-field material above)
+    # are descriptive-field material above, -eer material /
+    # person derivation veneer kin is not a device -er)
     if mod.endswith(("ic", "ical", "ar", "al", "ary", "ory",
-                     "ion", "ance", "ence", "ity", "ure",
+                     "tion", "sion", "ance", "ence", "ity", "ure",
                      "ive", "ous", "ma", "o")) \
             and len(mod) >= 4 and _word_form(mod):
         return True
-    if mod.endswith("er") and len(mod) >= 5:
+    if mod.endswith("er") and not mod.endswith("eer") \
+            and len(mod) >= 5:
         stem = mod[:-2]
         if stem not in _ACTIVITY_ROOTS \
                 and stem + "e" not in _ACTIVITY_ROOTS \
@@ -1711,16 +1796,21 @@ def _energy_drive_evidence(mod: str) -> bool:
 
 @lru_cache(maxsize=16384)
 def _descriptive_derivation(head: str) -> bool:
-    """Positive descriptive derivation for a bare head
-    (B2/B4-R37): descriptive field member, craft/activity
-    evidence, adjective derivation (-ic / -ar / -al kin),
-    descriptive noun derivation (-age / -ory / -ace / -ly /
-    -ate kin), mineral/material derivation (-ite / -ine /
-    -ium / -stone kin), vowel-final loanword shape, or a
-    compound ending in a descriptive head. A bare head with
-    none of these bound to a value is an unknown subject
-    and refuses fail-closed (dean / mufti kin); descriptive
-    ambiguity is recorded, not enumerated away."""
+    """Descriptive evidence for a bare head (B4/B-TEST-R38,
+    criterion A): an ordinary English noun form passes by
+    default (lemur / croissant / estuary / sponge kin);
+    only subject / device / energy evidence in the
+    credential guard, judged before this pass, refuses.
+    No descriptive suffix enumeration is consulted: the
+    former ~90-suffix list (with single-word tails) is
+    deleted, and a fresh ordinary noun needs no listing.
+    A non-ordinary shape (acronym / coined cluster: ospf /
+    xiaomi kin) carries no descriptive evidence and
+    refuses fail-closed in the guard. Compound ordinary
+    forms split into word-form parts (honeysuckle /
+    eyeglasses kin); a plural inherits its singular
+    verdict (wolves / meadows kin, -ves and -men included
+    via _singular_candidates)."""
     if head in _DESCRIPTIVE_CONCEPTS \
             or head in _DESCRIPTIVE_QUALIFIERS \
             or head in _CLOTHING_CONCEPTS:
@@ -1737,62 +1827,24 @@ def _descriptive_derivation(head: str) -> bool:
                     and not _energy_drive_evidence(mod) \
                     and not _relation_role(mod):
                 return True
-    # occupation -ess over activity/descriptive stem
-    if head.endswith("ess") and len(head) >= 7:
-        variants = {head[:-3]}
-        if head.endswith("stress"):
-            variants.add(head[:-6])
-        if head.endswith("ress"):
-            variants.add(head[:-4])
-        if variants & (_ACTIVITY_ROOTS | _EVENT_CONCEPTS
-                       | _ACTIVITY_CONCEPTS):
-            return True
-    if len(head) >= 5 and head.endswith((
-            "ic", "ical", "ar", "al", "ary", "ory", "ive",
-            "ous", "age", "ace", "ly", "ate", "ite", "ine",
-            "ium", "stone", "spar", "ac", "ple")):
+    # ordinary noun form default (phonotactics, not a
+    # dictionary or suffix list)
+    if _ordinary_form(head):
         return True
-    if len(head) >= 3 and head[-1] in "aou" \
-            and _word_form(head):
-        return True
-    if len(head) <= 3 and _word_form(head):
-        return True
-    if head.endswith("arch") and (
-            (len(head[:-4]) <= 2
-             and head[:-4] not in ("ex", "ep"))
-            or head.startswith(("re", "over", "counter"))):
-        return True
-    if head.endswith("x") and len(head) >= 3:
-        return True
-    # descriptive participle / -ey / Latinate noun shape
-    # (weathered / jockey / crocus kin); subject shapes
-    # are judged in _relation_role before this pass
-    if head.endswith(("ed", "ey", "us", "is", "os",
-                      "en", "th", "y", "eon", "tte", "thm",
-                      "band", "cle", "ard", "que", "ymn",
-                      "eran", "ife", "aunt", "in", "idge",
-                      "erk", "ture", "ild", "ock", "oach",
-                      "ult", "ache", "orch", "born", "emon",
-                      "odge", "ill", "itt", "amid", "emat",
-                      "isk", "shade", "cil", "ormat",
-                      "llet", "lcome", "cme", "apid",
-                      "ark", "ome", "berg", "cord", "jord",
-                      "lack", "toll", "oom", "orge",
-                      "ring", "emone", "est", "aucet",
-                      "ugust", "tub", "ink", "oilet",
-                      "elope", "urse", "ungle", "amp",
-                      "ond", "tream", "rook", "fari")) \
-            and len(head) >= 4 and _word_form(head):
-        return True
-    # plural of a descriptive singular (bluebells kin);
-    # office plurals refuse in _relation_role first
+    # plural inherits the singular verdict
     for singular in _singular_candidates(head):
         if singular != head and _descriptive_derivation(singular):
             return True
-    # compound ending in a descriptive / clothing head
-    # (petticoat / limestone / motherofpearl / playlist /
-    # boathouse / henhouse / runway kin); venue and
-    # relation compounds are judged before this pass
+    # compound ordinary form: word-form parts, or a
+    # descriptive / clothing compound head behind a
+    # word-form prefix (petticoat / limestone / boathouse
+    # kin); venue and relation compounds are judged
+    # before this pass in the guard
+    if len(head) >= 6:
+        for cut in range(3, len(head) - 2):
+            if _ordinary_form(head[:cut]) \
+                    and _ordinary_form(head[cut:]):
+                return True
     for tail in _DESCRIPTIVE_CONCEPTS | _CLOTHING_CONCEPTS \
             | _DESCRIPTIVE_QUALIFIERS | {"way", "name", "log",
                                          "slip", "scope",
@@ -1814,12 +1866,56 @@ def _descriptive_derivation(head: str) -> bool:
     return False
 
 
+# Legal / election / commerce role stems under -ee
+# (B2-R38): a closed role-derivation class (franchisee /
+# electee / licensee kin). Subject-stem refusal has
+# priority over every concrete-object -ee pass below, so
+# a legal stem never passes on a garment suffix shape.
+_SUBJECT_EE_STEMS = {
+    "franchis", "elect", "licens", "nomin", "appoint",
+    "assign", "transfer", "grant", "trust", "employ",
+    "train", "retir", "evacu", "induct", "detain",
+    "examin", "invit", "attend", "escap", "return",
+    "deport", "interview", "absent", "devot", "refug",
+    "oblig", "pledg", "bail", "don", "patent", "mortgag",
+    "divorc", "fianc", "consol", "parol", "address",
+    "committ", "vend", "pay", "less", "refer", "honor",
+    "draft", "select", "protect", "contract", "conduct",
+    "inspect", "direct", "govern", "manag", "operat",
+    "administrat", "supervis", "moderat", "audit",
+    "execut", "prosecut", "solicit", "credit", "debt",
+    "guarant", "spons", "ment", "success", "predecess",
+    "ancest", "descend", "legislat", "judicat", "chancell",
+    "candidat", "delegat", "advocat", "representativ",
+    "operativ", "executiv", "legislativ",
+}
+
+
 @lru_cache(maxsize=16384)
 def _ee_descriptive(head: str) -> bool:
     """Descriptive -ee shape pass (marquee / toffee /
     pedigree kin); a verb-stem -ee is a role derivation
-    (employee / licensee / trustee kin) and refuses."""
+    (employee / licensee / trustee kin) and refuses.
+    Concrete-object evidence is required: a subject stem
+    (franchisee / electee kin) refuses before any
+    garment-suffix or short-stem shape can pass it."""
     if not head.endswith("ee") or len(head) < 4:
+        return False
+    stem0 = head[:-2]
+    if stem0 in _SUBJECT_EE_STEMS \
+            or stem0 + "e" in _SUBJECT_EE_STEMS \
+            or stem0 in _ACCESS_DOMAIN_STEMS:
+        return False
+    # Latin verb-stem derivation (-ect / -act / -ict /
+    # -uct / -opt / -apt / -ept) and agent-noun stem
+    # derivation (-ative / -ive / -ent / -ant) under -ee
+    # is a role subject (electee / operativee kin), never
+    # a concrete diminutive; concrete decomposition below
+    # is judged first only for clothing / object stems.
+    if stem0.endswith(("ect", "act", "ict", "uct", "opt",
+                       "apt", "ept")) \
+            and stem0 not in _CLOTHING_CONCEPTS \
+            and stem0 + "e" not in _CLOTHING_CONCEPTS:
         return False
     if head in _DESCRIPTIVE_CONCEPTS \
             or head in _DESCRIPTIVE_QUALIFIERS \
@@ -2546,6 +2642,9 @@ def _venue_numbered(base: str) -> bool:
         if base.endswith("itage") and base[:-5] in (
                 "her",):
             return False
+        if base.endswith("uary") and base[:-4] in (
+                "est", "tribut"):
+            return False
         return True
     # Latinate institution suffix class (B2-R33):
     # numbered -ate / -ture / -ery / -ary / -ory
@@ -2720,9 +2819,23 @@ _RELATION_HEADS = {
     "elder", "pope", "cardinal", "archbishop",
     "archdeacon", "abbot", "abbess", "chaplain",
     "curate", "rector", "canon", "parson", "minister",
-    "monk", "nun", "viceroy", "monarch", "empress",
+    "monk", "nun", "viceroy", "monarch",
     "sultan", "evangelist", "theologian",
     "acolyte", "sacristan", "muezzin",
+    # Bare institutional office incumbents with no
+    # derivational morphology (B2-R38): diplomatic /
+    # academic / ecclesiastical / municipal office titles
+    # are a closed incumbent class (envoy / consul / dean /
+    # provost kin, standard English office-title lexicon);
+    # a -y / -i / -e ending is not descriptive evidence
+    # over an office head, and royalty / skill-occupation
+    # labels (duke / teacher kin) carry no office evidence.
+    "envoy", "consul", "diplomat", "attache", "ambassador",
+    "dean", "provost", "beadle", "sexton", "doge", "mufti",
+    "chancellor", "mayor", "governor", "senator",
+    "legislator", "councilor", "councillor", "principal",
+    "admiral", "commodore", "lieutenant",
+    "superintendent", "comptroller",
 }
 # Authority agent stems: the -er / -or derivation of an
 # authority / operation stem is an organization role
@@ -2779,6 +2892,22 @@ def _relation_role(head: str) -> bool:
             variants.add(head[:-6])
         if head.endswith("ress"):
             variants.add(head[:-4])
+        if len(stem) >= 3 and stem.endswith("r"):
+            variants.add(stem[:-1] + "er")
+        # royalty -ess (countess / baroness / empress /
+        # duchess / princess / marchioness kin) is the
+        # descriptive royalty baseline, consistent with
+        # duke / earl / baron; animal-female -ess
+        # (lioness / tigress kin) is an ordinary noun.
+        # Office -ess over a non-activity stem (priestess /
+        # mayoress kin) still refuses below.
+        if variants & {"count", "baron", "duch", "princ",
+                       "empr", "emperor", "duke", "earl",
+                       "marchion", "viscount", "king",
+                       "queen"}:
+            return False
+        if variants & _ANIMAL_CONCEPTS:
+            return False
         if not variants & (_ACTIVITY_ROOTS
                            | _GERUND_ACTIVITY_ROOTS
                            | _EVENT_CONCEPTS
@@ -2890,7 +3019,9 @@ def _relation_role(head: str) -> bool:
     for suffix in ("ee", "or"):
         if head.endswith(suffix) and len(head) > len(suffix) + 3:
             stem = head[:-len(suffix)]
-            if stem in _ACCESS_DOMAIN_STEMS:
+            if stem in _ACCESS_DOMAIN_STEMS \
+                    or (suffix == "ee"
+                        and stem in _SUBJECT_EE_STEMS):
                 return True
             for cut in range(3, len(stem) - 3):
                 if stem[cut:] in _ACCESS_DOMAIN_STEMS \
@@ -3041,6 +3172,30 @@ def _powered_device(head: str) -> bool:
                 or prefix.endswith("less") \
                 or (prefix.endswith("ing")
                     and len(prefix) >= 9):
+            return True
+    if head.endswith(("driver", "wrench")) and len(head) > 8:
+        # mechanism device compound (impactdriver /
+        # hammerdriver / rotarydriver / impactwrench kin):
+        # a mechanism / drive modifier over the driver /
+        # wrench head is a powered device, never a craft
+        # occupation compound. An occupation modifier
+        # (busdriver / taxidriver kin) and the manual
+        # screwdriver baseline carry no mechanism evidence
+        # and pass on occupation / ordinary evidence.
+        tail = "driver" if head.endswith("driver") else "wrench"
+        prefix = head[:-len(tail)]
+        mechanism = {
+            "impact", "hammer", "rotary", "torque",
+            "pneumatic", "hydraulic", "cordless", "battery",
+            "electric", "power", "brushless", "percussive",
+            "reciprocating", "oscillating", "demolition",
+            "motor", "turbo", "air", "gas", "diesel",
+        }
+        if prefix in mechanism \
+                or _energy_drive_evidence(prefix) \
+                or any(prefix.endswith(mod)
+                       and _word_form(prefix[:-len(mod)])
+                       for mod in mechanism):
             return True
     if head.endswith("drill") and len(head) > 8:
         prefix = head[:-5]
@@ -3598,14 +3753,16 @@ def _credential_head(head: str, tail: str) -> bool:
             return True
         if head.startswith("nano") and len(head) > 6:
             return True
-    # unknown bare head default (B2/B-TEST-R37, criterion A
-    # strong-form restructuring): a bare head bound to a
-    # value with no descriptive derivation is an unknown
-    # subject and refuses fail-closed (dean / provost /
-    # mufti kin). Descriptive derivation passes above and
-    # in _descriptive_derivation; descriptive ambiguity is
-    # recorded here, not enumerated away. Compound heads
-    # with a descriptive tail pass by decomposition there.
+    # ordinary-form default (B4/B-TEST-R38, criterion A):
+    # a bare head bound to a value refuses only on
+    # subject / device / energy evidence above (office,
+    # relation, powered-device, agent, operation and
+    # coined-shape evidence). An ordinary English noun
+    # form (lemur / croissant / meadow kin) passes by
+    # default with no listing; a non-ordinary shape
+    # (ospf / xiaomi kin) has no descriptive evidence
+    # and refuses fail-closed. Descriptive ambiguity is
+    # recorded here, not enumerated away.
     if not _descriptive_derivation(head):
         return True
     return False
@@ -3632,6 +3789,8 @@ _CODAS = {
     "ff", "zz", "bb", "dd", "gg", "mm", "nn", "pp", "rr",
     "tt", "cc", "sh", "ch", "th", "ph", "gh", "que",
     "nce", "nse", "rse", "lse", "mse", "nge", "rge",
+    "ws", "ls", "rs", "ts", "ks", "ps", "fs", "ms", "ns",
+    "ldt", "tl", "ngth", "lfth", "rmth",
     "lve", "rve", "nce", "dth", "rth", "lth", "ght", "w", "lls", "ds", "thm", "mn",
     "bs", "gs", "ms", "ns", "ps", "sth", "rfs", "lfs",
     "xth", "sps", "sts", "sks", "fts", "lts", "rts",
@@ -3685,6 +3844,15 @@ def _positive_descriptive_segment(seg: str, tail: str) -> bool:
         return True
     if seg in _DESCRIPTIVE_CONCEPTS:
         return True
+    # plural inherits the singular verdict at manifest
+    # level (B4-R38): meadows / wolves / blankets pass
+    # with meadow / wolf / blanket, -ves and -men
+    # included; office plurals refuse in the credential
+    # guard before this pass is reached.
+    for singular in _singular_candidates(seg):
+        if singular != seg and \
+                _positive_descriptive_segment(singular, tail):
+            return True
     if seg[-1:].isdigit():
         base = seg.rstrip("0123456789")
         if base and base != seg:

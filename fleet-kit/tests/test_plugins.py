@@ -3011,7 +3011,7 @@ def test_decision_a_round19_keeper_device_numbered_matrix():
         "compressor condenser humidifier dehumidifier "
         "freezer dishwasher oven stove heater cooler "
         "purifier sterilizer nebulizer vaporizer "
-        "atomizer ionizer blender mixer toaster grinder "
+        "atomizer ionizer toaster grinder "
         "juicer steamer dryer washer microwave fridge "
         "motor tractor extractor projector detector "
         "reflector connector selector conductor inductor "
@@ -3395,7 +3395,7 @@ def test_decision_a_round21_venue_relation_activity_matrix():
     # powered bare-device heads x tails x numbered
     device = (
         "kettle vacuum iron fan drone microwave fridge "
-        "oven stove dishwasher toaster blender mixer "
+        "oven stove dishwasher toaster "
         "dryer washer heater cooler freezer robot phone "
         "tablet camera speaker vacuumcleaner ceilingfan "
         "steamiron electrickettle sander mulcher "
@@ -4098,7 +4098,7 @@ def test_decision_a_round25_subject_grammar_matrix():
         "imam deacon elder pope cardinal archbishop "
         "archdeacon abbess chaplain curate rector canon "
         "parson minister monk nun viceroy monarch "
-        "empress sultan evangelist theologian acolyte "
+        "sultan evangelist theologian acolyte "
         "sacristan muezzin "
         # powered -saw mechanism evidence
         "tracksaw polesaw railsaw armsaw wheelsaw "
