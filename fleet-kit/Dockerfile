@@ -11,4 +11,4 @@ COPY app ./app
 COPY --from=p0 . ./octopus
 ENV AI_FLEET_HOST=0.0.0.0 AI_FLEET_PORT=8000
 EXPOSE 8000
-CMD ["python", "-m", "uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]
+CMD ["python", "-m", "uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--timeout-keep-alive", "75"]

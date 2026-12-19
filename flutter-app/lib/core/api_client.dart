@@ -1,7 +1,9 @@
 import 'dart:convert';
+import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:dio/dio.dart';
+import 'package:dio/io.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import 'auth_store.dart';
@@ -21,7 +23,13 @@ class ApiClient {
     Dio? dio,
     List<Duration> retryDelays = defaultRetryDelays,
   })  : _authStore = authStore,
-        _dio = dio ?? Dio(),
+        _dio = dio ??
+            Dio()
+          ..httpClientAdapter = IOHttpClientAdapter(
+            createHttpClient: () => HttpClient()
+              ..idleTimeout = const Duration(seconds: 90)
+              ..maxConnectionsPerHost = 6,
+          ),
         _retryDelays = retryDelays {
     _dio.options.connectTimeout = AppConfig.connectTimeout;
     _dio.options.receiveTimeout = AppConfig.receiveTimeout;
@@ -42,6 +50,42 @@ class ApiClient {
   final AuthStore _authStore;
   final Dio _dio;
   final List<Duration> _retryDelays;
+
+  /// GET 短缓存 + 在途去重: 首屏多处同时拉同一接口只发一次,
+  /// 5 秒内重复读直接用缓存; 任何写操作清缓存。
+  static const Duration _getCacheTtl = Duration(seconds: 5);
+  final Map<String, Future<dynamic>> _inFlightGets =
+      <String, Future<dynamic>>{};
+  final Map<String, ({dynamic data, DateTime expiresAt})> _getCache =
+      <String, ({dynamic data, DateTime expiresAt})>{};
+
+  String _getKey(String path, Map<String, dynamic>? query) {
+    if (query == null || query.isEmpty) return path;
+    final List<MapEntry<String, dynamic>> entries = query.entries.toList()
+      ..sort((a, b) => a.key.compareTo(b.key));
+    return '$path?${entries.map((e) => '${e.key}=${e.value}').join('&')}';
+  }
+
+  Future<dynamic> _cachedGetData(
+    String path,
+    Map<String, dynamic>? queryParameters,
+    Future<dynamic> Function() load,
+  ) {
+    final String key = _getKey(path, queryParameters);
+    final ({dynamic data, DateTime expiresAt})? hit = _getCache[key];
+    if (hit != null && DateTime.now().isBefore(hit.expiresAt)) {
+      return Future<dynamic>.value(hit.data);
+    }
+    final Future<dynamic>? pending = _inFlightGets[key];
+    if (pending != null) return pending;
+    final Future<dynamic> future = load().then((dynamic data) {
+      _getCache[key] =
+          (data: data, expiresAt: DateTime.now().add(_getCacheTtl));
+      return data;
+    }).whenComplete(() => _inFlightGets.remove(key));
+    _inFlightGets[key] = future;
+    return future;
+  }
 
   Future<void> _onRequest(
     RequestOptions options,
@@ -69,22 +113,36 @@ class ApiClient {
     String path, {
     Map<String, dynamic>? queryParameters,
   }) async {
-    final Response<dynamic> response = await _request(
-      () => _dio.get<dynamic>(path, queryParameters: queryParameters),
-      retryable: true,
+    final dynamic data = await _cachedGetData(
+      path,
+      queryParameters,
+      () async {
+        final Response<dynamic> response = await _request(
+          () => _dio.get<dynamic>(path, queryParameters: queryParameters),
+          retryable: true,
+        );
+        return response.data;
+      },
     );
-    return asJsonMap(response.data);
+    return asJsonMap(data);
   }
 
   Future<List<dynamic>> getList(
     String path, {
     Map<String, dynamic>? queryParameters,
   }) async {
-    final Response<dynamic> response = await _request(
-      () => _dio.get<dynamic>(path, queryParameters: queryParameters),
-      retryable: true,
+    final dynamic data = await _cachedGetData(
+      path,
+      queryParameters,
+      () async {
+        final Response<dynamic> response = await _request(
+          () => _dio.get<dynamic>(path, queryParameters: queryParameters),
+          retryable: true,
+        );
+        return response.data;
+      },
     );
-    return asJsonList(response.data);
+    return asJsonList(data);
   }
 
   Future<Map<String, dynamic>> post(
@@ -92,6 +150,7 @@ class ApiClient {
     Object? data,
     bool retryable = false,
   }) async {
+    _getCache.clear();
     final Response<dynamic> response = await _request(
       () => _dio.post<dynamic>(path, data: data),
       retryable: retryable,
@@ -104,6 +163,7 @@ class ApiClient {
     Object? data,
     bool retryable = false,
   }) async {
+    _getCache.clear();
     final Response<dynamic> response = await _request(
       () => _dio.put<dynamic>(path, data: data),
       retryable: retryable,
@@ -116,6 +176,7 @@ class ApiClient {
     Object? data,
     bool retryable = false,
   }) async {
+    _getCache.clear();
     final Response<dynamic> response = await _request(
       () => _dio.patch<dynamic>(path, data: data),
       retryable: retryable,
@@ -127,6 +188,7 @@ class ApiClient {
     String path, {
     bool retryable = false,
   }) async {
+    _getCache.clear();
     final Response<dynamic> response = await _request(
       () => _dio.delete<dynamic>(path),
       retryable: retryable,

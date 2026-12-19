@@ -912,6 +912,37 @@ def list_agents(auth=Depends(require_api_key)):
             for agent in registry.list_agents(tenant_id=auth["tenant_id"])]
 
 
+# First-screen aggregate: one request instead of four (agents,
+# group-chats, tasks, needs-you). Tenant auth only, same shapes
+# as the individual endpoints.
+@app.get("/bootstrap")
+def bootstrap(
+    tasks_limit: int = Query(200, ge=1, le=1000),
+    needs_limit: int = Query(50, ge=1, le=200),
+    tenant: dict = Depends(require_tenant_auth),
+):
+    tenant_id = tenant["tenant_id"]
+    agent_id = tenant.get("agent_id")
+
+    agents = [
+        _with_response_tier(tenant_id, agent)
+        for agent in registry.list_agents(tenant_id=tenant_id)
+    ]
+
+    group_chats = group_chat_service.list_chats(tenant_id, agent_id)
+
+    tasks = orchestration.list_tasks(tenant_id, limit=tasks_limit)
+
+    needs_you = room_ops_service.needs_you(tenant_id, limit=needs_limit)
+
+    return {
+        "agents": agents,
+        "group_chats": group_chats,
+        "tasks": tasks,
+        "needs_you": needs_you,
+    }
+
+
 # --- Tunnel connect codes (docs/tunnel-connect.md) ---
 # The owner (tenant key, from the app) issues a one-time, short-lived
 # code; the external agent redeems it over the tunnel for its own agent
