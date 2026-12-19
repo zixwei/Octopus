@@ -292,17 +292,8 @@ def test_remote_mcp_send_task_omitted_level_resolves_by_sender(client):
         return json.loads(res["content"][0]["text"])["data"]["task_id"]
 
     # Tenant credential dispatches as console/owner -> effective
-    # urgent, which is CONFIRM tier: grant first, then it lands urgent.
-    r = client.post("/mcp", headers=ADMIN, json={
-        "jsonrpc": "2.0", "id": 1, "method": "tools/call",
-        "params": {"name": "send_task", "arguments": {
-            "agent_id": "coder", "title": "mcp owner"}}})
-    res = r.json()["result"]
-    assert res["isError"] is True, res
-    approval_id = json.loads(res["content"][0]["text"])["approval_id"]
-    assert client.post(f"/approvals/{approval_id}/approve",
-                       headers=ADMIN, json={}).status_code == 200
-    owner_task = send(ADMIN, "mcp owner", approval_id=approval_id)
+    # urgent, ALLOW without approval (2026-12-19).
+    owner_task = send(ADMIN, "mcp owner")
     # Agent credential -> normal; explicit level wins either way.
     agent_task = send(REVIEWER, "mcp agent")
     explicit_task = send(ADMIN, "mcp explicit", level="normal")

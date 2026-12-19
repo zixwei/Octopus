@@ -312,17 +312,9 @@ def test_isolated_wake_single_id_no_merge_no_scan(client, receiver):
     _put(client, "g1", {"webhook_url": receiver.url,
                         "webhook_secret": "s3cret-value"})
     # Self-dispatch normally sends no wake; create the test task as g1.
-    # Agent urgent dispatch is CONFIRM tier: grant, then retry.
+    # Agent urgent dispatch is ALLOW without approval (2026-12-19).
     r = client.post("/tasks", json={"agent_id": "g1", "title": "iso",
                                     "level": "urgent"},
-                    headers=KEYS["g1"])
-    assert r.status_code == 403, r.text
-    approval_id = r.json()["detail"]["approval_id"]
-    assert client.post(f"/approvals/{approval_id}/approve",
-                       headers=ADMIN, json={}).status_code == 200
-    r = client.post("/tasks", json={"agent_id": "g1", "title": "iso",
-                                    "level": "urgent",
-                                    "approval_id": approval_id},
                     headers=KEYS["g1"])
     assert r.status_code == 200, r.text
     task_id = r.json()["task_id"]

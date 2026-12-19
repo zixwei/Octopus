@@ -1,10 +1,13 @@
-"""Regression matrix for the PR #298 re-review FAIL items G1-G4.
+"""Regression matrix for the PR #298 re-review FAIL items G1-G4,
+migrated to the owner decision 2026-12-19 (PR #345): internal
+communication never needs human approval.
 
-G1 in-text @全体 (Chinese @all alias) must not bypass the mention
-   CONFIRM gate on any surface (MCP/REST blackboard/group).
-G2 a consumed grant is never refunded after a handler failure that
-   may have landed a partial effect; one grant cannot produce
-   duplicate urgent effects on retry.
+G1 in-text @全体/@all/@所有人/@member mention dispatch is ALLOW
+   urgent on every surface (MCP/REST blackboard/group): no
+   downgrade, no pending approval.
+G2 grant-burn semantics repointed to the surviving CONFIRM gates
+   (cancel / pinned rule): a consumed grant is never refunded
+   after a handler failure that may have landed a partial effect.
 G3 blacklist filler-word / joined / fullwidth / homoglyph variants
    are DENY and never approvable; benign names stay ALLOW.
 G4 blacklist gerund/past forms (terminating_user, purging_data,
@@ -14,7 +17,9 @@ G4 blacklist gerund/past forms (terminating_user, purging_data,
    substrings, with benign guards keeping repayment_report and
    charge_calculator ALLOW.
 Minors: reserved-operation check is normalization-insensitive, and a
-   blackboard duplicate (stored=false) refunds the grant.
+   blackboard duplicate (stored=false) creates no approval.
+B3 (#345): MCP cancel classification uses the handler normalization
+   pipeline; kind/pinned variant matrix.
 """
 import json
 import os
@@ -240,237 +245,288 @@ def test_g1_has_mentions_parser_parity():
         {"content": "plain text"}, text_key="content")
 
 
-def test_g1_mcp_blackboard_at_all_cn_downgrades(hub):
-    err, payload = _call(hub, "post_blackboard", {
-        "content": "@全体 紧急开会", "title": "notice", "kind": "fact"})
-    assert err is False, payload
-    data = payload["data"]
-    assert data["policy_downgraded_to"] == "normal"
-    assert data["dispatched_tasks"], data
-    for task in data["dispatched_tasks"]:
-        deliveries = [d for d in storage.watch_deliveries(
-            "tenant-a", task["agent_id"], since=0, limit=50)
-            if d.get("task_id") == task["task_id"]]
-        assert deliveries and all(
-            d["level"] == "normal" for d in deliveries)
-    # Granted retry dispatches urgent.
-    _grant(hub, data["approval_id"])
-    err2, payload2 = _call(hub, "post_blackboard", {
-        "content": "@全体 紧急开会", "title": "notice", "kind": "fact",
-        "approval_id": data["approval_id"],
-        "client_idempotency_key": "g1-bb-urgent"})
-    assert err2 is False, payload2
-    assert "policy_downgraded_to" not in payload2["data"]
-    task2 = payload2["data"]["dispatched_tasks"][0]
-    deliveries2 = [d for d in storage.watch_deliveries(
-        "tenant-a", task2["agent_id"], since=0, limit=50)
-        if d.get("task_id") == task2["task_id"]]
-    assert deliveries2 and all(d["level"] == "urgent" for d in deliveries2)
+
+def _pending_approvals():
+    from app import approvals as approvals_service
+    return [a for a in approvals_service.list_approvals("tenant-a")
+            if a.get("status") == "pending"]
 
 
-def test_g1_mcp_group_at_all_cn_downgrades(hub):
+def _delivery_levels(task_id, agent_id):
+    return [d["level"] for d in storage.watch_deliveries(
+        "tenant-a", agent_id, since=0, limit=50)
+        if d.get("task_id") == task_id]
+
+
+def test_g1_mcp_blackboard_mentions_urgent_no_approval(hub):
+    for i, content in enumerate(
+            ("@全体 紧急开会", "@all please", "@所有人 紧急", "@wuse 紧急")):
+        err, payload = _call(hub, "post_blackboard", {
+            "content": content, "title": "notice", "kind": "fact",
+            "client_idempotency_key": f"g1-bb-{i}"})
+        assert err is False, payload
+        data = payload["data"]
+        assert "policy_downgraded_to" not in data, data
+        assert "approval_id" not in data, data
+        assert data["dispatched_tasks"], data
+        for task in data["dispatched_tasks"]:
+            levels = _delivery_levels(task["task_id"], task["agent_id"])
+            assert levels and all(l == "urgent" for l in levels), levels
+    assert _pending_approvals() == []
+
+
+def test_g1_mcp_group_mentions_urgent_no_approval(hub):
     chat_id = _group_chat(hub, "gc-g1-1")
-    err, payload = _call(hub, "group_send", {
-        "chat_id": chat_id, "text": "@全体 紧急处理"})
-    assert err is False, payload
-    data = payload["data"]
-    assert data["policy_downgraded_to"] == "normal"
-    delivery = next(d for d in data["deliveries"]
-                    if d["agent_id"] == "wuse")
-    assert delivery["level"] == "normal"
-    _grant(hub, data["approval_id"])
-    err2, payload2 = _call(hub, "group_send", {
-        "chat_id": chat_id, "text": "@全体 紧急处理",
-        "approval_id": data["approval_id"]})
-    assert err2 is False, payload2
-    delivery2 = next(d for d in payload2["data"]["deliveries"]
-                     if d["agent_id"] == "wuse")
-    assert delivery2["level"] == "urgent"
+    for text, mentions in (("@全体 紧急处理", []), ("@all urgent", []),
+                           ("@所有人 紧急", []), ("@wuse 紧急", ["wuse"])):
+        err, payload = _call(hub, "group_send", {
+            "chat_id": chat_id, "text": text, "mentions": mentions})
+        assert err is False, payload
+        data = payload["data"]
+        assert "policy_downgraded_to" not in data, data
+        delivery = next(d for d in data["deliveries"]
+                        if d["agent_id"] == "wuse")
+        assert delivery["level"] == "urgent", delivery
+    assert _pending_approvals() == []
 
 
-def test_g1_rest_blackboard_and_group_at_all_cn_downgrade(hub):
-    r = hub.post("/blackboard", headers=MUSE_REST, json={
-        "content": "@全体 紧急开会", "title": "t", "kind": "fact"})
-    assert r.status_code == 200, r.text
-    assert r.json()["policy_downgraded_to"] == "normal"
-    assert r.json()["approval_id"]
+def test_g1_rest_blackboard_and_group_mentions_urgent(hub):
+    for i, content in enumerate(
+            ("@全体 紧急开会", "@all please", "@所有人 紧急", "@wuse 紧急")):
+        r = hub.post("/blackboard", headers=MUSE_REST, json={
+            "content": content, "title": "t", "kind": "fact",
+            "client_idempotency_key": f"g1-rest-bb-{i}"})
+        assert r.status_code == 200, r.text
+        body = r.json()
+        assert "policy_downgraded_to" not in body, body
+        assert "approval_id" not in body, body
+        assert body["dispatched_tasks"], body
+        for task in body["dispatched_tasks"]:
+            levels = _delivery_levels(task["task_id"], task["agent_id"])
+            assert levels and all(l == "urgent" for l in levels), levels
     chat_id = _group_chat(hub, "gc-g1-rest")
     r2 = hub.post(f"/group-chats/{chat_id}/messages", headers=MUSE_REST,
                   json={"text": "@全体 紧急处理",
                         "client_idempotency_key": "gc-g1-rest-msg"})
     assert r2.status_code == 200, r2.text
-    assert r2.json()["policy_downgraded_to"] == "normal"
+    assert "policy_downgraded_to" not in r2.json(), r2.json()
     deliveries = r2.json().get("deliveries") or []
     assert deliveries and all(
-        d["level"] == "normal" for d in deliveries
+        d["level"] == "urgent" for d in deliveries
         if d["agent_id"] == "wuse")
+    assert _pending_approvals() == []
 
 
-# --- G2: no refund after partial effect --------------------------------------
+# --- G2: grant burn on surviving CONFIRM gates (cancel / pinned rule) -------
 
-def test_g2_send_task_wake_failure_burns_grant(hub, monkeypatch):
+def _mcp_cancel_grant(hub, title):
     err, payload = _call(hub, "send_task", {
-        "agent_id": "wuse", "title": "g2 urgent", "level": "urgent"})
-    assert err is True and payload["error"] == "approval_required"
-    approval_id = payload["approval_id"]
-    _grant(hub, approval_id)
+        "agent_id": "wuse", "title": title, "level": "urgent"})
+    assert err is False, payload  # dispatch itself needs no approval
+    task_id = payload["data"]["task_id"]
+    err, payload = _call(hub, "update_task_status", {
+        "task_id": task_id, "status": "cancelled"})
+    assert err is True and payload["error"] == "approval_required", payload
+    _grant(hub, payload["approval_id"])
+    return task_id, payload["approval_id"]
 
+
+def test_g2_cancel_handler_failure_burns_grant(hub, monkeypatch):
+    task_id, approval_id = _mcp_cancel_grant(hub, "g2 cancel host")
     from app import remote_mcp as remote_mcp_module
+    original = remote_mcp_module.orchestrator.transition
 
-    def boom(*args, **kwargs):
-        raise RuntimeError("wake exploded")
+    def flaky(*args, **kwargs):
+        original(*args, **kwargs)  # cancel lands, then failure
+        raise RuntimeError("post-cancel exploded")
 
-    original_notify = remote_mcp_module.wake_notify.notify
-    monkeypatch.setattr(remote_mcp_module.wake_notify, "notify", boom)
+    monkeypatch.setattr(remote_mcp_module.orchestrator, "transition", flaky)
     r = hub.post("/mcp", headers=MUSE, json={
         "jsonrpc": "2.0", "id": 1, "method": "tools/call",
-        "params": {"name": "send_task", "arguments": {
-            "agent_id": "wuse", "title": "g2 urgent", "level": "urgent",
+        "params": {"name": "update_task_status", "arguments": {
+            "task_id": task_id, "status": "cancelled",
             "approval_id": approval_id}}})
     assert r.status_code == 500, r.text
-    # The task landed before the wake failure; the grant stays spent.
-    assert _task_titles(hub).count("g2 urgent") == 1
     assert _approval(hub, approval_id)["used"] == 1
     monkeypatch.setattr(
-        remote_mcp_module.wake_notify, "notify", original_notify)
-    # Retry with the same grant cannot duplicate the urgent effect.
-    err2, payload2 = _call(hub, "send_task", {
-        "agent_id": "wuse", "title": "g2 urgent", "level": "urgent",
+        remote_mcp_module.orchestrator, "transition", original)
+    # Same grant cannot be spent again (validation refuses the
+    # already-cancelled transition before any second spend).
+    err, payload = _call(hub, "update_task_status", {
+        "task_id": task_id, "status": "cancelled",
         "approval_id": approval_id})
-    assert err2 is True and payload2["error"] == "approval_required"
-    assert _task_titles(hub).count("g2 urgent") == 1
+    assert err is True, payload
+    assert _approval(hub, approval_id)["used"] == 1
 
 
-def test_g2_rest_batch_partial_failure_burns_grant(hub, monkeypatch):
-    body = {"tasks": [
-        {"agent_id": "wuse", "title": "g2 batch one", "level": "urgent"},
-        {"agent_id": "wuse", "title": "g2 batch two", "level": "urgent"},
-    ]}
-    r = hub.post("/tasks/batch", headers=MUSE_REST, json=body)
+def test_g2_rest_cancel_partial_failure_burns_grant(hub, monkeypatch):
+    r = hub.post("/tasks", headers=MUSE_REST, json={
+        "agent_id": "wuse", "title": "g2 rest cancel", "level": "urgent"})
+    assert r.status_code == 200, r.text  # urgent dispatch: no approval
+    task_id = r.json()["task_id"]
+    r = hub.post(f"/tasks/{task_id}/status", headers=MUSE_REST,
+                 json={"status": "cancelled"})
     assert r.status_code == 403, r.text
     approval_id = r.json()["detail"]["approval_id"]
     _grant(hub, approval_id)
-
     from app import main as main_module
-    original = main_module.orchestration.create_task
-    calls = {"n": 0}
+    original = main_module.orchestration.transition
 
     def flaky(*args, **kwargs):
-        calls["n"] += 1
-        if calls["n"] == 2:
-            raise ValueError("second subtask exploded")
-        return original(*args, **kwargs)
+        original(*args, **kwargs)
+        raise RuntimeError("post-cancel exploded")
 
-    monkeypatch.setattr(main_module.orchestration, "create_task", flaky)
-    r2 = hub.post("/tasks/batch", headers=MUSE_REST,
-                  json={**body, "approval_id": approval_id})
-    assert r2.status_code == 400, r2.text
-    assert _task_titles(hub).count("g2 batch one") == 1
+    monkeypatch.setattr(main_module.orchestration, "transition", flaky)
+    r2 = hub.post(f"/tasks/{task_id}/status", headers=MUSE_REST, json={
+        "status": "cancelled", "approval_id": approval_id})
+    assert r2.status_code == 500, r2.text
     assert _approval(hub, approval_id)["used"] == 1
-    monkeypatch.setattr(main_module.orchestration, "create_task", original)
-    r3 = hub.post("/tasks/batch", headers=MUSE_REST,
-                  json={**body, "approval_id": approval_id})
-    assert r3.status_code == 403, r3.text
-    assert _task_titles(hub).count("g2 batch one") == 1
-    assert "g2 batch two" not in _task_titles(hub)
+    monkeypatch.setattr(main_module.orchestration, "transition", original)
+    r3 = hub.post(f"/tasks/{task_id}/status", headers=MUSE_REST, json={
+        "status": "cancelled", "approval_id": approval_id})
+    assert r3.status_code in (400, 403), r3.text
+    assert _approval(hub, approval_id)["used"] == 1
 
 
-def test_g2_blackboard_partial_failure_burns_grant(hub, monkeypatch):
+def test_g2_pinned_rule_partial_failure_burns_grant(hub, monkeypatch):
+    # Pinned rule via tenant MCP credential is a surviving CONFIRM.
     err, payload = _call(hub, "post_blackboard", {
-        "content": "g2 board", "title": "t", "kind": "fact",
-        "mentions": ["wuse"]})
-    assert err is False, payload
-    approval_id = payload["data"]["approval_id"]
+        "content": "g2 pinned rule", "title": "t", "kind": "rule",
+        "pinned": True}, headers=ADMIN)
+    assert err is True and payload["error"] == "approval_required", payload
+    approval_id = payload["approval_id"]
     _grant(hub, approval_id)
-
     from app import remote_mcp as remote_mcp_module
     original = remote_mcp_module.blackboard_service.post_to_blackboard
 
     def flaky(*args, **kwargs):
-        original(*args, **kwargs)  # effect lands, then failure
-        raise RuntimeError("post-dispatch exploded")
+        original(*args, **kwargs)  # post lands, then failure
+        raise RuntimeError("post-pin exploded")
 
     monkeypatch.setattr(
         remote_mcp_module.blackboard_service, "post_to_blackboard", flaky)
-    r = hub.post("/mcp", headers=MUSE, json={
+    r = hub.post("/mcp", headers=ADMIN, json={
         "jsonrpc": "2.0", "id": 1, "method": "tools/call",
         "params": {"name": "post_blackboard", "arguments": {
-            "content": "g2 board", "title": "t", "kind": "fact",
-            "mentions": ["wuse"], "approval_id": approval_id,
-            "client_idempotency_key": "g2-bb-1"}}})
+            "content": "g2 pinned rule", "title": "t", "kind": "rule",
+            "pinned": True, "approval_id": approval_id,
+            "client_idempotency_key": "g2-pin-1"}}})
     assert r.status_code == 500, r.text
     assert _approval(hub, approval_id)["used"] == 1
     monkeypatch.setattr(
         remote_mcp_module.blackboard_service, "post_to_blackboard",
         original)
-    # Same grant no longer buys urgent: retry downgrades to normal.
     err2, payload2 = _call(hub, "post_blackboard", {
-        "content": "g2 board", "title": "t", "kind": "fact",
-        "mentions": ["wuse"], "approval_id": approval_id,
-        "client_idempotency_key": "g2-bb-2"})
-    assert err2 is False, payload2
-    assert payload2["data"]["policy_downgraded_to"] == "normal"
+        "content": "g2 pinned rule", "title": "t", "kind": "rule",
+        "pinned": True, "approval_id": approval_id,
+        "client_idempotency_key": "g2-pin-2"}, headers=ADMIN)
+    assert err2 is True and payload2["error"] == "approval_required", payload2
+    assert _approval(hub, approval_id)["used"] == 1
 
 
-def test_g2_group_partial_failure_burns_grant(hub, monkeypatch):
-    chat_id = _group_chat(hub, "gc-g2-1")
-    err, payload = _call(hub, "group_send", {
-        "chat_id": chat_id, "text": "g2 group", "mentions": ["wuse"]})
-    assert err is False, payload
-    approval_id = payload["data"]["approval_id"]
-    _grant(hub, approval_id)
-
+def test_g2_internal_comms_failure_creates_no_approval(hub, monkeypatch):
+    # Abolished gates: a failing urgent dispatch / group send burns
+    # nothing and creates no pending approval; retry just works.
     from app import remote_mcp as remote_mcp_module
-    original = remote_mcp_module.group_chat_service.send_message
+    original_notify = remote_mcp_module.wake_notify.notify
 
-    def flaky(*args, **kwargs):
-        original(*args, **kwargs)  # message + deliveries land first
-        raise RuntimeError("post-delivery exploded")
+    def boom(*args, **kwargs):
+        raise RuntimeError("wake exploded")
 
-    monkeypatch.setattr(
-        remote_mcp_module.group_chat_service, "send_message", flaky)
+    monkeypatch.setattr(remote_mcp_module.wake_notify, "notify", boom)
     r = hub.post("/mcp", headers=MUSE, json={
         "jsonrpc": "2.0", "id": 1, "method": "tools/call",
-        "params": {"name": "group_send", "arguments": {
-            "chat_id": chat_id, "text": "g2 group", "mentions": ["wuse"],
-            "approval_id": approval_id}}})
-    assert r.status_code == 500, r.text
-    assert _approval(hub, approval_id)["used"] == 1
+        "params": {"name": "send_task", "arguments": {
+            "agent_id": "wuse", "title": "g2 urgent free",
+            "level": "urgent"}}})
+    assert r.status_code in (200, 500), r.text
     monkeypatch.setattr(
-        remote_mcp_module.group_chat_service, "send_message", original)
-    err2, payload2 = _call(hub, "group_send", {
-        "chat_id": chat_id, "text": "g2 group", "mentions": ["wuse"],
-        "approval_id": approval_id})
-    assert err2 is False, payload2
-    assert payload2["data"]["policy_downgraded_to"] == "normal"
-    delivery = next(d for d in payload2["data"]["deliveries"]
-                    if d["agent_id"] == "wuse")
-    assert delivery["level"] == "normal"
+        remote_mcp_module.wake_notify, "notify", original_notify)
+    assert _pending_approvals() == []
+    err, payload = _call(hub, "send_task", {
+        "agent_id": "wuse", "title": "g2 urgent free retry",
+        "level": "urgent"})
+    assert err is False, payload
+    assert _pending_approvals() == []
 
 
-# --- minor: duplicate blackboard post refunds the grant ----------------------
+# --- B3: cancel / kind / pinned normalization matrix -------------------------
 
-def test_minor_blackboard_duplicate_refunds_grant(hub):
+def test_b3_cancel_status_normalization_matrix():
+    for status in ("cancelled", " cancelled ", "cancelled\n",
+                   "\tcancelled\t"):
+        tier, _, _ = mcp_policy.classify(
+            "update_task_status", {"task_id": "t", "status": status},
+            read_only=False, known=True, caller_agent="muse")
+        assert tier == mcp_policy.CONFIRM, status
+    for status in ("Cancelled", "CANCELLED", "cancel", "working",
+                   "", None, 1, {"s": "cancelled"}, ["cancelled"]):
+        tier, _, _ = mcp_policy.classify(
+            "update_task_status", {"task_id": "t", "status": status},
+            read_only=False, known=True, caller_agent="muse")
+        assert tier == mcp_policy.ALLOW, status
+    tier, _, _ = mcp_policy.classify(
+        "update_task_status", {"task_id": "t"},
+        read_only=False, known=True, caller_agent="muse")
+    assert tier == mcp_policy.ALLOW
+
+
+def test_b3_kind_pinned_normalization_matrix():
+    def tier_of(args):
+        return mcp_policy.classify(
+            "post_blackboard", args, read_only=False, known=True,
+            caller_agent=None)[0]
+    assert tier_of({"kind": "rule", "pinned": True}) == mcp_policy.CONFIRM
+    assert tier_of({"kind": " rule ", "pinned": True}) == mcp_policy.CONFIRM
+    for args in ({"kind": "Rule", "pinned": True},
+                 {"kind": "rule", "pinned": 1},
+                 {"kind": "rule", "pinned": "true"},
+                 {"kind": "rule"},
+                 {"kind": "fact", "pinned": True},
+                 {"kind": 1, "pinned": True},
+                 {"pinned": True}):
+        assert tier_of(args) == mcp_policy.ALLOW, args
+
+
+def test_b3_mcp_whitespace_cancel_gated_end_to_end(hub):
+    err, payload = _call(hub, "send_task", {
+        "agent_id": "wuse", "title": "b3 host", "level": "urgent"})
+    assert err is False, payload
+    task_id = payload["data"]["task_id"]
+    # Whitespace spelling executes in the handler, so it must gate.
+    err, payload = _call(hub, "update_task_status", {
+        "task_id": task_id, "status": " cancelled "})
+    assert err is True and payload["error"] == "approval_required", payload
+    assert hub.get(f"/tasks/{task_id}", headers=ADMIN).json()["status"] \
+        != "cancelled"
+    _grant(hub, payload["approval_id"])
+    err, payload = _call(hub, "update_task_status", {
+        "task_id": task_id, "status": " cancelled ",
+        "approval_id": payload["approval_id"]})
+    assert err is False, payload
+    assert hub.get(f"/tasks/{task_id}", headers=ADMIN).json()["status"] \
+        == "cancelled"
+    # Case variant: handler rejects, no gate, no pending approval.
+    err, payload = _call(hub, "send_task", {
+        "agent_id": "wuse", "title": "b3 host 2"})
+    task2 = payload["data"]["task_id"]
+    err, payload = _call(hub, "update_task_status", {
+        "task_id": task2, "status": "Cancelled"})
+    assert err is True and payload.get("error") != "approval_required", payload
+    assert _pending_approvals() == []
+
+
+# --- minor: duplicate blackboard post, no approval involved ------------------
+
+def test_minor_blackboard_duplicate_no_approval(hub):
     err, payload = _call(hub, "post_blackboard", {
         "content": "dup board", "title": "t", "kind": "fact",
         "mentions": ["wuse"], "client_idempotency_key": "dup-bb-1"})
     assert err is False, payload
-    approval_id = payload["data"]["approval_id"]
-    _grant(hub, approval_id)
-    # Approved retry with the SAME idempotency key folds into the
-    # existing post (stored=false, no dispatch): grant refunded.
+    assert "policy_downgraded_to" not in payload["data"]
     err2, payload2 = _call(hub, "post_blackboard", {
         "content": "dup board", "title": "t", "kind": "fact",
-        "mentions": ["wuse"], "approval_id": approval_id,
-        "client_idempotency_key": "dup-bb-1"})
+        "mentions": ["wuse"], "client_idempotency_key": "dup-bb-1"})
     assert err2 is False, payload2
     assert payload2["data"]["stored"] is False
-    assert _approval(hub, approval_id)["used"] == 0
-    # Retry with a new key spends it on the urgent dispatch.
-    err3, payload3 = _call(hub, "post_blackboard", {
-        "content": "dup board", "title": "t", "kind": "fact",
-        "mentions": ["wuse"], "approval_id": approval_id,
-        "client_idempotency_key": "dup-bb-2"})
-    assert err3 is False, payload3
-    assert "policy_downgraded_to" not in payload3["data"]
-    assert _approval(hub, approval_id)["used"] == 1
+    assert _pending_approvals() == []
