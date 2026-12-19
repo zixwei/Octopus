@@ -340,6 +340,30 @@ class _UnpaidFakeApiClient extends _FakeApiClient {
 }
 
 /// P0 任务板: 一个待审任务、一个租约中任务、两行心跳 (一行超时)、一张操作卡。
+class _MixedApprovalsFakeApiClient extends _FakeApiClient {
+  @override
+  Future<List<Approval>> listApprovals() async {
+    return <Approval>[
+      Approval(
+        approvalId: 'ap-pending',
+        operation: 'budget.limit.set',
+        target: 'tenant-1',
+        status: 'pending',
+        requestedBy: 'agent-a',
+        createdAt: DateTime.utc(2026, 12, 7, 7, 0),
+      ),
+      Approval(
+        approvalId: 'ap-granted',
+        operation: 'already.granted.op',
+        target: 'tenant-1',
+        status: 'granted',
+        requestedBy: 'agent-a',
+        createdAt: DateTime.utc(2026, 12, 7, 6, 0),
+      ),
+    ];
+  }
+}
+
 class _FleetFakeApiClient extends _FakeApiClient {
   Map<String, dynamic>? createdFleet;
   String? reviewedTask;
@@ -1188,6 +1212,21 @@ void main() {
     await tester.tap(find.text('已批准'));
     await tester.pump();
     expect(find.text('暂无审批'), findsOneWidget);
+  });
+
+  testWidgets('ApprovalsPage defaults to pending tab on entry',
+      (WidgetTester tester) async {
+    await tester.pumpWidget(
+        _wrap(const ApprovalsPage(), _MixedApprovalsFakeApiClient()));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 200));
+    // 默认待处理: 只见 pending 项, 已批准项不在列表里。
+    expect(find.text('budget.limit.set'), findsOneWidget);
+    expect(find.text('already.granted.op'), findsNothing);
+    // 切到全部后两项都在, tab 切换仍可用。
+    await tester.tap(find.text('全部'));
+    await tester.pump();
+    expect(find.text('already.granted.op'), findsOneWidget);
   });
 
   testWidgets('BudgetPage renders summary cards', (WidgetTester tester) async {
