@@ -149,7 +149,14 @@ class _ApprovalsPageState extends ConsumerState<ApprovalsPage> {
     }
     try {
       final client = ref.read(apiClientProvider);
-      final approvals = await client.listApprovals();
+      final List<Approval> pending =
+          await client.listApprovals(status: 'pending', limit: 200);
+      final List<Approval> rest = await client.listApprovals(limit: 200);
+      final Set<String> seen = pending.map((Approval a) => a.approvalId).toSet();
+      final List<Approval> approvals = <Approval>[
+        ...pending,
+        ...rest.where((Approval a) => !seen.contains(a.approvalId)),
+      ];
       if (!mounted || generation != _loadGeneration) return;
       // 审批到手先渲染。待接入成员是补充信息, 后台加载:
       // /agents 经 Funnel 实测 22-41s, 串行等它曾让已到手的

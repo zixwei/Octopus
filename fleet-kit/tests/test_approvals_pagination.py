@@ -1,33 +1,66 @@
-"""Approvals list pagination + counts (lag fix 2026-12-20).
-
-Full /approvals was 1.18MB / 4.7s on production; badge and page must
-fetch bounded newest-first slices and count via SQL.
-"""
+"""Approvals pagination/counts + group-member task reply (lag/Cue fix)."""
+import json
 import os
-import tempfile
+import sys
 
-os.environ.setdefault("AI_FLEET_DB_PATH", tempfile.mktemp(suffix=".db"))
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
-from app import approvals as svc  # noqa: E402
-from app.storage import init_db  # noqa: E402
+import pytest
+
+from app import approvals as svc
+from app import config, storage
+from app.identity.keyhash import hash_key_map
 
 
-def _seed():
-    init_db()
-    for i in range(5):
+@pytest.fixture(autouse=True)
+def fresh_db(tmp_path, monkeypatch):
+    db_path = tmp_path / "lag.db"
+    monkeypatch.setenv("AI_FLEET_DB", f"sqlite:///{db_path}")
+    monkeypatch.setattr(config, "DATABASE_PATH", str(db_path))
+    storage.init_db()
+    yield
+
+
+def _seed(n=5):
+    for i in range(n):
         svc.request_approval("t-lag", "op", f"target-{i}", "agent-a")
     rows = svc.list_approvals(tenant_id="t-lag")
     svc.decide_approval("t-lag", rows[0]["approval_id"], True, "owner")
     return rows
 
 
-def test_limit_status_counts():
+def test_limit_status_offset_counts():
     _seed()
     page = svc.list_approvals(tenant_id="t-lag", status="pending", limit=2)
-    assert len(page) == 2
-    assert all(r["status"] == "pending" for r in page)
+    assert len(page) == 2 and all(r["status"] == "pending" for r in page)
+    page2 = svc.list_approvals(tenant_id="t-lag", status="pending",
+                               limit=2, offset=2)
+    assert len(page2) == 2
+    assert not {r["approval_id"] for r in page} & {
+        r["approval_id"] for r in page2}
     counts = svc.approval_counts("t-lag")
     assert counts.get("pending") == 4
-    assert counts.get("approved", counts.get("granted", 0)) == 1
-    # legacy no-limit call still returns everything
+    assert sum(counts.values()) == 5
     assert len(svc.list_approvals(tenant_id="t-lag")) == 5
+    assert svc.list_approvals(tenant_id="t-lag", status="nope",
+                              limit=10) == []
+    assert svc.approval_counts("t-empty") == {}
+
+
+def test_group_member_participant_matrix():
+    with storage.connect() as conn:
+        conn.execute(
+            "INSERT INTO group_chats (chat_id, tenant_id, name, client_idempotency_key,"
+            " created_at, updated_at) VALUES ('gc1','t-lag','g','k1','2026-01-01','2026-01-01')")
+        for agent, status in [("cue", "member"), ("gone", "removed")]:
+            conn.execute(
+                "INSERT INTO group_chat_members (chat_id, agent_id, status,"
+                " added_at) VALUES ('gc1',?,?,'2026-01-01')", (agent, status))
+        conn.execute(
+            "INSERT INTO group_chat_tasks (chat_id, task_id, agent_id, kind,"
+            " created_at) VALUES ('gc1','task1','guse','relay','2026-01-01')")
+        conn.commit()
+    assert storage.is_group_chat_task_member("task1", "cue") is True
+    assert storage.is_group_chat_task_member("task1", "gone") is False
+    assert storage.is_group_chat_task_member("task1", "stranger") is False
+    assert storage.is_group_chat_task_member("other", "cue") is False

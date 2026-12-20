@@ -2736,10 +2736,10 @@ def list_approvals(tenant_id=None, status=None, limit=None, offset=0):
         if where:
             sql += " WHERE " + " AND ".join(where)
         if limit is not None:
-            sql += " ORDER BY created_at DESC LIMIT ? OFFSET ?"
+            sql += " ORDER BY created_at DESC, approval_id DESC LIMIT ? OFFSET ?"
             params += [int(limit), int(offset or 0)]
         else:
-            sql += " ORDER BY created_at"
+            sql += " ORDER BY created_at, approval_id"
         rows = conn.execute(sql, params).fetchall()
         return [dict(r) for r in rows]
 
