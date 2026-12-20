@@ -91,3 +91,19 @@ def test_group_member_list_search_and_removed_denied():
         "t-lag", "%grouphello%", participant_agent_id="cue")] == ["task1"]
     assert storage.search_tasks(
         "t-lag", "%grouphello%", participant_agent_id="gone") == []
+
+
+def test_pending_over_2000_counts_vs_paging_union():
+    for i in range(2055):
+        svc.request_approval("t-big", "op", f"t-{i}", "agent-a")
+    assert svc.approval_counts("t-big")["pending"] == 2055
+    seen = []
+    offset = 0
+    while True:
+        batch = svc.list_approvals(tenant_id="t-big", status="pending",
+                                   limit=200, offset=offset)
+        seen.extend(r["approval_id"] for r in batch)
+        if len(batch) < 200:
+            break
+        offset += 200
+    assert len(seen) == 2055 and len(set(seen)) == 2055
