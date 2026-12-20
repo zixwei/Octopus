@@ -171,7 +171,7 @@ def test_import_shape_matrix_never_500(client):
     body = dispatch_score.import_history(
         "tenant-a", [_good_row(duration_s=60)])
     assert body["imported"] == 1
-    assert dispatch_score.scores("tenant-a")["scores"]
+    assert dispatch_score.scores("tenant-a", window_days=365)["scores"]
 
 
 def test_poisoned_duration_readback(client):
