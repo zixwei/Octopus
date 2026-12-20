@@ -2649,7 +2649,8 @@ def _with_participants_batch(tasks: list) -> list:
     if not tasks:
         return tasks
     ids = [t["task_id"] for t in tasks
-           if isinstance(t, dict) and t.get("task_id")]
+           if isinstance(t, dict)
+           and isinstance(t.get("task_id"), str) and t.get("task_id")]
     parties = {tid: set() for tid in ids}
     if ids:
         marks = ",".join("?" * len(ids))
@@ -2663,7 +2664,8 @@ def _with_participants_batch(tasks: list) -> list:
             parties[row[0]].add(row[2])
     out = []
     for t in tasks:
-        if not isinstance(t, dict):
+        if not isinstance(t, dict) or not isinstance(
+                t.get("task_id"), str) or not t.get("task_id"):
             out.append(t)
             continue
         item = dict(t)

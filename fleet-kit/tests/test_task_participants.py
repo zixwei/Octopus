@@ -372,7 +372,7 @@ def test_batch_degraded_rows_no_crash(monkeypatch, tmp_path):
         [{"agent_id": "muse"}, "junk",
          {"task_id": "t1", "agent_id": "muse",
           "created_by_agent_id": "console"}])
-    assert out[0]["participant_agent_ids"] == ["muse"]
+    assert "participant_agent_ids" not in out[0]
     assert out[1] == "junk"
     assert out[2]["participant_agent_ids"] == ["console", "muse"]
 
