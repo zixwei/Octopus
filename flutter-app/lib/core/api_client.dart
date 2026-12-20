@@ -724,6 +724,36 @@ class ApiClient {
         .toList();
   }
 
+  /// 旧 Hub 无 /tasks/counts 时的负缓存: 404 后本实例不再
+  /// 试探, 直接回退全量 list, 免得每次角标刷新双倍请求。
+  bool _tasksCountsUnsupported = false;
+
+  /// 任务角标计数 (高延迟优化): GET /tasks/counts 只回计数,
+  /// 不再为一个角标拉最近 200 条全量任务。口径与
+  /// nav_badge.activeTaskCount 一致 (未归档 submitted/working),
+  /// 但服务端数全表, 不受 list 的 200 条截断。旧 Hub 404
+  /// 回退 list 客户端计数; 其他错误原样抛, 调用方保留旧值。
+  Future<int> activeTaskCount() async {
+    if (!_tasksCountsUnsupported) {
+      try {
+        final Map<String, dynamic> data = await get('/tasks/counts');
+        final Object? v = data['active'];
+        if (v is num) return v.toInt() < 0 ? 0 : v.toInt();
+        throw const ApiException(
+            statusCode: null, message: 'tasks counts shape');
+      } on ApiException catch (e) {
+        if (e.statusCode != 404) rethrow;
+        _tasksCountsUnsupported = true;
+      }
+    }
+    final List<TaskItem> tasks = await listTasks();
+    return tasks
+        .where((TaskItem t) => !t.isArchived)
+        .where((TaskItem t) =>
+            t.status == 'submitted' || t.status == 'working')
+        .length;
+  }
+
   Future<TaskItem> getTask(String id) async {
     final Map<String, dynamic> data = await get('/tasks/${_enc(id)}');
     return TaskItem.fromJson(data);

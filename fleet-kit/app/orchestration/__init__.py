@@ -249,6 +249,12 @@ def list_tasks(tenant_id: str | None = None, group_id: str | None = None,
                          project_id=project_id, limit=limit)
 
 
+def count_active_tasks(tenant_id: str | None = None,
+                       participant_agent_id: str | None = None):
+    return db.count_active_tasks(
+        tenant_id, participant_agent_id=participant_agent_id)
+
+
 def can_request_status(task: dict, auth: dict, status: str) -> bool:
     """Authorization only; legality of the transition is checked in set_status."""
     agent_id = auth.get("agent_id")
