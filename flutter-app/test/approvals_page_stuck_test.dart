@@ -431,7 +431,7 @@ void main() {
     await tester.pump(const Duration(milliseconds: 300));
     expect(client.approveCalls, 2);
     expect(find.text('批准'), findsNothing);
-    expect(find.textContaining('已全部批准 2 项'), findsOneWidget);
+    expect(find.textContaining('已批准 2 项'), findsOneWidget);
     if (client.approvalCalls.length > 1 &&
         !client.approvalCalls[1].isCompleted) {
       client.approvalCalls[1]
@@ -605,7 +605,7 @@ void main() {
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 300));
     expect(client.approveCalls, 3);
-    expect(find.textContaining('已全部批准 3 项'), findsOneWidget);
+    expect(find.textContaining('已批准 3 项'), findsOneWidget);
     if (client.approvalCalls.length > 1 &&
         !client.approvalCalls[1].isCompleted) {
       client.approvalCalls[1].complete(<Approval>[

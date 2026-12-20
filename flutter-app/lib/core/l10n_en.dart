@@ -942,6 +942,8 @@ const Map<String, String> kEnglishStrings = <String, String>{
   '一键批准 ({0})': 'Approve all ({0})',
   '批准中 {0}/{1}': 'Approving {0}/{1}',
   '已全部批准 {0} 项': 'Approved all {0} items',
+  '已批准 {0} 项': 'Approved {0} items',
+  '已批准 {0} 项, 仍有 {1} 项待审需逐项处理': 'Approved {0} items, {1} still pending for individual review',
   '已批准 {0} 项, 失败 {1} 项: {2}': 'Approved {0}, failed {1}: {2}',
   '始终允许': 'Always allow',
   '{0} · {1}': '{0} · {1}',

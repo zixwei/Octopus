@@ -441,26 +441,22 @@ class _ApprovalsPageState extends ConsumerState<ApprovalsPage> {
       }
     }
     if (!mounted) return;
-    int? remaining;
-    try {
-      remaining = await client.pendingApprovalCount();
-    } catch (_) {}
-    if (!mounted) return;
-    setState(() {
-      _bulkApproving = false;
-      if (remaining != null) _serverPendingCount = remaining;
-    });
+    setState(() => _bulkApproving = false);
+    // 结果先弹, counts 后台校标题, 不等 counts 才给反馈。
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
         content: Text(failed.isNotEmpty
             ? trf('已批准 {0} 项, 失败 {1} 项: {2}',
                 <Object?>[ok, failed.length, failed.join(', ')])
-            : (remaining != null && remaining > 0)
-                ? trf('已批准 {0} 项, 仍有 {1} 项待审需逐项处理',
-                    <Object?>[ok, remaining])
-                : trf('已全部批准 {0} 项', <Object?>[ok])),
+            : trf('已批准 {0} 项', <Object?>[ok])),
       ),
     );
+    unawaited(() async {
+      try {
+        final int n = await client.pendingApprovalCount();
+        if (mounted) setState(() => _serverPendingCount = n);
+      } catch (_) {}
+    }());
     unawaited(_load(silent: true));
   }
 
