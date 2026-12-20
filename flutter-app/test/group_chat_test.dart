@@ -223,6 +223,62 @@ class _GroupFakeApiClient extends ApiClient {
   }
 }
 
+class _AckFakeApiClient extends _GroupFakeApiClient {
+  @override
+  Future<List<GroupTimelineEntry>> getGroupTimeline(String chatId,
+          {int? limit}) async =>
+      <GroupTimelineEntry>[
+        GroupTimelineEntry(
+          kind: 'message',
+          entryId: 'gm-1',
+          groupMessageId: 'gm-1',
+          text: '大家好, 以后我们在这里一起工作好吗?',
+          createdAt: DateTime.utc(2026, 12, 20, 18, 35),
+          ackedAgentIds: const <String>['alice', 'bob'],
+        ),
+        GroupTimelineEntry(
+          kind: 'reply',
+          entryId: 'm-ack-1',
+          agentId: 'alice',
+          agentName: 'ALICE',
+          text: '收到, ALICE 在线, 已接。实质处理随后跟上。— ALICE (自动ack)',
+          isAck: true,
+          taskId: 'gt-1',
+          taskStatus: 'working',
+          inReplyTo: 'gm-1',
+          createdAt: DateTime.utc(2026, 12, 20, 18, 35),
+        ),
+        GroupTimelineEntry(
+          kind: 'message',
+          entryId: 'gm-ack',
+          groupMessageId: 'gm-ack',
+          text: '收到 2026-12-20 13:35:26 ET ack entry gm-1',
+          isAck: true,
+          createdAt: DateTime.utc(2026, 12, 20, 18, 35),
+        ),
+        GroupTimelineEntry(
+          kind: 'message',
+          entryId: 'gm-2',
+          groupMessageId: 'gm-2',
+          text: '我先说一下分工',
+          senderAgentId: 'bob',
+          senderName: 'BOB',
+          createdAt: DateTime.utc(2026, 12, 20, 18, 36),
+        ),
+        GroupTimelineEntry(
+          kind: 'reply',
+          entryId: 'm-2',
+          agentId: 'alice',
+          agentName: 'ALICE',
+          text: '好的, 我负责第一部分',
+          taskId: 'gt-1',
+          taskStatus: 'working',
+          inReplyTo: 'gm-1',
+          createdAt: DateTime.utc(2026, 12, 20, 18, 37),
+        ),
+      ];
+}
+
 Widget _wrap(Widget child, ApiClient client) {
   return ProviderScope(
     overrides: <Override>[apiClientProvider.overrideWithValue(client)],
@@ -611,5 +667,77 @@ void main() {
     expect(isGroupEligible(_console), isFalse);
     expect(isGroupEligible(_suspended), isFalse);
     expect(isGroupEligible(_alice), isTrue);
+  });
+
+  test('ack 字段解析: is_ack / acked / sender, 旧 Hub 缺字段兜底', () {
+    final GroupTimelineEntry ack = GroupTimelineEntry.fromJson(<String, dynamic>{
+      'kind': 'reply',
+      'is_ack': true,
+      'agent_id': 'muse',
+      'agent_name': 'muse',
+      'text': '收到, muse 在线, 已接。实质处理随后跟上。— muse (自动ack)',
+    });
+    expect(ack.isAck, isTrue);
+    expect(ack.ackDisplayName, 'muse');
+    final GroupTimelineEntry msg = GroupTimelineEntry.fromJson(<String, dynamic>{
+      'kind': 'message',
+      'acked_agent_ids': <dynamic>['muse', 'guse'],
+      'awaiting_reply_agent_ids': <dynamic>['xuse'],
+      'sender_agent_id': 'bob',
+      'sender_name': 'BOB',
+    });
+    expect(msg.ackedAgentIds, <String>['muse', 'guse']);
+    expect(msg.isOwnMessage, isFalse);
+    expect(msg.senderDisplayName, 'BOB');
+    final GroupTimelineEntry legacy =
+        GroupTimelineEntry.fromJson(<String, dynamic>{'kind': 'message'});
+    expect(legacy.isAck, isFalse);
+    expect(legacy.ackedAgentIds, isEmpty);
+    expect(legacy.isOwnMessage, isTrue);
+  });
+
+  test('groupAckRuns: 连续 ack 折叠一组, 实质条目各自一组', () {
+    GroupTimelineEntry e(String id, {bool ack = false}) => GroupTimelineEntry(
+          kind: ack ? 'reply' : 'message',
+          entryId: id,
+          isAck: ack,
+        );
+    final List<List<GroupTimelineEntry>> runs = groupAckRuns(<GroupTimelineEntry>[
+      e('m1'), e('a1', ack: true), e('a2', ack: true), e('r1'), e('a3', ack: true),
+    ]);
+    expect(runs.map((List<GroupTimelineEntry> r) => r.length), <int>[1, 2, 1, 1]);
+    expect(groupAckRuns(const <GroupTimelineEntry>[]), isEmpty);
+  });
+
+  testWidgets('ack 不进气泡: 折叠状态行 + 已接页脚, 成员消息不显我',
+      (WidgetTester tester) async {
+    tester.view.physicalSize = const Size(1400, 3000);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(_wrap(
+      GroupChatPane(
+        chat: _pinned,
+        agents: _agents,
+        vendorFor: (String id) => null,
+        refreshTick: 0,
+        fallbackPolling: false,
+        onChanged: () {},
+        onDeleted: () {},
+      ),
+      _AckFakeApiClient(),
+    ));
+    await _settle(tester);
+    // 原消息在, 页脚已接名单在。
+    expect(find.text('大家好, 以后我们在这里一起工作好吗?'), findsOneWidget);
+    expect(find.text('已接: ALICE、BOB'), findsOneWidget);
+    // 两条 ack 折叠成一行状态标记, ack 正文不出现。
+    expect(find.textContaining('ALICE 已接'), findsOneWidget);
+    expect(find.textContaining('自动ack'), findsNothing);
+    expect(find.textContaining('ack entry'), findsNothing);
+    // 成员发的群消息带发送者名, 不显示成主人。
+    expect(find.text('我先说一下分工'), findsOneWidget);
+    expect(find.textContaining('BOB · 全员'), findsOneWidget);
+    // 实质回复照常气泡。
+    expect(find.text('好的, 我负责第一部分'), findsOneWidget);
   });
 }
