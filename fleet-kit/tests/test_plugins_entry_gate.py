@@ -17,14 +17,15 @@ Row mapping (A12/L15: per-row, no aggregate-only PASS):
   B-WARN strong names, B-ARGS hooks forms). B04-B34 remainder
   (PASS rows narrowed to the tested subset; remainder rows
   below, each with its covering function):
-  B04 -> test_wuse_l13_decode_rounds_linear_baseline_path
+  Gate2 re-walk (7887226185) B remainder mapping, per item:
+  B04 -> test_m18_stored_strings_three_way
   B05 -> test_wuse_b02_warnings_strong_names_all_forms
-  B06 -> test_wuse_l03_query_extra_set_complete
-  B07 -> test_wuse_l04_window_token_branches_pct_rounds
+  B06 -> test_m09_source_boundaries
+  B07 -> test_m19_closed_set_union_2098
   B08 -> test_wuse_l04_window_token_branches_pct_rounds
   B09 -> test_wuse_l05_numeric_each_case
   B10 -> test_wuse_l06_bool_k2_order_k3_m1
-  B11 -> test_wuse_l07_name_boundary_your_file
+  B11 -> test_m05_three_token_window_discriminating
   B12 -> test_wuse_b01_placeholder_glued_contexts_separators
   B13 -> test_wuse_b03_hooks_forms_beyond_redacted
   B14 -> test_wuse_l08_url_per_field_port_pass_side
@@ -33,21 +34,22 @@ Row mapping (A12/L15: per-row, no aggregate-only PASS):
   B17 -> test_wuse_l09_caps_each_field
   B18 -> test_wuse_l09_caps_each_field
   B19 -> test_wuse_a14_auth_enum_api_key_none
-  B20 -> test_missing29_mcp_exactly_one_command_or_url
+  B20 -> test_m20_param_name_illegal
   B21 -> test_missing30_default_prompt_caps
   B22 -> test_wuse_l09_caps_each_field
-  B23 -> test_missing31_url_caps_and_charset_per_field
+  B23 -> test_m21_env_50_passes
   B24 -> test_wuse_l13_decode_rounds_linear_baseline_path
   B25 -> test_missing32_args_caps_and_control_chars
   B26 -> test_wuse_l02_env_hooks_camel_query_prose_fields
-  B27 -> test_wuse_a15_strong_form_all_fields
-  B28 -> test_wuse_l10_header_strong_entropy_input_decode4
-  B29 -> test_wuse_l10_header_strong_entropy_input_decode4
-  B30 -> test_wuse_l11_view_name_manifest_rerun_raw_label
-  B31 -> test_wuse_l12_deletion_retention_itemized
-  B32 -> test_missing43_percent_decode_at_most_8_rounds
+  B27 -> test_m22_segment_and_asset_paths
+  B28 -> test_m23_strong_validation_negatives
+  B29 -> test_m24_near_synonym_limitation
+  B30 -> test_m25_b2_family_three_positions
+  B31 -> test_m26_b4_family_three_positions
+  B32 -> test_m27_qualifier_compound_tiers
   B33 -> test_wuse_a06_fixed_point_matrix_cases
   B34 -> test_wuse_a05_performance_adversarial_cases
+  The boundary table below is not B remainder evidence.
 - test_wuse_l01..l15 map 1:1 to漏行 L1-L15 families.
 - G1-G5 (M-GATE4 explanation, also docs/plugins.md):
   G1 five steps raw(format+strip+warnings at raw layer,
@@ -56,21 +58,24 @@ Row mapping (A12/L15: per-row, no aggregate-only PASS):
   normalized only; _view re-checks stored columns/manifest
   and is not a sixth write step.
   G2 B-PH: _PLACEHOLDER_TOKEN is extraction-layer whole-form
-  capture; _is_placeholder is the value grammar judge; both
-  raw layer and rescan judge bindings, glued forms fall
-  back to generic capture in both.
+  capture; _is_placeholder is the value grammar judge and
+  strong-form inner content is judged before any placeholder
+  exemption (P1), open/close alternatives are bound (P2);
+  both raw layer and rescan judge bindings, glued forms
+  fall back to generic capture in both.
   G3 B-ARGS: user/pass/header are special-judged flags,
   args and hooks share _scan_args (hooks via shlex), bare
-  assignment element without flag pairs only when it ends
-  in a separator; this completes the judgment surface, it
-  adds no rejection source.
+  assignment element pairs with the next element unless it
+  is a flag, pairing names go through fold+percent-decode
+  (P3/P10), header-name elements judge strong-form (P14).
   G4 B-WARN: warnings never persist and never enter sha;
   strong-form names count-only before ordinary echo.
   B-CMD: command rescan keeps identifier strong-form
   residual check after the UNC format gate.
-  G5 diff scope: hunks touch extraction/warnings/command/
-  args pairing plus percent-label and _view strong-column
-  fixes; no new word table, closed set stays 2098.
+  G5 diff scope (gate2 head): plugins.py extraction/binding/
+  args/header/url-port/lifecycle strictness, router raw-body
+  entry, entry-gate + gate2 tests, docs; no new word table,
+  closed set stays 2098.
 - C corrections: query untested list completed in L3
   (code/signature/sess/sessid/pass/awsaccesskeyid added);
   K2 stems stateless/cookie already covered
@@ -1472,8 +1477,18 @@ def test_wuse_a12_per_row_mapping_present():
     assert "test_wuse_g01_g05_gate4_explanation" in defined
     assert "test_wuse_c_corrections_query_k2_bracket" in defined
     header = text.split('"""', 2)[1]
+    gate2 = (pathlib.Path(__file__).parent
+             / "test_plugins_gate2.py").read_text()
+    defined |= set(re.findall(r"^def (test_\w+)\(", gate2, re.M))
     for i in range(4, 35):
-        assert f"B{i:02d} -> test_" in header, i
+        m = re.search(rf"B{i:02d} -> (test_\w+)", header)
+        assert m and m.group(1) in defined, i
+    for row, target in (
+            ("B04", "test_m18_stored_strings_three_way"),
+            ("B11", "test_m05_three_token_window_discriminating"),
+            ("B20", "test_m20_param_name_illegal"),
+            ("B32", "test_m27_qualifier_compound_tiers")):
+        assert f"{row} -> {target}" in header
 
 
 def test_wuse_a13_view_version_cleared_corrupt():

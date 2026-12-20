@@ -94,15 +94,17 @@ update-check) 租户内任意钥匙可调, 含已注册 Active 的 agent
   复扫 -> sha 只基于规范化结果落库。读路径 `_view` 只复检
   存量列与 manifest 并降级坏行, 不是第六个写步。
 - G2 B-PH 两条机制: `_PLACEHOLDER_TOKEN` 是提取层完整占位
-  形捕获, `_is_placeholder` 是值文法判定; 原始层与复扫双路
+  形捕获, `_is_placeholder` 是值文法判定, 占位内强形先于
+  占位豁免判定 (P1), 开闭形绑定 (P2); 原始层与复扫双路
   都判绑定, 占位后紧跟 token 字符退回通用捕获照拒。
 - G3 B-ARGS 归类: user/pass/header 为特殊判 flag, args 与
   hooks 同施 `_scan_args` (hooks 先 shlex 切分), 裸赋值元
-  无 flag 时仅尾分隔形与下一元成对; 此为判定面补齐, 不新增
-  拒绝源。
+  与下一元成对 (下一元为 flag 时跳过), 成对名走 fold+百分
+  号解码单管线 (P3/P10), header 名元素按强形判 (P14)。
 - G4 B-WARN/B-CMD: warnings 不落库、不进 sha, 强形字段名
   只计数优先于普通名回显; command 过 UNC 格式门后仍过
   identifier 强形残余检。
-- G5 diff 范围: 改动限提取/warnings/command/args 成对及
-  百分号标签、`_view` 强形列修复; 未新增词表, 精确标签
+- G5 diff 范围 (gate2 头): plugins.py 提取/绑定/args/
+  header/url 端口/生命周期严格化, router 原始 body 入口,
+  entry-gate 与 gate2 测试, docs; 未新增词表, 精确标签
   闭集仍 2098 形。
