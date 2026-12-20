@@ -1,7 +1,7 @@
 {
-  "notes": "0.1.85: i18n zh/en switch, native-agent honesty labels, hub upgrade backup gate, SSE cursor + installer sentinel, password eye, board members. In-program upgrade available.",
-  "version": "0.1.85",
-  "windows_sha256": "16b5551a23c25e6a060c1bbb61924d66379204509728f65eb94d7ee851b07e52",
-  "windows_size_mb": 43.0,
-  "windows_url": "https://github.com/zixwei/Octopus/releases/download/v0.1.85/octopus-setup-0.1.85.exe"
+  "notes": "0.1.86: connector batches 1-6, group collaboration modes, encrypted sync, MCP approval tiers, per-account isolation + proxy pool, six-field task cards, review flow, hub performance, one-tap approvals, bubble avatars, cloud vault sync. In-program upgrade available.",
+  "version": "0.1.86",
+  "windows_sha256": "1ac9d086af02c274fab2460da728860d57827449be0f26b6d251438f44d9d473",
+  "windows_size_mb": 43.5,
+  "windows_url": "https://github.com/zixwei/Octopus/releases/download/v0.1.86/octopus-setup-0.1.86.exe"
 }
