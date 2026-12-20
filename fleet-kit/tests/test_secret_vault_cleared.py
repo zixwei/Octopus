@@ -469,6 +469,26 @@ def test_fence_rescue_delete_tombstone_converts_to_real(client):
     assert _fields(client, CLEARED)["cleared_kind"] == "real"
 
 
+def test_fence_rescue_at_exact_credential_stamp(client):
+    # B-TEST-3 boundary: design "at/above" -- cred_stamp ==
+    # fence stamp must rescue (>=, not >). Plant the fence
+    # exactly at cred_stamp; DELETE tombstone (absent) folds
+    # fence -> real at the same stamp. Mutation >= -> > must
+    # turn this red (404, fence preserved).
+    _put(client, CRED, _cred_value())
+    cred_stamp = _fields(client, CRED)["cred_stamp"]
+    assert cred_stamp is not None
+    r = _put(client, CLEARED, {"cleared_stamp": cred_stamp,
+                               "cleared_kind": "migrationFence"})
+    assert r.status_code == 200, r.text
+    assert _fields(client, CLEARED)["cleared_kind"] == "migrationFence"
+    r = client.delete(f"/secrets/{TOMB}", headers=TENANT)
+    assert r.status_code == 200, r.text
+    cleared = _fields(client, CLEARED)
+    assert cleared["cleared_kind"] == "real"
+    assert cleared["cleared_stamp"] == cred_stamp
+
+
 def test_fence_not_rescued_when_credential_older_than_fence(client):
     # Fence stamp ahead of the credential: no rescue, DELETE keeps
     # 404 and the fence is preserved (auto-sync stays fail-closed

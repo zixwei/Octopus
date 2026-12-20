@@ -390,9 +390,9 @@ class ConnectorCloudSync {
   ///   三明治分量冒充存在性结论。
   /// - 全部/任一分量读失败、形状坏: readOk=false fail-closed,
   ///   调用方不得只比读到的分量 (M1-1)。
-  /// credStamp: SecretDetail 无服务端 updated_at 字段, 现行
-  /// 服务端 join 亦未回凭据戳, 故只认 fields cred_stamp
-  /// (服务端补 join 后自动生效), 缺失记 null = 未知; 客户端
+  /// credStamp: SecretDetail 无服务端 updated_at 字段, 服务端
+  /// join 已回 fields cred_stamp, 只认该字段, 缺失 (旧服务端)
+  /// 记 null = 未知; 客户端
   /// version 字段是墙钟派生值, 永不冒充服务端 credStamp。
   Future<CloudDetailTriple> detailTriple(
     String connectorId,
