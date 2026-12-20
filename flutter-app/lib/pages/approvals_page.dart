@@ -455,15 +455,6 @@ class _ApprovalsPageState extends ConsumerState<ApprovalsPage> {
             : trf('已批准 {0} 项', <Object?>[ok])),
       ),
     );
-    final int countsGeneration = _loadGeneration;
-    unawaited(() async {
-      try {
-        final int n = await client.pendingApprovalCount();
-        if (mounted && countsGeneration == _loadGeneration) {
-          setState(() => _serverPendingCount = n);
-        }
-      } catch (_) {}
-    }());
     unawaited(_load(silent: true));
   }
 
