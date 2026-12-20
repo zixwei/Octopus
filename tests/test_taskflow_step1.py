@@ -328,14 +328,32 @@ if __name__ == "__main__":
 class TestB1B9Fixes(unittest.TestCase):
     def test_b1_wake_targets(self):
         from octopus.fleet.wake import event_wake_targets
-        b, c = board()
+        c = Clock()
+        seen = []          # (verb, wake targets at emission time)
+        holder = {}
+
+        def on_event(ev):
+            seen.append((ev.verb, event_wake_targets(holder["b"], ev)))
+
+        b = Board(clock=c, roster=("wuse", "xuse", "muse"),
+                  on_event=on_event)
+        holder["b"] = b
         handoff_card(b)
+        seen.clear()
         c.advance(minutes=31)
         b.sweep()
-        verbs = [e.verb for e in b.events]
-        for verb in ("handoff_remind", "handoff_check", "handoff_reassign"):
-            ev = [e for e in b.events if e.verb == verb][0]
-            self.assertTrue(event_wake_targets(b, ev), verb)
+        by_verb = {}
+        for verb, targets in seen:
+            by_verb.setdefault(verb, targets)
+        # remind/check wake the pending assignee; reassign wakes the
+        # new assignee. Disabling the remind/check wake branch makes
+        # the first two assertions fail (mutation kill).
+        self.assertIn(("wuse", "own_task_changed"),
+                      by_verb["handoff_remind"])
+        self.assertIn(("wuse", "own_task_changed"),
+                      by_verb["handoff_check"])
+        self.assertIn(("xuse", "own_task_changed"),
+                      by_verb["handoff_reassign"])
 
     def test_b3_redesignate_clears_ban(self):
         b, c = board()
@@ -345,7 +363,13 @@ class TestB1B9Fixes(unittest.TestCase):
         self.assertEqual(b.tasks["T-1"].assignee, "xuse")
         with self.assertRaises(FleetError):
             b.claim("T-1", "wuse")
+        # pending_handoff -> pending_handoff is an illegal transition;
+        # the dispatcher unassigns to OPEN, then re-designates wuse.
+        # The handoff must clear the reassigned-away seal (mutation:
+        # disabling the clearing makes the claim below fail).
+        b.transition("T-1", TaskStatus.OPEN, "muse", "unassign")
         b.handoff("T-1", "muse", "wuse")
+        self.assertNotIn("wuse", b.tasks["T-1"].reassigned_from)
         self.assertTrue(b.claim("T-1", "wuse"))
 
     def test_b4_abandon_voids(self):
@@ -371,13 +395,27 @@ class TestB1B9Fixes(unittest.TestCase):
 
     def test_b7_amend_tripwire(self):
         b, c = board()
-        b.add_task("T-1", "work", dispatcher="muse", confirm_category=True)
-        with self.assertRaises(FleetError):
+        b.add_task(
+            "T-1", "work", dispatcher="muse", confirm_category=True,
+            instruction={"text": "write the doc", "kind": "original",
+                         "source": "user"},
+            deliverables=["doc"],
+            acceptance_criteria=[{"text": "done", "check": "read it"}],
+            non_goals=[{"text": "no spend", "judge": "user"}])
+        pay = {"text": "给 ChatGPT 订阅付款", "kind": "relay",
+               "source": "muse"}
+        # unmarked card: amend into payment text trips the wire
+        # (mutation: disabling the amend tripwire makes this pass).
+        with self.assertRaises(FleetError) as cm:
             b.amend_instruction("T-1", "muse", "改成付款", "x",
-                                instruction="给 ChatGPT 订阅付款")
+                                instruction=pay)
+        self.assertIn("category confirmation required",
+                      str(cm.exception))
         b.set_category("T-1", "muse", "payment")
         b.amend_instruction("T-1", "muse", "改成付款", "x",
-                            instruction="给 ChatGPT 订阅付款")
+                            instruction=pay)
+        self.assertEqual(b.tasks["T-1"].instruction.text,
+                         "给 ChatGPT 订阅付款")
 
     def test_b8_fields_and_strong_forms(self):
         b, c = board()
@@ -388,6 +426,94 @@ class TestB1B9Fixes(unittest.TestCase):
             b.add_task("T-9", "work", deliverables=["付款凭证"])
         with self.assertRaises(FleetError):
             b.add_task("T-10", "work", unresolved=["等退款"])
+
+    def _raise_irreversible_q1(self, b, holder="guse"):
+        aid = b.claim("T-1", holder)
+        qid = b.raise_question(
+            aid, holder, "spend?", {"yes": "spend", "no": "skip"},
+            "no", "user", reversible=False)["question"]
+        return aid, qid
+
+    def test_b5_system_q_does_not_overwrite_unresolved_blocker(self):
+        """B5: payment lease-expiry system Q2 must not overwrite the
+        unresolved Q1 blocker; resolving Q2 still leaves the card
+        blocked on Q1 (mutation: disabling blocker preservation
+        makes snapshot.blocker == Q2 and this fails)."""
+        b, c = board()
+        b.add_task("T-1", "pay", dispatcher="muse", category="payment")
+        aid, q1 = self._raise_irreversible_q1(b)
+        c.advance(minutes=61)          # lease expires under Q1
+        b.sweep()
+        t = b.tasks["T-1"]
+        self.assertEqual(t.status, TaskStatus.BLOCKED)
+        self.assertEqual(t.snapshot.blocker, q1)
+        q2 = [q for q in b.questions if q != q1]
+        self.assertEqual(len(q2), 1)
+        b.resolve_question(q2[0], "reassign", "lead")
+        self.assertEqual(t.status, TaskStatus.BLOCKED)
+        self.assertEqual(t.snapshot.blocker, q1)
+        with self.assertRaises(FleetError):
+            b.claim("T-1", "xuse")
+        b.resolve_question(q1, "no", "user")
+        self.assertEqual(t.status, TaskStatus.OPEN)
+        self.assertTrue(b.claim("T-1", "xuse"))
+
+    def test_b5r1_fail_reopen_refuses_claim_until_q_resolved(self):
+        b, c = board()
+        b.add_task("T-1", "work", dispatcher="muse")
+        aid, q1 = self._raise_irreversible_q1(b)
+        b.fail_attempt(aid, "guse", "boom")
+        t = b.tasks["T-1"]
+        self.assertEqual(t.status, TaskStatus.BLOCKED)
+        self.assertEqual(t.snapshot.blocker, q1)
+        self.assertNotIn(t, b.claimable())
+        with self.assertRaises(FleetError) as cm:
+            b.claim("T-1", "xuse")
+        self.assertIn(q1, str(cm.exception))
+        b.resolve_question(q1, "no", "user")
+        self.assertEqual(t.status, TaskStatus.OPEN)
+        self.assertTrue(b.claim("T-1", "xuse"))
+
+    def test_b5r1_release_reopen_refuses_claim_until_q_resolved(self):
+        b, c = board()
+        b.add_task("T-1", "work", dispatcher="muse")
+        aid, q1 = self._raise_irreversible_q1(b)
+        b.release(aid, "guse", "handing back")
+        t = b.tasks["T-1"]
+        self.assertEqual(t.status, TaskStatus.BLOCKED)
+        self.assertEqual(t.snapshot.blocker, q1)
+        with self.assertRaises(FleetError) as cm:
+            b.claim("T-1", "xuse")
+        self.assertIn(q1, str(cm.exception))
+        b.resolve_question(q1, "no", "user")
+        self.assertEqual(t.status, TaskStatus.OPEN)
+        self.assertTrue(b.claim("T-1", "xuse"))
+
+    def test_b5r1_third_fail_escalation_keeps_unresolved_blocker(self):
+        b, c = board()
+        b.add_task("T-1", "work", dispatcher="muse")
+        for _ in range(2):             # two prior failed attempts
+            a = b.claim("T-1", "guse")
+            b.fail_attempt(a, "guse", "boom")
+        aid, q1 = self._raise_irreversible_q1(b)
+        out = b.fail_attempt(aid, "guse", "boom again")   # 3rd fail
+        t = b.tasks["T-1"]
+        esc = out["escalation_question"]
+        self.assertIsNotNone(esc)
+        self.assertNotEqual(esc, q1)
+        # escalation Q must not overwrite the unresolved Q1 blocker
+        self.assertEqual(t.snapshot.blocker, q1)
+        self.assertEqual(t.status, TaskStatus.BLOCKED)
+        with self.assertRaises(FleetError):
+            b.claim("T-1", "xuse")
+        b.resolve_question(esc, "retry", "lead")
+        self.assertEqual(t.status, TaskStatus.BLOCKED)
+        self.assertEqual(t.snapshot.blocker, q1)
+        with self.assertRaises(FleetError):
+            b.claim("T-1", "xuse")
+        b.resolve_question(q1, "no", "user")
+        self.assertEqual(t.status, TaskStatus.OPEN)
+        self.assertTrue(b.claim("T-1", "xuse"))
 
     def test_b9_downgrade_active_refused_lead_unclaimed_ok(self):
         b, c = board()

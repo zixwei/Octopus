@@ -6,6 +6,7 @@ on:
     paths:
       - "fleet-kit/**"
       - "octopus/**"
+      - "tests/test_taskflow_step1.py"
       - ".github/workflows/fleet-kit.yml"
       - "docs/**"
   push:
@@ -13,6 +14,7 @@ on:
     paths:
       - "fleet-kit/**"
       - "octopus/**"
+      - "tests/test_taskflow_step1.py"
       - ".github/workflows/fleet-kit.yml"
       - "docs/**"
 
@@ -35,6 +37,9 @@ jobs:
         run: python -m pip install -r requirements.txt
       - name: Unit tests
         run: python -m pytest tests/ -q
+      - name: Root taskflow tests
+        working-directory: .
+        run: python -m unittest tests.test_taskflow_step1 -v
       - name: Green-path demo (no model keys)
         env:
           FLEET_SKIP_PIP: "1"

@@ -147,10 +147,53 @@ class Board:
         if role:
             self.status_table[role] = Heartbeat(role, status, attempt_id, self.clock(), lease, progress)
 
+    def _unresolved_questions(self, t: Task):
+        """Unresolved questions raised on this task (origin attempt),
+        in raise order. B5/B5-R1: these block reopening/claiming."""
+        return [q for q in self.questions.values()
+                if not q.resolution
+                and q.attempt_id.partition("#")[0] == t.id]
+
+    def _unresolved_blocker(self, t: Task):
+        """The unresolved Q that must keep this card unclaimable:
+        the snapshot blocker if it is still unresolved, else the
+        earliest unresolved origin Q. None when no Q is pending."""
+        existing = t.snapshot.blocker
+        if existing and existing in self.questions \
+                and not self.questions[existing].resolution:
+            return existing
+        pending = self._unresolved_questions(t)
+        return pending[0].id if pending else None
+
+    def _set_blocker_preserving(self, t: Task, qid):
+        """Point snapshot.blocker at qid unless an earlier unresolved
+        Q already blocks the card (B5: a newer Q never overwrites an
+        unresolved blocker, so resolving the newer one cannot
+        unblock the card while the earlier decision is pending)."""
+        existing = t.snapshot.blocker
+        if existing and existing != qid and existing in self.questions \
+                and not self.questions[existing].resolution:
+            return
+        others = [q for q in self._unresolved_questions(t) if q.id != qid]
+        t.snapshot.blocker = others[0].id if others else qid
+
     def _reopen(self, t: Task):
         # snapshot is deliberately kept so the next claimer continues from it
-        t.status, t.holder, t.current_attempt, t.lease_expires = TaskStatus.OPEN, None, None, None
+        # B5-R1: never reopen to a claimable state while an origin Q
+        # (especially an irreversible one) is unresolved -- fail /
+        # release / lease-expiry / return-for-changes all land here,
+        # so the guard lives at this root, not per caller. The card
+        # stays BLOCKED with the pending Q as blocker; resolving
+        # that Q reopens it (resolve_question).
+        t.holder, t.current_attempt, t.lease_expires = None, None, None
         t.assignee = None
+        blocker = self._unresolved_blocker(t)
+        if blocker:
+            t.status = TaskStatus.BLOCKED
+            t.snapshot.blocker = blocker
+            t.handoff_at, t.ack_stage = None, 0
+        else:
+            t.status = TaskStatus.OPEN
 
     def check_transition(self, t: Task, target: TaskStatus):
         target = TaskStatus(target)
@@ -204,10 +247,7 @@ class Board:
         t.holder, t.current_attempt, t.lease_expires = None, None, None
         t.assignee = None
         t.handoff_at, t.ack_stage = None, 0
-        existing = t.snapshot.blocker
-        if not (existing and existing in self.questions
-                and not self.questions[existing].resolution):
-            t.snapshot.blocker = qid
+        self._set_blocker_preserving(t, qid)
         self._trim_snapshot(t.snapshot)
         return qid
 
@@ -529,6 +569,7 @@ class Board:
             return sorted(
                 (t for t in self.tasks.values()
                  if t.status == TaskStatus.OPEN and not t.unresolved
+                 and not self._unresolved_blocker(t)
                  and all(self._dep_done(d) for d in t.depends_on)),
                 key=lambda t: (-t.priority, t.id))
 
@@ -553,6 +594,11 @@ class Board:
                 raise FleetError(f"{task_id} changed since read; someone claimed first, back off")
             if t.claim_frozen:
                 raise FleetError(f"{task_id} claim frozen (stocktake in progress); retry shortly")
+            pending_q = self._unresolved_blocker(t)
+            if pending_q:
+                raise FleetError(
+                    f"{task_id} has unresolved question {pending_q}; "
+                    "claim refused until it is resolved")
             if role in t.reassigned_from:
                 raise FleetError(
                     f"{role} was reassigned away from {task_id} after the ACK "
@@ -1060,7 +1106,12 @@ class Board:
             if role not in {self._norm(t.dispatcher), self._norm(t.reviewer)} \
                     and not (t.dispatcher is None and t.reviewer is None):
                 raise FleetError(f"only dispatcher/reviewer may resume {task_id}")
-            t.status = TaskStatus.OPEN
+            blocker = self._unresolved_blocker(t)
+            if blocker:
+                t.status = TaskStatus.BLOCKED
+                t.snapshot.blocker = blocker
+            else:
+                t.status = TaskStatus.OPEN
             self._event(t, role, "resume", t.id)
             return t
 
@@ -1098,7 +1149,14 @@ class Board:
                 role = self._norm(role)
                 if t.dispatcher is not None and role != self._norm(t.dispatcher):
                     raise FleetError("only the dispatcher may unassign a pending_handoff card")
-                t.status, t.assignee = TaskStatus.OPEN, None
+                blocker = self._unresolved_blocker(t)
+                t.assignee = None
+                if blocker:
+                    t.status = TaskStatus.BLOCKED
+                    t.snapshot.blocker = blocker
+                    t.handoff_at, t.ack_stage = None, 0
+                else:
+                    t.status = TaskStatus.OPEN
                 self._event(t, role, "release", t.id, reason or "unassigned")
                 return t
             raise FleetError(
@@ -1204,7 +1262,7 @@ class Board:
                              "retry", LEAD_ROLE, True, None, None, raised_at=now,
                              expires_at=now + QUESTION_EXPIRES_AFTER)
                 self.questions[escalation_question] = q
-                t.snapshot.blocker = escalation_question
+                self._set_blocker_preserving(t, escalation_question)
                 self._trim_snapshot(t.snapshot)
                 self._event(t, role, "escalate", attempt_id, f"{failed} failed attempts -> {LEAD_ROLE} ({escalation_question})")
             else:
@@ -1236,7 +1294,7 @@ class Board:
                          now + QUESTION_DEFAULT_AFTER if default_option else None,
                          raised_at=now, expires_at=now + QUESTION_EXPIRES_AFTER)
             self.questions[qid] = q
-            t.snapshot.blocker = qid
+            self._set_blocker_preserving(t, qid)
             self._event(t, role, "block", attempt_id, f"{qid} -> {resolver}")
             sub_id = None
             if blocked_part:
