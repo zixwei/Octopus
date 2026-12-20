@@ -160,6 +160,27 @@ class _GroupFakeApiClient extends ApiClient {
   @override
   Future<List<GroupFile>> listGroupFiles(String chatId) async => <GroupFile>[];
 
+  final List<(String, String)> renameCalls = <(String, String)>[];
+
+  @override
+  Future<GroupChat> renameGroupChat(String chatId, String name) async {
+    renameCalls.add((chatId, name));
+    final GroupChat base = chatId == _pinned.chatId ? _pinned : _normal;
+    // 空名 = 后端恢复默认名 (成员名拼接), fake 同规则。
+    final String effective = name.isEmpty
+        ? base.members.map((GroupChatMember m) => m.displayName).join(', ')
+        : name;
+    return GroupChat(
+      chatId: base.chatId,
+      name: effective,
+      status: base.status,
+      pinnedAt: base.pinnedAt,
+      members: base.members,
+      taskIds: base.taskIds,
+      openTaskCount: base.openTaskCount,
+    );
+  }
+
   @override
   Future<List<GroupTimelineEntry>> getGroupTimeline(String chatId,
           {int? limit}) async =>
@@ -393,6 +414,91 @@ void main() {
     await tester.tap(find.byTooltip('回复菜单').last); // BOB: working
     await _settle(tester);
     expect(handoffItem().enabled, isFalse);
+  });
+
+  testWidgets('group pane header: visible rename button renames in place',
+      (WidgetTester tester) async {
+    final _GroupFakeApiClient api = _GroupFakeApiClient();
+    await tester.pumpWidget(_wrap(const AgentsPage(), api));
+    await _settle(tester);
+    await tester.tap(find.text('普通群').first);
+    await _settle(tester);
+    // 页头有可见改名入口, 不用右键左侧列表。
+    expect(find.byKey(const Key('group-rename-button')), findsOneWidget);
+    await tester.tap(find.byKey(const Key('group-rename-button')));
+    await _settle(tester);
+    await tester.enterText(
+        find.descendant(
+            of: find.byType(AlertDialog), matching: find.byType(TextField)),
+        '新群名');
+    await tester.tap(find.widgetWithText(FilledButton, '保存'));
+    await _settle(tester);
+    expect(api.renameCalls, <(String, String)>[('gc-2', '新群名')]);
+    // 页头标题本地立即更新, 不等列表刷新 / SSE。
+    final Text header =
+        tester.widget<Text>(find.byKey(const Key('group-header-name')));
+    expect(header.data, '新群名');
+  });
+
+  testWidgets('group pane "..." menu offers 改名; cancel calls no API',
+      (WidgetTester tester) async {
+    final _GroupFakeApiClient api = _GroupFakeApiClient();
+    await tester.pumpWidget(_wrap(const AgentsPage(), api));
+    await _settle(tester);
+    await tester.tap(find.text('普通群').first);
+    await _settle(tester);
+    await tester.tap(find.byTooltip('更多'));
+    await _settle(tester);
+    expect(find.byKey(const Key('group-menu-rename')), findsOneWidget);
+    await tester.tap(find.byKey(const Key('group-menu-rename')));
+    await _settle(tester);
+    await tester.tap(find.widgetWithText(TextButton, '取消'));
+    await _settle(tester);
+    expect(api.renameCalls, isEmpty);
+    final Text header =
+        tester.widget<Text>(find.byKey(const Key('group-header-name')));
+    expect(header.data, '普通群');
+  });
+
+  testWidgets(
+      'info dialog: rename updates the dialog name; empty restores default',
+      (WidgetTester tester) async {
+    final _GroupFakeApiClient api = _GroupFakeApiClient();
+    await tester.pumpWidget(_wrap(
+      GroupChatInfoDialog(
+          chat: _normal, agents: _agents, vendorFor: (_) => null),
+      api,
+    ));
+    await _settle(tester);
+    expect(find.byKey(const Key('group-info-rename-button')), findsOneWidget);
+    await tester.tap(find.byKey(const Key('group-info-rename-button')));
+    await _settle(tester);
+    await tester.enterText(
+        find.descendant(
+            of: find.byType(AlertDialog).last,
+            matching: find.byType(TextField)),
+        '信息里改的名');
+    await tester.tap(find.widgetWithText(FilledButton, '保存'));
+    await _settle(tester);
+    expect(api.renameCalls, <(String, String)>[('gc-2', '信息里改的名')]);
+    final Text infoName =
+        tester.widget<Text>(find.byKey(const Key('group-info-name')));
+    expect(infoName.data, '信息里改的名');
+
+    // 空名保存 = 恢复默认名, 照常调 API (后端同规则)。
+    await tester.tap(find.byKey(const Key('group-info-rename-button')));
+    await _settle(tester);
+    await tester.enterText(
+        find.descendant(
+            of: find.byType(AlertDialog).last,
+            matching: find.byType(TextField)),
+        '');
+    await tester.tap(find.widgetWithText(FilledButton, '保存'));
+    await _settle(tester);
+    expect(api.renameCalls.last, ('gc-2', ''));
+    final Text restored =
+        tester.widget<Text>(find.byKey(const Key('group-info-name')));
+    expect(restored.data, 'ALICE, BOB');
   });
 
   testWidgets('@ picks a member: only the mentioned get the message',
