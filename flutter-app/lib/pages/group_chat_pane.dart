@@ -422,17 +422,20 @@ class _RenameGroupChatDialogState extends State<_RenameGroupChatDialog> {
   }
 }
 
-/// 改名流程 (左侧右键与群面板共用)。成功返回 true; 变化由 SSE 推回各端。
-Future<bool> renameGroupChatFlow(
+/// 改名流程 (左侧右键、群面板页头与群信息共用)。成功返回改名后的群
+/// (调用方本地立即更新标题, 不等 SSE / 列表刷新); 取消或失败返回 null。
+/// 空名 = 恢复默认名 (成员名拼接), 与建群同规则, 不在前端挡。
+Future<GroupChat?> renameGroupChatFlow(
     BuildContext context, WidgetRef ref, GroupChat chat) async {
   final String? name = await showRenameGroupChatDialog(context, chat);
-  if (name == null || !context.mounted) return false;
+  if (name == null || !context.mounted) return null;
   try {
-    await ref.read(apiClientProvider).renameGroupChat(chat.chatId, name);
-    return true;
+    return await ref
+        .read(apiClientProvider)
+        .renameGroupChat(chat.chatId, name);
   } catch (e) {
     if (context.mounted) _snack(context, _errorText(e, tr('改名失败, 请重试')));
-    return false;
+    return null;
   }
 }
 
@@ -595,6 +598,12 @@ class _GroupChatInfoDialogState extends ConsumerState<GroupChatInfoDialog> {
     }
   }
 
+  Future<void> _rename() async {
+    final String? name = await showRenameGroupChatDialog(context, _chat);
+    if (name == null || !mounted) return;
+    await _run((ApiClient api) => api.renameGroupChat(_chat.chatId, name));
+  }
+
   Future<void> _download(GroupFile file) async {
     try {
       final Map<String, dynamic> raw = await ref
@@ -646,6 +655,24 @@ class _GroupChatInfoDialogState extends ConsumerState<GroupChatInfoDialog> {
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: <Widget>[
+              Row(
+                children: <Widget>[
+                  Expanded(
+                    child: Text(_chat.name,
+                        key: const Key('group-info-name'),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: theme.textTheme.titleSmall),
+                  ),
+                  TextButton.icon(
+                    key: const Key('group-info-rename-button'),
+                    onPressed: _busy ? null : _rename,
+                    icon: const Icon(Icons.edit_outlined, size: 16),
+                    label: Text(tr('改名')),
+                  ),
+                ],
+              ),
+              const Divider(),
               Row(
                 children: <Widget>[
                   Expanded(
@@ -783,8 +810,15 @@ class _GroupChatPaneState extends ConsumerState<GroupChatPane> {
   // 乐观发送 (#pbluyv): 本地气泡先上屏; 投递串行排队保序, 渲染不等。
   final List<GroupLocalSend> _localSends = <GroupLocalSend>[];
   Future<void> _sendChain = Future<void>.value();
+  // 本地改名结果: 页头标题立即更新, 不等 SSE / 列表刷新回推。
+  GroupChat? _localChat;
 
-  GroupChat get _chat => widget.chat;
+  GroupChat get _chat {
+    final GroupChat? local = _localChat;
+    return (local != null && local.chatId == widget.chat.chatId)
+        ? local
+        : widget.chat;
+  }
 
   String _nameOf(String agentId) {
     if (agentId == kMentionAllId) return tr('全体');
@@ -814,6 +848,22 @@ class _GroupChatPaneState extends ConsumerState<GroupChatPane> {
   @override
   void didUpdateWidget(GroupChatPane oldWidget) {
     super.didUpdateWidget(oldWidget);
+    // 本地改名结果的作废 (单一作废点, 修法 (a) 追平清除):
+    // - 换群, 或别处改名推回了不同名字: 作废, 以外层为准。
+    // - 外层已追平本地新名 (widget.chat.name == _localChat.name): 作废,
+    //   否则整对象遮蔽会把 members / pinnedAt / status 冻结在改名那一刻,
+    //   之后同名的成员增减推送永远进不来 (@ 剪枝 / @ 候选 / 发送 targets /
+    //   页头成员行全冻)。清掉后成员面以外层推回对象为准, 即正确收敛,
+    //   哪怕推回的是同新名但成员较旧的对象。
+    // - 竞态: 改名 A→B 后外层先推回改名前旧对象 (名字仍 A, 与本地 B 不同):
+    //   不清, 标题保持本地新名不闪回旧名, 等外层追平 B 再清。
+    if (oldWidget.chat.chatId != widget.chat.chatId ||
+        (_localChat != null &&
+            widget.chat.name != oldWidget.chat.name &&
+            widget.chat.name != _localChat!.name) ||
+        (_localChat != null && widget.chat.name == _localChat!.name)) {
+      _localChat = null;
+    }
     if (oldWidget.refreshTick != widget.refreshTick) _load();
     // 被移出的成员不能再被 @。
     final Set<String> ids =
@@ -1038,8 +1088,17 @@ class _GroupChatPaneState extends ConsumerState<GroupChatPane> {
     widget.onChanged();
   }
 
+  Future<void> _rename() async {
+    final GroupChat? updated = await renameGroupChatFlow(context, ref, _chat);
+    if (updated == null || !mounted) return;
+    setState(() => _localChat = updated);
+    widget.onChanged();
+  }
+
   Future<void> _onHeaderMenu(String choice) async {
-    if (choice == 'info') {
+    if (choice == 'rename') {
+      await _rename();
+    } else if (choice == 'info') {
       await _openInfo();
     } else if (choice == 'delete') {
       final bool deleted = await deleteGroupChatFlow(context, ref, _chat);
@@ -1063,10 +1122,24 @@ class _GroupChatPaneState extends ConsumerState<GroupChatPane> {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: <Widget>[
-                    Text(_chat.name,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: theme.textTheme.titleMedium),
+                    Row(
+                      children: <Widget>[
+                        Flexible(
+                          child: Text(_chat.name,
+                              key: const Key('group-header-name'),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: theme.textTheme.titleMedium),
+                        ),
+                        IconButton(
+                          key: const Key('group-rename-button'),
+                          tooltip: tr('改名'),
+                          visualDensity: VisualDensity.compact,
+                          icon: const Icon(Icons.edit_outlined, size: 16),
+                          onPressed: _rename,
+                        ),
+                      ],
+                    ),
                     Text(
                       trf('{0} 个成员 · ', <Object?>[_chat.members.length]) +
                       '${_chat.members.map((GroupChatMember m) => m.displayName).join(listSeparator)}',
@@ -1087,6 +1160,10 @@ class _GroupChatPaneState extends ConsumerState<GroupChatPane> {
                 icon: const Icon(Icons.more_horiz),
                 onSelected: _onHeaderMenu,
                 itemBuilder: (_) => <PopupMenuEntry<String>>[
+                  PopupMenuItem<String>(
+                      key: const Key('group-menu-rename'),
+                      value: 'rename',
+                      child: Text(tr('改名'))),
                   PopupMenuItem<String>(value: 'info', child: Text(tr('群聊信息'))),
                   PopupMenuItem<String>(value: 'delete', child: Text(tr('删除群聊'))),
                 ],
