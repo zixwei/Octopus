@@ -196,25 +196,28 @@ EXPECTED_DOC_LINES = (
 )
 
 
-# Cyrillic/Greek lookalikes that NFKC does not fold (Мidjourney,
-# Greek mu \u03bcj / micro sign, omicron, iota, ...).
-_CONFUSABLES = str.maketrans({
-    "\u0430": "a", "\u0441": "c", "\u0435": "e", "\u043e": "o",
-    "\u0440": "p", "\u0445": "x", "\u0443": "y", "\u043c": "m",
-    "\u0458": "j", "\u0456": "i", "\u0410": "A", "\u0421": "C",
-    "\u0415": "E", "\u041e": "O", "\u0420": "P", "\u0425": "X",
-    "\u041c": "M", "\u0408": "J", "\u0406": "I", "\u03bf": "o",
-    "\u03b1": "a", "\u03b5": "e", "\u03b9": "i", "\u03bc": "m",
-    "\u00b5": "m", "\u039c": "M", "\u03bd": "v", "\u03c1": "p",
-    "\u03c4": "t", "\u03c7": "x", "\u03ba": "k", "\u0391": "A",
-    "\u0392": "B", "\u0395": "E", "\u0397": "H", "\u0399": "I",
-    "\u039a": "K", "\u039d": "N", "\u039f": "O", "\u03a1": "P",
-    "\u03a4": "T", "\u03a7": "X", "\u0396": "Z", "\u0432": "b",
-    "\u043d": "h", "\u043a": "k", "\u0442": "t", "\u0455": "s",
-    "\u0454": "e", "\u04bb": "h",
-    # Unicode dot equivalents fold to "." for host scanning.
-    "\u3002": ".", "\uff0e": ".", "\u2024": ".", "\uff61": ".",
-})
+# Unicode confusables skeleton (B-ESC-R53): the closed
+# TR39-derived fold map already shipped in the repo
+# (app.unicode_fold, generated, consistency-pinned)
+# replaces the hand table. ASCII entries are excluded
+# (a separator must never fold into a letter); dot
+# equivalents stay as separator-class folds for host
+# scanning. Residual non-ASCII letters the skeleton
+# does not fold (Armenian/Greek visual homoglyphs)
+# become a single-char wildcard in label matching
+# (_components), so no script is enumerated.
+import sys as _sys
+_sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from app.unicode_fold import UNICODE_FOLD_MAP as _FOLD_MAP
+_CONFUSABLES = {
+    cp: folded for cp, folded in _FOLD_MAP.items()
+    if cp > 127 and folded.isalnum()}
+_CONFUSABLES.update({
+    0x3002: ".", 0xFF0E: ".", 0x2024: ".", 0xFF61: "."})
+# mu/micro dual reading: skeleton folds to u, the
+# visual reading is m (masterkey). _views adds the
+# m-reading as an extra union view when present.
+_MU_CHARS = "\u03bc\u00b5"
 
 
 _ESCAPED_BACKSLASH = "\ue000"
@@ -381,6 +384,11 @@ def _normalize(text):
             break
         folded = decoded
     folded = folded.replace(_ESCAPED_BACKSLASH, "\\")
+    # Skeleton fold both sides of NFKC (B-ESC-R53):
+    # enclosed/parenthesised letters expand under NFKC
+    # into bracketed forms only the pre-fold catches,
+    # and NFKC output may itself be foldable.
+    folded = folded.translate(_CONFUSABLES)
     folded = unicodedata.normalize("NFKC", folded)
     folded = unicodedata.normalize("NFD", folded)
     folded = "".join(
@@ -388,7 +396,12 @@ def _normalize(text):
         if unicodedata.category(ch) not in ("Cf", "Mn", "Me")
     )
     folded = unicodedata.normalize("NFC", folded)
-    return folded.translate(_CONFUSABLES)
+    folded = folded.translate(_CONFUSABLES)
+    # Residual non-ASCII letters: wildcard marker for
+    # label matching (single char, see _components).
+    return "".join(
+        "\u0001" if ord(ch) > 127 and ch.isalpha() and not (0x2E80 <= ord(ch) <= 0x9FFF or 0xF900 <= ord(ch) <= 0xFAFF) else ch
+        for ch in folded)
 
 
 def _read_doc():
@@ -714,29 +727,26 @@ _PLACEHOLDER_PREFIX_RE = re.compile(
 def _placeholder_suffix(token, end):
     """Remainder after a placeholder match: glued
     suffix token (smuggled value) or None when only
-    wrap/sentence punctuation or whitespace follows
-    (B-BIND-R52, single remainder rule)."""
+    further placeholders / wrap / sentence punctuation
+    follow (B-BIND-R52, B-FB-R53). Raw remainder is
+    consumed left to right; a second placeholder is
+    matched before any wrap stripping, so its closing
+    brace is never eaten first."""
     rest = token[end:]
     if not rest or rest[0].isspace():
         return None
-    j = 0
-    while j < len(rest) and rest[j] in _WRAP_CLOSE:
-        j += 1
-    if j:
-        if j < len(rest) and (rest[j].isalnum()
-                              or rest[j] == "_"):
-            return rest[j:].split()[0].rstrip(".,;:!?")
-        return None
-    if rest.strip(_WRAP_CLOSE + ".,;:!?"):
-        suffix = rest.split()[0].rstrip(".,;:!?")
-        suffix = suffix.strip(_WRAP_CLOSE)
-        # A second glued placeholder is still placeholder.
-        if _PLACEHOLDER_PREFIX_RE.match(suffix) and \
-                not _placeholder_suffix(
-                    suffix,
-                    _PLACEHOLDER_PREFIX_RE.match(suffix).end()):
+    s = rest.split()[0]
+    while s:
+        m = _PLACEHOLDER_PREFIX_RE.match(s)
+        if m:
+            s = s[m.end():]
+            continue
+        if not s.strip(_WRAP_CLOSE + ".,;:!?"):
             return None
-        return suffix
+        if s[0] in _WRAP_CLOSE:
+            s = s[1:]
+            continue
+        return s.rstrip(".,;:!?")
     return None
 
 
@@ -759,6 +769,17 @@ def _clean_value(raw):
             if suffix != token:
                 token = suffix
                 continue
+        # Balanced outer pair peels one layer only, so
+        # [<redacted>${API_KEY}] keeps its inner closing
+        # brace (B-FB-R53); unbalanced residue falls to
+        # the generic strip and stays judged.
+        pairs = {"[": "]", "(": ")", "{": "}",
+                 '"': '"', "'": "'", "`": "`"}
+        if len(token) >= 2 and token[0] in pairs \
+                and token[-1] == pairs[token[0]] \
+                and _PLACEHOLDER_PREFIX_RE.match(token[1:]):
+            token = token[1:-1]
+            continue
         stripped = token.strip(_WRAP_OPEN + _WRAP_CLOSE)
         stripped = stripped.rstrip(".,;:!?")
         stripped = stripped.strip(_WRAP_OPEN + _WRAP_CLOSE)
@@ -900,9 +921,10 @@ def _strong_ids(text, depth=0):
                 r"[A-Za-z]+(?:[_\-.][A-Za-z]+)+", token):
             continue  # bearer_token_env_var identifier name
         ident = re.match(r"[A-Za-z0-9_.\-]+", token)
-        if m.group(2) and ident and _components(
+        if ident and _components(
                 ident.group(0)) and _components(
-                ident.group(0))[-1] in _LABEL_SUFFIX_EXEMPT:
+                ident.group(0))[-1] in _LABEL_SUFFIX_EXEMPT \
+                and (m.group(2) or "=" in token):
             continue  # bearer_tokensCount metadata name
         core = token.strip("._~+/=-")
         if (_value_shape(token, strict=True)
@@ -945,7 +967,8 @@ def _strong_ids(text, depth=0):
             r"(?i)\bsshpass(?:es|s)?\s+(?:-p|--password)",
             text):
         ids.add("STR-06")
-    for m in re.finditer(r"(?i)\bsshpass(?:es|s)?\b", text):
+    for m in re.finditer(
+            r"(?i)\bsshpass(?:es|s)?(?![A-Za-z0-9])", text):
         bound = _bound_value(text[m.end():])
         if not bound:
             continue
@@ -1113,7 +1136,8 @@ def _components(identifier):
         if not chunk:
             continue
         for part in re.findall(
-                r"[A-Z]+(?![a-z])|[A-Z][a-z]+|[a-z]+|[0-9]+",
+                r"[A-Z]+(?![a-z])|[A-Z][a-z]+|[a-z\u0001]+"
+                r"|[0-9]+",
                 chunk):
             comps.append(part.lower())
     return comps
@@ -1137,7 +1161,7 @@ def _comp_stems(comp):
     to their singular label component; no plural
     form is enumerated into the label set."""
     stems = {comp}
-    if len(comp) > 3 and comp.endswith("s"):
+    if len(comp) > 2 and comp.endswith("s"):
         stems.add(comp[:-1])
     if len(comp) > 4 and comp.endswith("es"):
         stems.add(comp[:-2])
@@ -1164,23 +1188,69 @@ def _label_match(comps, labels):
 _LABEL_MATCH_CACHE = {}
 
 
+def _comp_matches(seq_comp, stems):
+    if seq_comp in stems:
+        return True
+    # Wildcard residual homoglyph (B-ESC-R53): a
+    # component with \u0001 markers matches a label
+    # component of equal length at every known letter.
+    for stem in stems:
+        if "\u0001" in stem and len(stem) == len(seq_comp) \
+                and stem.count("\u0001") * 2 <= len(stem) \
+                and all(a == "\u0001" or a == b
+                        for a, b in zip(stem, seq_comp)):
+            return True
+    return False
+
+
 def _label_match_uncached(comps, labels):
     if "".join(comps) in labels:
         return True
+    # Component expansion (B-LBL-R53): a glued compound
+    # component whose stem is a compound label expands
+    # to that label's component sequence, so glued /
+    # separated / camel / plural forms share one
+    # judgement (clientsecrets == client_secrets).
+    expanded = []
+    for comp in comps:
+        hit = None
+        for stem in _comp_stems(comp):
+            if stem in _LABEL_COMPONENTS \
+                    and stem in labels:
+                hit = _LABEL_COMPONENTS[stem]
+                break
+            if "\u0001" in stem:
+                for lab, seq in _LABEL_COMPONENTS.items():
+                    if lab in labels and len(lab) == len(stem) \
+                            and stem.count("\u0001") * 2 \
+                            <= len(stem) and all(
+                                a == "\u0001" or a == b
+                                for a, b in zip(stem, lab)):
+                        hit = seq
+                        break
+            if hit:
+                break
+        expanded.extend(hit if hit else (comp,))
+    comps = expanded
+    if "".join(comps) in labels:
+        return True
     stemmed = [_comp_stems(c) for c in comps]
-    for seq in _label_seqs(labels):
+    # Longest label sequence wins: a compound label
+    # with metadata suffix (secretaccesskeysCount)
+    # must not fall through to its first component.
+    for seq in sorted(_label_seqs(labels),
+                      key=len, reverse=True):
         n = len(seq)
         for i in range(len(comps) - n + 1):
-            if not all(seq[k] in stemmed[i + k]
+            if not all(_comp_matches(seq[k], stemmed[i + k])
                        for k in range(n)):
                 continue
             suffix = comps[i + n:]
-            # Nexus glm-5p3: value-bearing suffix anywhere
-            # binds; only an all-metadata suffix exempts,
-            # unknown suffixes default to value-bearing.
             if suffix and all(
                     c in _LABEL_SUFFIX_EXEMPT
                     for c in suffix):
+                if n > 1:
+                    return False
                 continue
             return True
     return False
@@ -1199,8 +1269,15 @@ def _pwd_path_legal(candidate, token):
 def _label_of(key):
     if str(key) in _CN_LABELS:
         return str(key)
-    if _label_match(_components(key), _LABELS):
-        return "".join(_components(key))
+    # Parsed channel shares the skeleton fold +
+    # wildcard residual (B-ESC-R53).
+    folded = _normalize(str(key))
+    wild = "".join(
+        "\u0001" if ord(c) > 127 and c.isalpha() and not (0x2E80 <= ord(c) <= 0x9FFF or 0xF900 <= ord(c) <= 0xFAFF) else c
+        for c in str(key))
+    for cand in (folded, wild):
+        if _label_match(_components(cand), _LABELS):
+            return "".join(_components(cand))
     return None
 
 
@@ -1230,9 +1307,41 @@ _LABEL_COMPONENTS = {
 # previous char must not be alnum/underscore, same at
 # binding/CLI/query/fragment/comment entries.
 _IDENT_RE = re.compile(
-    r"[A-Za-z0-9_][A-Za-z0-9]*"
-    r"(?:[_\-./ \t]+[A-Za-z0-9]+){0,6}")
+    r"[A-Za-z0-9_\u0001][A-Za-z0-9\u0001]*"
+    r"(?:[_\-./ \t]+[A-Za-z0-9\u0001]+){0,6}")
 _VALUE_RE = re.compile(r"[^\s,;|]+")
+
+
+_WEAK_CANONICAL = set(".,/'\"\u2022\u00b7\u00bb\u00ab"
+                      "\u2026\u3001\u3002")
+_NAME_PROTO = (("COLON", ":"), ("ARROW", ">"),
+               ("EXCLAMATION", "!"), ("CLICK", "|"),
+               ("TILDE", "~"), ("VERTICAL LINE", "|"),
+               ("TRIANGULAR BULLET", ">"))
+
+
+@functools.lru_cache(maxsize=4096)
+def _skeleton_char(ch):
+    """Confusable skeleton prototype of one separator
+    candidate (B-SEP-R53, same single point as the
+    label fold): NFKC fold, Unicode-name prototype
+    (COLON/ARROW/CLICK/...), and Po-category
+    punctuation outside the canonical weak set folds
+    to the colon prototype. Canonical weak punctuation
+    (bullet/middot/guillemet/comma/period) stays weak;
+    its non-canonical Po homoglyphs are strong."""
+    folded = unicodedata.normalize("NFKC", ch)
+    if len(folded) == 1 and folded != ch:
+        return folded
+    name = unicodedata.name(ch, "")
+    for kw, proto in _NAME_PROTO:
+        if kw in name:
+            return proto
+    if ord(ch) > 127 \
+            and unicodedata.category(ch) == "Po" \
+            and ch not in _WEAK_CANONICAL:
+        return ":"
+    return ch
 
 
 @functools.lru_cache(maxsize=4096)
@@ -1243,6 +1352,9 @@ def _is_strong_char(ch):
     Sm confusables (identical-to, colon-equals, ratio,
     divides) and Dingbats/supplemental arrows classify
     by category/name, never by codepoint list."""
+    sk = _skeleton_char(ch)
+    if sk != ch:
+        return sk in ":=|;~<>&!^*%@#?"
     if ch in ":=|;~<>&!^*%@#?":
         return True
     if ch in "+\u2212":
@@ -1287,9 +1399,47 @@ def _bound_span(rest, allow_space=False, terminators=None):
     run_start = 0
     while i < n:
         ch = rest[i]
-        if ch.isalnum() or ch == "_":
-            break
         if _placeholder_at(rest, i):
+            break
+        if _is_strong_char(ch):
+            # Skeleton-strong first (B-SEP-R53): letter-
+            # class strong forms (Lm/Lo) never reach the
+            # alnum break; wrap-strong (backtick, Sk)
+            # is not shadowed by the wrap branch.
+            if ch == ">" or ch not in _WRAP_OPEN + _WRAP_CLOSE:
+                has_operator = True
+                has_strong = True
+                i += 1
+                continue
+            # Glued wrap-strong binds; wrap before space
+            # or an operator is mere interleave.
+            if i + 1 < n and (rest[i + 1].isalnum()
+                              or rest[i + 1] in "_\u0001"
+                              or _placeholder_at(rest, i + 1)
+                              or rest[i + 1] in _WRAP_OPEN):
+                has_operator = True
+                has_strong = True
+            i += 1
+            continue
+        if ch == "_":
+            # Weak glue follows (B-SEP-R53): underscore
+            # run joins the separator run only when an
+            # operator / placeholder follows it.
+            j = i
+            while j < n and (rest[j] == "_"
+                             or rest[j].isspace()
+                             or rest[j] in _WRAP_OPEN
+                             + _WRAP_CLOSE):
+                if _placeholder_at(rest, j):
+                    break
+                j += 1
+            if j < n and (_is_strong_char(rest[j])
+                          or _placeholder_at(rest, j)):
+                has_operator = True
+                i = j
+                continue
+            break
+        if ch.isalnum() or ch == "\u0001":
             break
         if ch.isspace():
             j = i
@@ -1298,8 +1448,7 @@ def _bound_span(rest, allow_space=False, terminators=None):
             if dash_count and j < n and not (
                     rest[j].isalnum() or rest[j] == "_"):
                 dash_space_adjacent = True
-            if j < n and not (
-                    rest[j].isalnum() or rest[j] == "_") \
+            if j < n and not rest[j].isalnum() \
                     and not _placeholder_at(rest, j):
                 # Space-interleaved operator pair: the
                 # run continues past the whitespace.
@@ -1311,11 +1460,15 @@ def _bound_span(rest, allow_space=False, terminators=None):
             break
         if ch in _WRAP_OPEN or ch in _WRAP_CLOSE:
             # Wrap interleave; a placeholder opening was
-            # already stopped above, and > is an operator
-            # (=> / ->), never mere wrap.
-            if ch == ">":
-                has_strong = True
+            # already stopped above. Glued wrap directly
+            # before a value token binds as separator
+            # (password[hunter2x]); wrap before space /
+            # operator is interleave (password: [ req ]).
+            if i + 1 < n and (rest[i + 1].isalnum()
+                              or rest[i + 1] in "_\u0001"
+                              or _placeholder_at(rest, i + 1)):
                 has_operator = True
+                has_strong = True
             i += 1
             continue
         is_dash = unicodedata.category(ch) == "Pd" \
@@ -1450,14 +1603,16 @@ def _binding_ids(text):
               "jwt", "code", "sid", "pass", "pwd", "pw",
               "passcode", "pswd", "cred", "key")
     if not any(root in text.lower() for root in _roots) \
+            and "\u0001" not in text \
             and not any(c in text for label in _CN_LABELS
                         for c in label):
         return ids
     for start in range(len(text)):
-        if not (text[start].isalnum() or text[start] == "_"):
+        if not (text[start].isalnum()
+                or text[start] in "_\u0001"):
             continue
         if start and (text[start - 1].isalnum()
-                      or text[start - 1] == "_"):
+                      or text[start - 1] in "_\u0001"):
             continue
         m = _IDENT_RE.match(text, start)
         if not m:
@@ -1563,6 +1718,13 @@ def _views(text):
                     c for c in view
                     if unicodedata.category(c) != "Cf"))
                 cands.append(_normalize(view))
+                cands.append("".join(
+                    "\u0001" if ord(c) > 127 and c.isalpha() and not (0x2E80 <= ord(c) <= 0x9FFF or 0xF900 <= ord(c) <= 0xFAFF)
+                    else c for c in view))
+                if any(c in view for c in _MU_CHARS):
+                    cands.append(_normalize(
+                        view.translate(
+                            {ord(c): "m" for c in _MU_CHARS})))
             if "&" in view:
                 cands.append(html.unescape(view))
             if "\\" in view:
@@ -1945,9 +2107,34 @@ def _prose_token_ok(token):
             r"|\d+(?:\.\d+)?%|[A-Za-z]\+[A-Za-z]"
             r"|\d+-\d+|\d+/\d+", t):
         return True
-    if re.fullmatch(r"[a-z]{1,4}\d+[a-z]{0,2}", t) \
-            or re.fullmatch(r"\d+[a-z]{1,3}", t):
+    if re.fullmatch(r"[A-Za-z]{1,4}\d+[A-Za-z]{0,2}", t) \
+            or re.fullmatch(r"\d+[A-Za-z]{1,3}", t):
         return True
+    # Segment compound (B-FB-R53): 2-3 segments joined
+    # by - . / , at least one digit segment and one
+    # letter segment; letter segments are upper (1-8)
+    # or Titlecase (>=3), digit segments 1-4 digits
+    # with optional 1-2 letter tail, or digit-led
+    # lowercase word segment. Lowercase-led compounds
+    # (utf-8, hunter-2) stay credential-shape.
+    if len(t) <= 16 and re.fullmatch(
+            r"[A-Za-z0-9]+(?:[-./][A-Za-z0-9]+){1,2}", t):
+        segs = re.split(r"[-./]", t)
+        def _seg_ok(seg):
+            if re.fullmatch(r"\d{1,4}[A-Za-z]{0,2}", seg):
+                return True
+            if re.fullmatch(r"[A-Z]{1,8}", seg):
+                return True
+            if re.fullmatch(r"[A-Z][a-z]{2,7}", seg):
+                return True
+            if re.fullmatch(r"\d{1,4}[a-z]{2,}", seg):
+                return True
+            return False
+        if all(_seg_ok(seg) for seg in segs) \
+                and any(c.isdigit() for c in t) \
+                and any(c.isalpha() for c in t) \
+                and not re.fullmatch(r"[a-z]+", segs[0]):
+            return True
     if re.fullmatch(
             r"https?://[A-Za-z0-9.-]+(?:/[A-Za-z0-9._~/-]*)?",
             t) and "@" not in t:
@@ -4308,3 +4495,185 @@ def test_attempt53_holdout_dimensions():
                    True, "H53-escape")
     assert not failures, failures[:20]
     assert blocked >= 150 and legal >= 100, (blocked, legal)
+
+
+# --- attempt54 matrix (7887541697 five items) ---------------
+# B-SEP-R53 skeleton separator, B-LBL-R53 glued plural,
+# B-ESC-R53 skeleton/wildcard homoglyph, B-FB-R53 comment
+# numeric + multi-placeholder, B-TEST-R53 sibling dims.
+# New SALT 32682191ccf560aec19379c876740ff8 (author-issued,
+# list named no value; disclosed in comparison table).
+_A54_SALT = "32682191ccf560aec19379c876740ff8"
+_A54_BLOCKED = (
+    [f"password{ch}hunter2x" for ch in (
+        "\u02d0", "\u02d1", "\ua71b", "\ua71c", "\u01c0",
+        "\u01c1", "\u01c2", "\u01c3", "\u2023", "\u30fb",
+        "\u05c3", "\u16ec", "\u2016", "\u2e2f", "`")]
+    + [f"{entry}{ch}hunter2x"
+       for entry in ("?sig", "SSHPASS", "--password",
+                     "Bearer", "#sig")
+       for ch in ("\u02d0", "\u2023", "`")]
+    + [f"{lab}{glue}=hunter2x"
+       for lab in ("password", "token", "api_key")
+       for glue in ("_", "__", "_ ", " _")]
+    + [f"{lab}s=hunter2x" for lab in _LABEL_COMPONENTS]
+    + [f"{lab}es=hunter2x" for lab in (
+        "clientsecret", "apisecret", "sharedsecret")]
+    + ["x_apikeys=hunter2x", "apikeys_value=hunter2x",
+       "apikeys2=hunter2x", "clientsecret2=hunter2x",
+       "pws=hunter2x", "?apikeys=hunter2x",
+       "--clientsecrets hunter2x"]
+    + ["p\u0561ssword=hunter2x", "passw\u0585rd=hunter2x",
+       "\u0561pi_key=hunter2x", "secr\u0565t=hunter2x",
+       "t\u0585ken=hunter2x", "passw\u0578rd=hunter2x",
+       "\u057d\u0565\u0581ret=hunter2x",
+       "passwor\u0564=hunter2x", "toke\u03b7=hunter2x",
+       "pass\u03c9ord=hunter2x", "a\u03c5thtoken=hunter2x",
+       "\u03bcasterkey=hunter2x", "a\u03bcthtoken=hunter2x",
+       "passw\u1c82rd=hunter2x"]
+)
+_A54_LEGAL = [
+    "password=<redacted>${API_KEY}",
+    "password={{API_KEY}}{{API_KEY}}",
+    "password=<API_KEY><API_KEY>",
+    "password=[<redacted>${API_KEY}]",
+    "password=($API_KEY)${API_KEY}",
+    "clientsecretsCount=hunter2x",
+    "apikeys_count=hunter2x",
+    "password_ hunter2x", "password_field hunter2x",
+    "password\u2022hunter2x", "password\u00b7hunter2x",
+    "password, hunter2x", "password. hunter2x",
+    "`password` hunter2x", "password: [ required ]",
+]
+_A54_COMMENT_LEGAL = [
+    "# NOTE: 3D printing guide", "# NOTE: 4K video guide",
+    "# NOTE: 5G rollout notes", "# NOTE: 2FA setup guide",
+    "# NOTE: 8K capture mode", "# NOTE: UTF-8 encoding",
+    "# NOTE: COVID-19 update", "# NOTE: SHA-256 guide",
+    "# NOTE: ISO-8601 dates", "# NOTE: 120Hz display",
+    "# NOTE: GPT-4o model", "# NOTE: TLS-1.3 handshake",
+]
+_A54_COMMENT_BLOCKED = [
+    "# NOTE: hunter2x", "# NOTE: utf-8 encoding",
+    "# NOTE: hunter-2 guide", "# password: hunter2x",
+]
+
+
+def test_attempt54_matrix_counts_and_ids():
+    from collections import Counter
+    dist = Counter()
+    for text in _A54_BLOCKED:
+        ids = _prose_ids(text)
+        assert ids, text
+        dist.update(ids)
+    for text in _A54_LEGAL:
+        assert _prose_ids(text) == set(), (
+            text, _prose_ids(text))
+    for text in _A54_COMMENT_LEGAL:
+        assert _comment_ids(text) == set(), (
+            text, _comment_ids(text))
+    for text in _A54_COMMENT_BLOCKED:
+        assert _comment_ids(text), text
+    # Category-generated separator siblings: Lm/Lo name
+    # prototypes and non-canonical Po, drawn by Unicode
+    # category/name, not by guard table.
+    proto = [chr(cp) for cp in range(0x100, 0x10000)
+             if unicodedata.category(chr(cp)) in ("Lm", "Lo")
+             and any(kw in unicodedata.name(chr(cp), "")
+                     for kw in ("COLON", "ARROW", "CLICK",
+                                "EXCLAMATION"))]
+    assert len(proto) >= 10, proto
+    for ch in proto[::3]:
+        assert _prose_ids(f"password{ch}hunter2x"), hex(ord(ch))
+        dist["LBL-04"] += 1
+    pos = [chr(cp) for cp in range(0x2000, 0x3100)
+           if unicodedata.category(chr(cp)) == "Po"
+           and chr(cp) not in _WEAK_CANONICAL
+           and cp not in (0x3002, 0xFF0E, 0x2024, 0xFF61)]
+    assert len(pos) >= 20
+    for ch in pos[::5]:
+        assert _prose_ids(f"password{ch}hunter2x"), hex(ord(ch))
+        dist["LBL-04"] += 1
+    # Parsed homoglyph + glued plural share judgement.
+    assert _parsed_string_ids(
+        "p\u0561ssword", "hunter2x")
+    assert _parsed_string_ids("clientsecrets", "hunter2x")
+    assert dist["LBL-04"] >= 60, dist
+    assert dist["STR-06"] >= 2, dist
+    assert len(_A54_BLOCKED) >= 70
+
+
+def test_attempt54_holdout_dimensions():
+    # SALT-seeded, seen from attempt53+54 matrices.
+    rng = _random.Random(int(_A54_SALT[:16], 16) ^ 0xA54)
+    seen = {(t, True) for t in _A53_BLOCKED + _A54_BLOCKED}
+    seen |= {(t, False) for t in _A53_LEGAL + _A54_LEGAL}
+    blocked = legal = 0
+    failures = []
+
+    def expect(text, should, family, comment=False):
+        nonlocal blocked, legal
+        if (text, should) in seen:
+            return
+        seen.add((text, should))
+        ids = _comment_ids(text) if comment \
+            else _prose_ids(text)
+        if should:
+            blocked += 1
+            if not ids:
+                failures.append((family, text))
+        else:
+            legal += 1
+            if ids:
+                failures.append((family, text, ids))
+
+    letters = "abcdefghijklmnopqrstuvwxyz"
+    tok = lambda: "".join(
+        rng.choice(letters) for _ in range(6)) + \
+        rng.choice("0123456789") + "x"
+    # Glued plural x entry, metadata legal pair.
+    for _ in range(40):
+        lab = rng.choice(list(_LABEL_COMPONENTS))
+        entry = rng.choice(["", "?", "--", "x_"])
+        expect(f"{entry}{lab}s={tok()}", True, "H54-glued-plural")
+        expect(f"{lab}sCount={tok()}", False, "H54-plural-legal")
+    # Separator category x entry cross.
+    seps = ["\u02d0", "\ua71b", "\u01c1", "\u2023",
+            "\u30fb", "`", "_=", "__="]
+    for _ in range(40):
+        entry = rng.choice([
+            "password", "token", "?sig", "SSHPASS",
+            "--password", "Bearer"])
+        expect(f"{entry}{rng.choice(seps)}{tok()}",
+               True, "H54-sep-entry")
+    # Homoglyph scripts: substitute one label letter
+    # with a non-ASCII letter from several scripts.
+    scripts = ["\u0561", "\u03b7", "\u0430", "\u0585",
+               "\u03c9", "\u0565"]
+    for _ in range(40):
+        lab = rng.choice(["password", "secret", "token",
+                          "apikey"])
+        i = rng.randrange(len(lab))
+        mut = lab[:i] + rng.choice(scripts) + lab[i + 1:]
+        expect(f"{mut}={tok()}", True, "H54-homoglyph")
+    # Multi-placeholder legal, smuggled suffix blocked.
+    phs = ["${API_KEY}", "{{API_KEY}}", "<API_KEY>",
+           "$API_KEY", "<redacted>"]
+    for _ in range(40):
+        a, b = rng.choice(phs), rng.choice(phs)
+        expect(f"password={a}{b}", False, "H54-multi-ph")
+        expect(f"password={a}{b}{tok()}", True,
+               "H54-multi-ph-smuggle")
+    # Comment numeric-letter structural generation.
+    for _ in range(40):
+        form = rng.choice([
+            f"{rng.randint(2,9)}{rng.choice(['D','K','G'])}",
+            f"{rng.choice(['UTF','SHA','ISO','AES'])}-"
+            f"{rng.choice([8,16,256,8601])}",
+            f"{rng.randint(60,240)}Hz"])
+        expect(f"# NOTE: {form} guide ready", False,
+               "H54-comment-numeric", comment=True)
+        expect(f"# NOTE: {tok()} guide ready", True,
+               "H54-comment-blocked", comment=True)
+    assert not failures, failures[:20]
+    assert blocked >= 120 and legal >= 80, (blocked, legal)
