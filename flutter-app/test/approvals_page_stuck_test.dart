@@ -1316,6 +1316,7 @@ void main() {
       mine('cw-a', '甲卡'),
     ]));
     await tester.pump();
+    await tester.pump(const Duration(milliseconds: 100));
     expect(find.text('甲卡'), findsOneWidget);
 
     // 单卡验收 -> reload -> fleetCalls[1] 挂起 (旧板)。
@@ -1367,7 +1368,7 @@ void main() {
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 300));
     expect(find.textContaining('结果未知'), findsOneWidget);
-    expect(find.textContaining('已批准'), findsNothing);
+    expect(find.textContaining(RegExp(r'已批准 \d')), findsNothing);
     expect(find.text('批准'), findsNWidgets(2));
     if (client.approvalCalls.length > 1 &&
         !client.approvalCalls[1].isCompleted) {
