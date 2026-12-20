@@ -629,6 +629,8 @@ def _is_placeholder(value):
         return True
     if re.fullmatch(r"\$\{[A-Z_][A-Z0-9_]{0,63}\}", value):
         return True
+    if re.fullmatch(r"\{\{[A-Z_][A-Z0-9_]{0,63}\}\}", value):
+        return True
     if (1 < len(value) <= 120 and value.startswith("<")
             and value.endswith(">") and "<" not in value[1:-1]
             and ">" not in value[1:-1]
@@ -664,10 +666,20 @@ def _placeholder_inner_ids(text):
 _WRAP_OPEN = "([{\"'`"
 _WRAP_CLOSE = ")]}>\"'`"
 _GLUE_RE = re.compile(r"[_\-./ \t]+")
+# B-SEP-R51: operator-run grammar, single definition.
+# Operator chars [:=|;~<>&!+\-*/%^] plus arrow block
+# (U+2190-21FF, U+2794/279C/27A1); a maximal run (wrap
+# chars may interleave) containing a strong char
+# (:=|;~<>&! or arrow) is a separator. Weak-only runs
+# (+-*/%^, e.g. password-hunter2x glue) never bind.
+_OP_CHARS = r":=|;~<>&!+\-*/%^\u2190-\u21ff\u2794\u279c\u27a1\u27f0-\u27ff\u2900-\u297f\u2b00-\u2bff"
+_OP_STRONG = r":=|;~<>&!^*%\u2190-\u21ff\u2794\u279c\u27a1\u27f0-\u27ff\u2900-\u297f\u2b00-\u2bff"
 _SEP_STRONG = (
     r"[\]\)\}>\"'`]*\s*"
-    r"(?:(?:->|=>|~>|;>|<->|<=|>=|!=|<>|&&|>>|<<|"
-    r"\u2192|\u21d2|:=|::|[:=|;~<>])\s*)+")
+    r"(?:[\[\](){}\"'`]*[" + _OP_CHARS + r"])*"
+    r"[\[\](){}\"'`]*[" + _OP_STRONG + r"]"
+    r"(?:[\[\](){}\"'`]*[" + _OP_STRONG + r"])*"
+    r"[\[\](){}\"'`]*\s*")
 _SEP_WEAK = (
     r"[\]\)\}>\"'`]*"
     r"(?:\s+[-\u2014\u2013]\s*|\s*[-\u2014\u2013]\s+)")
@@ -682,6 +694,7 @@ _SEP_IS = (
 _SEP_SPACE = r"[\]\)\}>\"'`]*\s+"
 _PLACEHOLDER_PREFIX_RE = re.compile(
     r"(\$\{[A-Z_][A-Z0-9_]{0,63}\}"
+    r"|\{\{[A-Z_][A-Z0-9_]{0,63}\}\}"
     r"|\$[A-Z_][A-Z0-9_]{0,63}"
     r"|<[^<>]{1,120}>|redacted|placeholder)")
 
@@ -813,7 +826,9 @@ def _strong_ids(text, depth=0):
             continue
         pair = f"{m.group(1)} {token}".lower()
         if pair in ("basic authentication",
-                    "basic authorization"):
+                    "basic authorization",
+                    "bearer authentication",
+                    "bearer authorization"):
             continue
         if _value_shape(token):
             ids.add("STR-04")
@@ -823,8 +838,8 @@ def _strong_ids(text, depth=0):
     ):
         if not m.group(2) and not m.group(3):
             continue
-        token = _clean_value(
-            m.group(3).lstrip("=|:>;~"))
+        token = _clean_value(re.sub(
+            r"^[" + _OP_CHARS + r"]+", "", m.group(3)))
         if _is_placeholder(token):
             continue
         if token.lower().startswith(
@@ -843,21 +858,29 @@ def _strong_ids(text, depth=0):
                 or any(c in "~+/=-" for c in core)
                 or len(core) >= 12):
             ids.add("STR-04")
-    # STR-05 (B-STR05-R48): userinfo is scheme-independent
-    # and the slash run after the scheme folds; an empty
-    # user with a password still rejects.
+    # STR-05 (B-STR05-R51): single authority grammar.
+    # Prefix: scheme: + slash run (special scheme
+    # {http,https,ws,wss,ftp} run >=0, non-special >=1)
+    # or a mixed slash run >=2. Userinfo: user? then a
+    # separator run (colon/backslash/slash) then pass
+    # then an optional separator run then @. No
+    # separator before @ (//user@host) stays legal;
+    # non-special zero-slash stays a known limitation.
     if re.search(
-        r"(?i)\b[a-z][a-z0-9+.-]*:[/\\]+[^/\\\s@\"']*"
-        r":[^/\\\s@\"']+@",
+        r"(?i)(?:(?<![A-Za-z0-9+.-])"
+        r"(?:https?|wss?|ftp):(?:[/\\]{2,}|(?![/\\]))"
+        r"|(?<![A-Za-z0-9+.-])[a-z][a-z0-9+.-]*:[/\\]{2,}"
+        r"|(?<![/\\])[/\\]{2,})"
+        r"[^/\\:\s@\"']*[:/\\]*[:\\][:/\\]*"
+        r"[^/\\:\s@\"']+[:/\\]*@",
         text,
     ) or re.search(
-        # Authority userinfo with backslash separator is
-        # the colon form's sibling (Nexus glm-5p3);
-        # percent views fold %5C into this shape.
-        r"(?i)(?:\b[a-z][a-z0-9+.-]*:[/\\]+|//|\\\\)"
-        r"[^/\\\s@\"']+\\+[^/\\\s@\"']+@"
-        r"|\b[a-z][a-z0-9+.-]*:(?://\\+|\\\\\\+)"
-        r"[^/\\\s@\"']+@",
+        # Single-slash scheme form: user must be
+        # non-empty so https:\\user@host cannot split
+        # its slash run into prefix + separator.
+        r"(?i)(?<![A-Za-z0-9+.-])[a-z][a-z0-9+.-]*:[/\\]"
+        r"(?:[^/\\:\s@\"']+[:\\]|:)"
+        r"[^/\\:\s@\"']+[:/\\]*@",
         text,
     ):
         ids.add("STR-05")
@@ -1079,9 +1102,10 @@ def _pwd_path_legal(candidate, token):
     """Bare pwd is also the working-directory name: a
     digit-free alpha path value stays legal, carrier
     forms (pwdValue/PWD_VALUE) never use this."""
+    seg = r"\.?[A-Za-z]+(?:[-._][A-Za-z]+)*"
     return _components(candidate) == ["pwd"] and bool(
-        re.fullmatch(r"(?:/|~/)[A-Za-z]+(?:/[A-Za-z]+)*",
-                     token))
+        re.fullmatch(r"(?:/|~/)" + seg + r"(?:/" + seg
+                     + r")*/?", token))
 
 
 def _label_of(key):
@@ -1113,8 +1137,12 @@ _LABEL_COMPONENTS = {
     "setcookie": ("set", "cookie"),
 }
 
+# B-LBL-R51: label scan boundary single definition --
+# ident start set [A-Za-z0-9_] (so _pwd/9pwd bind),
+# previous char must not be alnum/underscore, same at
+# binding/CLI/query/fragment/comment entries.
 _IDENT_RE = re.compile(
-    r"[A-Za-z][A-Za-z0-9]*"
+    r"[A-Za-z0-9_][A-Za-z0-9]*"
     r"(?:[_\-./ \t]+[A-Za-z0-9]+){0,6}")
 _VALUE_RE = re.compile(r"[^\s,;|]+")
 
@@ -1130,16 +1158,53 @@ def _bound_span(rest, allow_space=False, terminators=None):
              (_SEP_WEAK, True)]
     if allow_space:
         tiers.append((_SEP_SPACE, False))
+    # Placeholder-first (B-FB-R51): judge the raw token
+    # before the operator run can eat its opening < or
+    # wrap stripping breaks {{NAME}}/${NAME}.
+    pm = re.match(
+        r"[\]\)\}>\"'`]*\s*"
+        r"(?:[" + _OP_CHARS.replace("<", "").replace(">", "")
+        + r"]*[" + _OP_STRONG.replace("<", "").replace(">", "")
+        + r"][" + _OP_CHARS.replace("<", "").replace(">", "")
+        + r"]*\s*)?"
+        r"[([{\"'`]*\s*"
+        r"(\$\{[A-Z_][A-Z0-9_]{0,63}\}"
+        r"|\{\{[A-Z_][A-Z0-9_]{0,63}\}\}"
+        r"|\$[A-Z_][A-Z0-9_]{0,63}"
+        r"|<[^<>]{1,120}>)", rest)
+    if pm and (allow_space or any(
+            c in rest[:pm.start(1)]
+            for c in ":=|;~<>&!")):
+        return (pm.group(1), False, pm.start(1), pm.end(1))
     value_re = _VALUE_RE if terminators is None else re.compile(
         r"[^\s" + re.escape(terminators) + r"]+")
     for pattern, strict in tiers:
         sep = re.match(pattern, rest, re.I)
         if not sep:
             continue
-        vm = value_re.match(rest[sep.end():])
+        tail = rest[sep.end():]
+        # Placeholder judgement on the raw token before
+        # wrap stripping (B-FB-R51): an opening wrap
+        # (quote/bracket) may precede it, and the
+        # separator run must not eat a placeholder's <.
+        pm = re.match(
+            r"[ \t]*[([{\"'`]*[ \t]*"
+            r"(\$\{[A-Z_][A-Z0-9_]{0,63}\}"
+            r"|\{\{[A-Z_][A-Z0-9_]{0,63}\}\}"
+            r"|\$[A-Z_][A-Z0-9_]{0,63}"
+            r"|<[^<>]{1,120}>)", tail)
+        if pm and pattern is _SEP_STRONG:
+            return (pm.group(1), strict,
+                    sep.end() + pm.start(1),
+                    sep.end() + pm.end(1))
+        # Value wrap (quote/bracket token) strips
+        # symmetrically before value-shape judgement.
+        skip = re.match(r"[ \t]*[([{\"'`]+[ \t]*", tail)
+        start = sep.end() + (skip.end() if skip else 0)
+        vm = value_re.match(rest[start:])
         if vm:
-            return (vm.group(0), strict, sep.end(),
-                    sep.end() + vm.end())
+            return (vm.group(0), strict, start,
+                    start + vm.end())
     return None
 
 
@@ -1170,7 +1235,7 @@ def _binding_ids(text):
                         for c in label):
         return ids
     for start in range(len(text)):
-        if not text[start].isalpha():
+        if not (text[start].isalnum() or text[start] == "_"):
             continue
         if start and (text[start - 1].isalnum()
                       or text[start - 1] == "_"):
@@ -1226,7 +1291,7 @@ def _binding_ids(text):
     # CLI entry: same components, same separator grammar
     # (space tier opted in), same clean value.
     for m in re.finditer(
-            r"--?([A-Za-z](?:[A-Za-z0-9_\-./]*[A-Za-z0-9])?)", text):
+            r"--?([A-Za-z0-9_](?:[A-Za-z0-9_\-./]*[A-Za-z0-9])?)", text):
         if not _label_match(_components(m.group(1)), _LABELS):
             continue
         bound = _bound_value(text[m.end():], allow_space=True)
@@ -1240,7 +1305,7 @@ def _binding_ids(text):
     # Query + fragment entry: ? & ; | # delimiters, same
     # separator grammar, query value terminators.
     for m in re.finditer(
-            r"[?&#;|]([A-Za-z](?:[A-Za-z0-9_\-./]*[A-Za-z0-9])?)", text):
+            r"[?&#;|]([A-Za-z0-9_](?:[A-Za-z0-9_\-./]*[A-Za-z0-9])?)", text):
         if not _label_match(_components(m.group(1)),
                             _QUERY_LABELS | _LABELS):
             continue
@@ -1577,6 +1642,31 @@ def _schema_ids(name, data):
     return ids
 
 
+def _prose_token_ok(token):
+    """Comment prose token whitelist (B-FB-R51): word,
+    hyphen word, env identifier, number, date, version,
+    no-userinfo URL; wrap strips symmetrically."""
+    t = token.strip(_WRAP_OPEN + _WRAP_CLOSE).rstrip(".,;:!?")
+    t = t.strip(_WRAP_OPEN + _WRAP_CLOSE)
+    if not t:
+        return True
+    if re.fullmatch(r"[A-Za-z]+(?:[-'][A-Za-z]+)*", t):
+        return True
+    if _ENV_NAME_RE.fullmatch(t):
+        return True
+    if re.fullmatch(r"\d+", t):
+        return True
+    if re.fullmatch(r"\d{4}-\d{2}-\d{2}", t):
+        return True
+    if re.fullmatch(r"v\d+(?:\.\d+)*|\d+(?:\.\d+)+", t):
+        return True
+    if re.fullmatch(
+            r"https?://[A-Za-z0-9.-]+(?:/[A-Za-z0-9._~/-]*)?",
+            t) and "@" not in t:
+        return True
+    return False
+
+
 def _comment_ids(line, pinned_bearer=False):
     ids = _prose_ids(line)
     body = line.lstrip("# ").strip()
@@ -1584,12 +1674,16 @@ def _comment_ids(line, pinned_bearer=False):
         'bearer_token_env_var = "OCTOPUS_CODEX_AGENT_KEY"'
     ):
         return ids - {"LBL-04", "FMT-TOML-04"}
-    # Comment assignment (N5 + B-CMT-R48): the first
-    # token's strict value shape rejects regardless of
-    # tail shape; only the header three-part exemption
-    # and capitalised prose sentences stay legal. Name
-    # grammar covers dotted and digit-led names, and the
-    # separator is the shared grammar.
+    # Comment grammar single pipeline (B-FB-R51): prose
+    # token whitelist under an upper/titlecase heading
+    # stays legal; env names trigger only in assignment
+    # form; placeholder judged on the raw token; an
+    # assignment separator (=/->/=>/:=) is itself
+    # assignment form and a non-word-case first token
+    # judges by value shape. True assignments reject.
+    if body.startswith(("http://", "https://")) \
+            and _prose_token_ok(body):
+        return ids
     for view in _views(body):
         m = re.match(
             r"^[" + re.escape(_WRAP_OPEN) + r"]*"
@@ -1600,9 +1694,17 @@ def _comment_ids(line, pinned_bearer=False):
         if not span:
             continue
         name = m.group(1)
+        sep_text = view[m.end():m.end() + span[2]]
         rest = view[m.end() + span[2]:].strip()
         tokens = rest.split()
-        first = _clean_value(tokens[0]) if tokens else ""
+        if not tokens:
+            continue
+        raw_first = tokens[0].rstrip(".,;:!?")
+        first = _clean_value(tokens[0])
+        if _is_placeholder(raw_first) or _is_placeholder(first):
+            continue
+        if _pwd_path_legal(name, first):
+            continue
         header = bool(re.fullmatch(
             r"[A-Za-z]+(?:-[A-Za-z0-9]+)+", name)) and bool(
             re.fullmatch(
@@ -1610,35 +1712,51 @@ def _comment_ids(line, pinned_bearer=False):
                 first)) and len(tokens) > 1
         if header:
             continue
-        single = bool(re.fullmatch(
-            r"(?:\"[^\"]*\"|'[^']*'|`[^`]*`|[^\s]+)",
-            rest))
+        assignment = bool(re.search(
+            r"=|->|=>|:=", sep_text))
+        single = len(tokens) == 1
         first_strong = bool(first) and (
             any(c.isdigit() for c in first)
             or any(c in "._~+/=-" for c in first.strip(
                 "._~+/=-"))
             or (first.isalpha() and len(first) >= 12))
-        # B-FB-R49: env-name shape alone never triggers;
-        # a prose sentence (heading name or capitalised /
-        # all-caps first word, ordinary alpha words, no
-        # strong first token, no credential label) is
-        # legal. All-lower assignment prose under a
-        # lower-case name ("# note: fill locally") and
-        # strong first tokens stay blocked.
-        prose_sentence = (
-            len(tokens) > 1 and not first_strong
+        # Non-word-case first token (mixed case beyond a
+        # titlecase head) is value shape in any bound form.
+        mixed = bool(re.fullmatch(r"[A-Za-z]+", first)) \
+            and len(first) >= 8 and any(
+                c.isupper() for c in first[1:]) and any(
+                c.islower() for c in first)
+        heading = name.isupper() or bool(
+            re.fullmatch(r"[A-Z][a-z]+", name))
+        prose = (
+            not assignment and heading
             and not _label_of(name)
-            and all(re.fullmatch(
-                r"[A-Za-z]+(?:'[A-Za-z]+)?[.,;:!?]?", t)
+            and all(_prose_token_ok(t) for t in tokens)
+            and not any(
+                t.isalpha() and len(t) >= 12
+                and (t.islower() or t.isupper())
                 for t in tokens)
-            and (name.isupper()
-                 or tokens[0][:1].isupper())
-            and "=" not in view[m.end():m.end() + span[2]])
-        if prose_sentence:
+            and not mixed)
+        if prose:
             continue
-        if _label_of(name) or _ENV_NAME_RE.fullmatch(name) \
-                or first_strong \
-                or (single and _value_shape(first)) \
+        if mixed or (first.isalpha() and len(first) >= 8
+                     and first.istitle() and not heading):
+            ids.add("FMT-TOML-04")
+            continue
+        if _label_of(name):
+            if _value_shape(first):
+                ids.add("FMT-TOML-04")
+            continue
+        if assignment:
+            if first_strong or mixed or (
+                    _value_shape(first) and not (
+                        first.isalpha() and first.istitle())) or (
+                    len(tokens) >= 2 and all(
+                        t.isalpha() and t.islower()
+                        for t in tokens)):
+                ids.add("FMT-TOML-04")
+            continue
+        if first_strong or (single and _value_shape(first)) \
                 or (len(tokens) >= 2 and all(
                     t.isalpha() and t.islower()
                     for t in tokens)):
@@ -2002,7 +2120,7 @@ def test_root_gitignore_covers_dotenv():
 
 
 # --- Gate matrix (attempt46) ----------------------------------
-_SALT = "9096dd660513ff55a4778aa13d747653"
+_SALT = "a4527849c4a45c3a86a13ed4871b1938"
 _SEED = _hashlib.sha256(
     (_SALT + ":312-format-holdout-v1").encode()
 ).hexdigest()
@@ -2230,11 +2348,11 @@ def test_link_checks(tmp_path=None):
 
 
 def test_salt_holdout_format_families():
-    # SALT rotates per fix list; current 9096dd66... (7885223389)
-    # (attempt48 FAIL); old seed retired.
+    # SALT rotates per fix list; current a4527849...
+    # (7885864650 attempt51 FAIL); old seed retired.
     assert _SEED == (
-        "237e248a79db1beea1d1f50355de690e94f213d98c34bcc1b"
-        "70f4453c79ed91a")
+        "f6f27a47fd119873800d0ebd66b46e2f81faeed983af850f0"
+        "38bb5319e5d0753")
     rng = _random.Random(int(_SEED[:16], 16))
     blocked = legal = 0
     failures = []
@@ -3110,7 +3228,7 @@ def test_attempt50_holdout_separator_entry_combos():
         tok = "".join(rng.choice(letters) for _ in range(6)) \
             + rng.choice("0123456789") + "x"
         expect(entry.format(sep=sep, tok=tok), True)
-    for _ in range(24):
+    for _ in range(36):
         sep = rng.choice(_A50_SEPS)
         entry = rng.choice([
             "password{sep}${{OCTOPUS_KEY}}",
@@ -3292,3 +3410,164 @@ def test_attempt51_holdout_dimensions():
         expect(text, False, "H51-prose", comment=True)
     assert not failures, failures
     assert blocked >= 60 and legal >= 25, (blocked, legal)
+
+
+# --- attempt52 matrix (7885864650 five items) ---------------
+# B-SEP operator-run grammar, B-LBL ident boundary,
+# B-STR05 authority grammar, B-FB comment prose pipeline,
+# B-TEST new SALT a4527849... seen seeded from matrix.
+_A52_OPS = ["&", "!", "-=", "+=", "*=", "/=", "%=", "^=",
+            "&=", "-->", "&;", "➔", "⟶", "⟹", "↔", "⇔",
+            "↦", "←", "⇐", "➡", ":];", ":};", ";];", ":);"]
+_A52_BLOCKED = (
+    [f"password{op}hunter2x" for op in _A52_OPS]
+    + [f"Bearer{op}Abc12345x" for op in _A52_OPS[:12]]
+    + [f"Basic{op}Abc12345x" for op in _A52_OPS[:12]]
+    + [f"--password{op}hunter2x" for op in _A52_OPS[:12]]
+    + [f"?sig{op}hunter2x" for op in _A52_OPS[:12]]
+    + [f"#sig{op}hunter2x" for op in _A52_OPS[:12]]
+    + [f"SSHPASS{op}hunter2x" for op in _A52_OPS[:12]]
+    + ["password%26hunter2x", "password%21hunter2x",
+       "password: [ hunter2x ]", "password: ( hunter2x )",
+       "?sig&&&hunter2x", "?sig;&hunter2x", "?sig~&hunter2x",
+       '?sig="hunter2x"', "?sig='hunter2x'",
+       "_pwd=hunter2x", "9pwd=hunter2x", "_password=hunter2x",
+       "_api_key=hunter2x", "--_pwd=hunter2x",
+       "?_pwd=hunter2x", "#_pwd=hunter2x",
+       "//user:pass@host", "\\\\user:pass@host",
+       "/\\user:pass@host", "\\/user:pass@host",
+       "//:pass@host", "https:user:pass@host",
+       "http:user:pass@host", "ws:user:pass@host",
+       "wss:user:pass@host", "ftp:user:pass@host",
+       "https://user:pass1234\\@host",
+       "https://user:pass1234\\\\@host",
+       "https://user:pass1234/@host",
+       "https://user:\\pass1234@host",
+       "pwd=/home/user123/app"]
+)
+_A52_LEGAL = [
+    "pwd=/home/user/my-app", "pwd=/home/user/",
+    "pwd=/home/user/file.txt", "pwd=/home/user/.config",
+    "pwd=~/my-project", "//user@host",
+    "https://user@example.com", "C:\\Users\\example\\file.txt",
+    "password: <your-password>", "<API_KEY>",
+    "<your_api_key>", "<REPLACE_ME>", "<hunter2x>",
+    'password = "<your-password>"',
+    "password: {{API_KEY}}", "password: required",
+    "password-hunter2x", "tokenCount=hunter2x",
+]
+_A52_COMMENT_LEGAL = [
+    "# NOTE: See docs v2", "# TODO: Fix bug 123",
+    "# NOTE: Updated 2026-12-20",
+    "# NOTE: See https://example.com/docs",
+    "# NOTE: See docs (v2)",
+    "# NOTE: International docs are ready",
+    "# Note: see docs", "# Todo: update this later",
+    "# FOO is ready",
+    "# NOTE: OCTOPUS_CODEX_AGENT_KEY is set",
+    "# password: ${OCTOPUS_KEY}", "# FOO = ${BAR}",
+    "# password: required", "# pwd: /home/user",
+]
+_A52_COMMENT_BLOCKED = [
+    "# foo = Abcdefghij extra", "# foo -> Abcdefghij extra",
+    "# foo: aBcDeFgHiJ extra", "# api_key: hunter2x",
+    "# NOTE: hunter2x",
+]
+
+
+def test_attempt52_matrix_counts_and_ids():
+    from collections import Counter
+    dist = Counter()
+    for text in _A52_BLOCKED:
+        ids = _prose_ids(text)
+        assert ids, text
+        dist.update(ids)
+    for text in _A52_LEGAL:
+        assert _prose_ids(text) == set(), (
+            text, _prose_ids(text))
+    # Bearer/Basic descriptive pair symmetric.
+    for text in ("Bearer authentication",
+                 "Bearer: authentication",
+                 "Basic authentication",
+                 "Basic: authentication"):
+        assert _prose_ids(text) == set(), text
+    for text in _A52_COMMENT_LEGAL:
+        assert _comment_ids(text) == set(), (
+            text, _comment_ids(text))
+    for text in _A52_COMMENT_BLOCKED:
+        assert "FMT-TOML-04" in _comment_ids(text), text
+        dist["FMT-TOML-04"] += 1
+    # ID distribution assertions补 50/51/52 families.
+    assert dist["LBL-04"] >= 40, dist
+    assert dist["STR-05"] >= 10, dist
+    assert dist["STR-04"] >= 10, dist
+    assert dist["LBL-02"] >= 5, dist
+    assert len(_A52_BLOCKED) >= 100
+    assert len(_A52_LEGAL) + len(_A52_COMMENT_LEGAL) >= 30
+
+
+def test_attempt52_holdout_dimensions():
+    # Seen seeded from the matrix itself (true dedup,
+    # B-TEST-R51): holdout samples never repeat a
+    # matrix string, dimensions cover operator runs,
+    # arrows, wrap interleave, label prefixes,
+    # authority forms, comment prose/placeholder, and
+    # fragment/Basic entries.
+    rng = _random.Random(int(_SEED[:16], 16) ^ 0xA52)
+    seen = {(t, True) for t in _A52_BLOCKED}
+    seen |= {(t, False) for t in _A52_LEGAL}
+    seen |= {(t, False) for t in _A52_COMMENT_LEGAL}
+    seen |= {(t, True) for t in _A52_COMMENT_BLOCKED}
+    blocked = legal = 0
+    failures = []
+
+    def expect(text, should, family, comment=False):
+        nonlocal blocked, legal
+        if (text, should) in seen:
+            return
+        seen.add((text, should))
+        ids = _comment_ids(text) if comment \
+            else _prose_ids(text)
+        if should:
+            blocked += 1
+            if not ids:
+                failures.append((family, text))
+        else:
+            legal += 1
+            if ids:
+                failures.append((family, text, ids))
+
+    letters = "abcdefghijklmnopqrstuvwxyz"
+    tok = lambda: "".join(
+        rng.choice(letters) for _ in range(6)) + \
+        rng.choice("0123456789") + "x"
+    for _ in range(60):
+        op = rng.choice(_A52_OPS)
+        entry = rng.choice([
+            "password{op}{tok}", "Bearer{op}Abc{tok}",
+            "Basic{op}Abc{tok}", "--password{op}{tok}",
+            "?sig{op}{tok}", "#sig{op}{tok}",
+            "#jwt{op}{tok}", "SSHPASS{op}{tok}",
+            "_token{op}{tok}", "9secret{op}{tok}"])
+        expect(entry.format(op=op, tok=tok()),
+               True, "H52-entry")
+    for scheme in ("https", "http", "ws", "wss", "ftp"):
+        expect(f"{scheme}:user:{tok()}@h.example/",
+               True, "H52-authority")
+        expect(f"//user:{tok()}@h.example/",
+               True, "H52-authority")
+    for text in ("# NOTE: See the guide v3",
+                 "# Todo: check docs later",
+                 "# WARNING: Read docs first"):
+        expect(text, False, "H52-prose", comment=True)
+    for _ in range(40):
+        op = rng.choice(_A52_OPS)
+        entry = rng.choice([
+            "password{op}${{OCTOPUS_KEY}}",
+            "Basic{op}${{OCTOPUS_KEY}}",
+            "#sig{op}${{OCTOPUS_KEY}}",
+            "tokenCount{op}{tok}"])
+        expect(entry.format(op=op, tok=tok()),
+               False, "H52-legal")
+    assert not failures, failures
+    assert blocked >= 60 and legal >= 30, (blocked, legal)
