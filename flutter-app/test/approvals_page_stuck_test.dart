@@ -30,7 +30,7 @@ class _SlowAgentsClient extends ApiClient {
   bool decided = false;
 
   @override
-  Future<List<Approval>> listApprovals({String? status, int limit = 200}) async => <Approval>[
+  Future<List<Approval>> listApprovals({String? status, int limit = 200, int offset = 0}) async => <Approval>[
         decided
             ? Approval(
                 approvalId: 'ap-1',
@@ -64,7 +64,7 @@ class _TimeoutClient extends ApiClient {
   _TimeoutClient() : super(authStore: AuthStore());
 
   @override
-  Future<List<Approval>> listApprovals({String? status, int limit = 200}) async =>
+  Future<List<Approval>> listApprovals({String? status, int limit = 200, int offset = 0}) async =>
       throw ApiException.timeout();
 
   @override
@@ -107,9 +107,10 @@ class _ScriptedClient extends ApiClient {
   int revokeCalls = 0;
 
   @override
-  Future<List<Approval>> listApprovals({String? status, int limit = 200}) {
+  Future<List<Approval>> listApprovals({String? status, int limit = 200, int offset = 0}) {
     // Page fetches pending then recent; scripted tests drive one load
     // generation, so both calls share the generation completer.
+    if (offset > 0) return Future<List<Approval>>.value(<Approval>[]);
     if (status == null && approvalCalls.isNotEmpty) {
       return approvalCalls.last.future;
     }

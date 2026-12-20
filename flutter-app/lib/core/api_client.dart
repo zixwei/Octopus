@@ -1032,10 +1032,10 @@ class ApiClient {
   }
 
   /// 类型化接口: 审批与预算。
-  Future<List<Approval>> listApprovals({String? status, int limit = 200}) async {
+  Future<List<Approval>> listApprovals({String? status, int limit = 200, int offset = 0}) async {
     final String q = status == null
-        ? '?limit=$limit'
-        : '?status=${Uri.encodeQueryComponent(status)}&limit=$limit';
+        ? '?limit=$limit&offset=$offset'
+        : '?status=${Uri.encodeQueryComponent(status)}&limit=$limit&offset=$offset';
     final List<dynamic> data = await getList('/approvals$q');
     return data
         .map((dynamic item) => Approval.fromJson(asJsonMap(item)))

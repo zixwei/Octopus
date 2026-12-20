@@ -2589,12 +2589,13 @@ def create_batch(body: BatchTaskIn, auth=Depends(require_task_auth)):
 def _is_task_participant(task: dict, agent_id: str, messages=None) -> bool:
     """#qela9z/#axb1ea: an agent takes part in a task as its assignee,
     its creator, or the sender/recipient of one of its messages."""
+    # Group chat tasks: current members only. Removed members lose
+    # read/reply even as assignee or past message party; current
+    # members may read and reply on any copy (Cue 403, 2026-12-20).
+    if db.is_group_chat_task(task["task_id"]):
+        return (agent_id == task["agent_id"]
+                or db.is_group_chat_task_member(task["task_id"], agent_id))
     if agent_id in (task["agent_id"], task.get("created_by_agent_id")):
-        return True
-    # Group chat tasks: every current member of the chat may read and
-    # reply, not only the assignee the relay copy was created for
-    # (Cue 403 on group comm test, 2026-12-20).
-    if db.is_group_chat_task_member(task["task_id"], agent_id):
         return True
     if messages is None:
         messages = bus.list_for_task(task["task_id"])

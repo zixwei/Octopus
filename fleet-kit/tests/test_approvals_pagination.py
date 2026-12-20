@@ -64,3 +64,30 @@ def test_group_member_participant_matrix():
     assert storage.is_group_chat_task_member("task1", "gone") is False
     assert storage.is_group_chat_task_member("task1", "stranger") is False
     assert storage.is_group_chat_task_member("other", "cue") is False
+
+
+def test_group_member_list_search_and_removed_denied():
+    with storage.connect() as conn:
+        conn.execute(
+            "INSERT INTO tasks (task_id, tenant_id, agent_id, title, status,"
+            " created_at, updated_at) VALUES ('task1','t-lag','guse',"
+            "'grouphello','pending','2026-01-01','2026-01-01')")
+        conn.execute(
+            "INSERT INTO group_chats (chat_id, tenant_id, name,"
+            " client_idempotency_key, created_at, updated_at) VALUES"
+            " ('gc1','t-lag','g','k1','2026-01-01','2026-01-01')")
+        for agent, status in [("cue", "member"), ("gone", "removed")]:
+            conn.execute(
+                "INSERT INTO group_chat_members (chat_id, agent_id, status,"
+                " added_at) VALUES ('gc1',?,?,'2026-01-01')", (agent, status))
+        conn.execute(
+            "INSERT INTO group_chat_tasks (chat_id, task_id, agent_id, kind,"
+            " created_at) VALUES ('gc1','task1','guse','relay','2026-01-01')")
+        conn.commit()
+    assert [t["task_id"] for t in storage.list_tasks(
+        "t-lag", participant_agent_id="cue")] == ["task1"]
+    assert storage.list_tasks("t-lag", participant_agent_id="gone") == []
+    assert [t["task_id"] for t in storage.search_tasks(
+        "t-lag", "%grouphello%", participant_agent_id="cue")] == ["task1"]
+    assert storage.search_tasks(
+        "t-lag", "%grouphello%", participant_agent_id="gone") == []

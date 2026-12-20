@@ -107,7 +107,7 @@ class _FakeApiClient extends ApiClient {
       ];
 
   @override
-  Future<List<Approval>> listApprovals({String? status, int limit = 200}) async => <Approval>[];
+  Future<List<Approval>> listApprovals({String? status, int limit = 200, int offset = 0}) async => <Approval>[];
 
   @override
   Future<List<GroupChat>> listGroupChats() async => <GroupChat>[];

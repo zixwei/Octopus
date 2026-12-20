@@ -149,8 +149,13 @@ class _ApprovalsPageState extends ConsumerState<ApprovalsPage> {
     }
     try {
       final client = ref.read(apiClientProvider);
-      final List<Approval> pending =
-          await client.listApprovals(status: 'pending', limit: 200);
+      final List<Approval> pending = <Approval>[];
+      for (int page = 0; page < 10; page++) {
+        final List<Approval> batch = await client.listApprovals(
+            status: 'pending', limit: 200, offset: page * 200);
+        pending.addAll(batch);
+        if (batch.length < 200) break;
+      }
       final List<Approval> rest = await client.listApprovals(limit: 200);
       final Set<String> seen = pending.map((Approval a) => a.approvalId).toSet();
       final List<Approval> approvals = <Approval>[
