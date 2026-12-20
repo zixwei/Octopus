@@ -792,8 +792,11 @@ def test_missing44_cumulative_decode_byte_bound_constructive():
 
 def test_missing45_decode_nesting_at_most_3():
     # base64/hex/escape nesting: strong form at depth 1-3
-    # rejects; deeper nesting still rejects (never silently
-    # passes), harmless short blobs pass.
+    # rejects (design decode bound is 3 layers). Past the
+    # bound a hex blob is an opaque documented limit
+    # (gate3 Q6, pinned strict-xfail in
+    # test_plugins_split_gate3.py), not a rejection;
+    # harmless short blobs pass.
     cur = STRONG
     for _ in range(3):
         cur = base64.b64encode(cur.encode()).decode()

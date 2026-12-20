@@ -64,6 +64,11 @@ CREATE INDEX IF NOT EXISTS idx_plugin_installs_tenant
 
 
 MAX_MANIFEST_BYTES = 64 * 1024
+# One depth discipline for every manifest traversal (raw
+# scan, bound judgment, placeholder scan, structural
+# precheck): nesting past this is a format refusal,
+# never a RecursionError (gate3 Q3).
+_MAX_DEPTH = 32
 _KNOWN_FIELDS = {
     "name", "version", "description", "author", "homepage",
     "repository", "license", "keywords", "skills", "mcpServers",
@@ -209,6 +214,18 @@ _CONFUSABLES = str.maketrans({
     "−": "-",
 })
 _ZERO_WIDTH = dict.fromkeys(map(ord, "​‌‍﻿"), None)
+# PEM header, one structural grammar (gate3 Q2): dash run
+# (>=3), BEGIN, label words, PRIVATE KEY, optional BLOCK,
+# optional closing dash run; case-insensitive, whitespace
+# runs (incl. literal \n/\r/\t spellings) tolerated between
+# every token. Covers RSA/EC/OPENSSH/PGP/ENCRYPTED and
+# bare PRIVATE KEY with no per-variant literals.
+_PEM_SEP = r"(?:\s|\\[nrt])"
+_PEM_RE = (r"-{3,}" + _PEM_SEP + r"*BEGIN"
+           r"(?:" + _PEM_SEP + r"+[A-Z0-9]+(?:-[A-Z0-9]+)*)*?"
+           + _PEM_SEP + r"+PRIVATE" + _PEM_SEP + r"+KEY"
+           r"(?:" + _PEM_SEP + r"+BLOCK)?"
+           r"(?:" + _PEM_SEP + r"*-{3,})?")
 
 
 def _fold(text: str) -> str:
@@ -986,7 +1003,13 @@ def _session_value_reject(value: str, context: str) -> bool:
     return _token_shape(v)
 
 
-def _bound_reject(norm: str, value, context: str) -> bool:
+def _bound_reject(norm: str, value, context: str,
+                  depth: int = 0) -> bool:
+    # Depth gate before recursing (gate3 Q3): an exact
+    # label bound to a deeply nested container is a
+    # format refusal, never a RecursionError 500.
+    if depth > _MAX_DEPTH:
+        raise PluginError(400, "manifest nested too deep")
     exact = norm in _EXACT_LABELS or (
         context == "query" and norm in _QUERY_LABELS) or norm == "auth"
     if not exact:
@@ -994,13 +1017,14 @@ def _bound_reject(norm: str, value, context: str) -> bool:
     if isinstance(value, dict):
         for k, v in value.items():
             if isinstance(k, str) and _bound_reject(
-                    _norm_label(k), v, context):
+                    _norm_label(k), v, context, depth + 1):
                 return True
-            if _bound_reject(norm, v, context):
+            if _bound_reject(norm, v, context, depth + 1):
                 return True
         return False
     if isinstance(value, list):
-        return any(_bound_reject(norm, item, context)
+        return any(_bound_reject(norm, item, context,
+                                 depth + 1)
                    for item in value)
     if isinstance(value, bool) or value is None:
         return False
@@ -1025,6 +1049,14 @@ def _strong_placeholder(value) -> bool:
     if not isinstance(value, str):
         return False
     v = value.strip().strip("\"'`,;").strip()
+    # Wrapper punctuation around a placeholder (parenthesised
+    # or bracketed form, sentence punctuation glued to the
+    # close) does not change the judgment: placeholder-inner
+    # strong form marks strong-form at every entry (gate3 Q1).
+    while len(v) >= 2 and ((v[0] == "(" and v[-1] == ")")
+                           or (v[0] == "[" and v[-1] == "]")):
+        v = v[1:-1].strip().strip("\"'`,;").strip()
+    v = v.rstrip(".,;:!?")
     m = (re.fullmatch(r"\$\{(.+)\}", v)
          or re.fullmatch(r"\{\{(.+)\}\}", v)
          or re.fullmatch(r"\$(.+)", v)
@@ -1035,13 +1067,19 @@ def _strong_placeholder(value) -> bool:
 
 
 def _contains_strong_placeholder(obj) -> bool:
-    stack = [obj]
+    # Same depth discipline as the main traversal (gate3
+    # Q3): a cycle or deep nest terminates at the depth
+    # bound as a format refusal, never unbounded.
+    stack = [(obj, 0)]
     while stack:
-        cur = stack.pop()
+        cur, depth = stack.pop()
+        if depth > _MAX_DEPTH:
+            raise PluginError(400, "manifest nested too deep")
         if isinstance(cur, dict):
-            stack.extend(cur.values())
+            stack.extend((v, depth + 1)
+                         for v in cur.values())
         elif isinstance(cur, list):
-            stack.extend(cur)
+            stack.extend((v, depth + 1) for v in cur)
         elif _strong_placeholder(cur):
             return True
     return False
@@ -1400,7 +1438,10 @@ def _scan_args(args: list, label: str) -> None:
         _scan_text(joined, label, "strongform")
 
 
-def _scan_normalized(obj, label: str, path: str = "") -> None:
+def _scan_normalized(obj, label: str, path: str = "",
+                     depth: int = 0) -> None:
+    if depth > _MAX_DEPTH:
+        raise PluginError(400, "manifest nested too deep")
     prose_paths = {
         "description", "author.name", "interface.displayName",
         "interface.shortDescription", "interface.longDescription",
@@ -1416,18 +1457,18 @@ def _scan_normalized(obj, label: str, path: str = "") -> None:
         for k, v in obj.items():
             if path == "mcpServers":
                 _scan_text(k, "mcpServers name", "identifier")
-                _scan_normalized(v, label, "mcpServers.*")
+                _scan_normalized(v, label, "mcpServers.*", depth + 1)
             elif path == "hooks":
-                _scan_normalized(v, label, "hooks.*")
+                _scan_normalized(v, label, "hooks.*", depth + 1)
             else:
                 child = f"{path}.{k}" if path else k
-                _scan_normalized(v, label, child)
+                _scan_normalized(v, label, child, depth + 1)
     elif isinstance(obj, list):
         if path == "mcpServers.*.args":
             _scan_args(obj, label)
             return
         for item in obj:
-            _scan_normalized(item, label, path)
+            _scan_normalized(item, label, path, depth + 1)
     elif isinstance(obj, str):
         if path == "hooks.*.command":
             _scan_shell(obj, label)
@@ -1458,7 +1499,7 @@ def _raw_scan(manifest: dict) -> None:
     stack = [(manifest, 1, "")]
     while stack:
         obj, depth, path = stack.pop()
-        if depth > 32:
+        if depth > _MAX_DEPTH:
             raise PluginError(400, "manifest nested too deep")
         if isinstance(obj, dict):
             for k, v in obj.items():
@@ -1780,13 +1821,16 @@ def _raw_token_extra(manifest) -> int:
     source token is longer than its parsed value (12.30, a
     past-digit-limit integer sentinel); counted toward 64K."""
     extra = 0
-    stack = [manifest]
+    stack = [(manifest, 0)]
     while stack:
-        obj = stack.pop()
+        obj, depth = stack.pop()
+        if depth > _MAX_DEPTH:
+            raise PluginError(400, "manifest nested too deep")
         if isinstance(obj, dict):
-            stack.extend(obj.values())
+            stack.extend((v, depth + 1)
+                         for v in obj.values())
         elif isinstance(obj, list):
-            stack.extend(obj)
+            stack.extend((v, depth + 1) for v in obj)
         elif isinstance(obj, (_RawInt, _RawFloat)):
             extra += max(0, len(obj.raw) - len(repr(
                 int(obj) if isinstance(obj, _RawInt)
@@ -1818,16 +1862,33 @@ def validate_manifest(manifest) -> dict:
             raise PluginError(400, "manifest must be JSON-shaped")
     if not isinstance(manifest, dict):
         raise PluginError(400, "manifest must be an object")
-    # Lone surrogates fail closed as format, never a 500 from
-    # an encode deep in the pipeline (P11).
-    stack = [manifest]
+    # Structural precheck, one iterative traversal with the
+    # shared depth discipline (gate3 Q3): nesting past
+    # _MAX_DEPTH and reference cycles are format refusals
+    # before any recursive judgment runs; lone surrogates
+    # fail closed as format, never a 500 from an encode
+    # deep in the pipeline (P11). Depth policy is the same
+    # bound the raw scan applies; the decode bound (Q6,
+    # 3 layers) is a separate, documented limit.
+    stack = [(manifest, 1, False)]
+    path_ids = set()
     while stack:
-        cur = stack.pop()
-        if isinstance(cur, dict):
-            stack.extend(cur.keys())
-            stack.extend(cur.values())
-        elif isinstance(cur, list):
-            stack.extend(cur)
+        cur, depth, exiting = stack.pop()
+        if exiting:
+            path_ids.discard(id(cur))
+            continue
+        if depth > _MAX_DEPTH:
+            raise PluginError(400, "manifest nested too deep")
+        if isinstance(cur, (dict, list)):
+            if id(cur) in path_ids:
+                raise PluginError(
+                    400, "manifest must be JSON-shaped")
+            path_ids.add(id(cur))
+            stack.append((cur, depth, True))
+            children = (list(cur.keys()) + list(cur.values())
+                        if isinstance(cur, dict) else cur)
+            stack.extend((v, depth + 1, False)
+                         for v in children)
         elif isinstance(cur, str) and any(
                 0xD800 <= ord(c) <= 0xDFFF for c in cur):
             raise PluginError(400, "manifest must be JSON-shaped")
@@ -2281,16 +2342,19 @@ _PREFIX_PATTERNS = (
     re.compile(r"\bgithub_pat_[A-Za-z0-9_]{10,}"),
     re.compile(r"\bglpat-[A-Za-z0-9_-]{8,}"),
     re.compile(r"\bxox[baprs]-[A-Za-z0-9-]{8,}"),
-    re.compile(r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b"),
-    re.compile(r"\bAIza[0-9A-Za-z_-]{20,}"),
+    # Strong-form prefixes match case-insensitively at the
+    # one strong-form layer (gate3 Q1): a lowercased
+    # AKIA/AIza shape is the same credential shape in
+    # every text field and inside placeholders.
+    re.compile(r"(?i)\b(?:AKIA|ASIA)[0-9A-Z]{16}\b"),
+    re.compile(r"(?i)\bAIza[0-9A-Za-z_-]{20,}"),
     re.compile(r"\bya29\.[0-9A-Za-z_-]{10,}"),
     re.compile(r"\bhf_[A-Za-z0-9]{20,}"),
     re.compile(r"\bnpm_[A-Za-z0-9]{20,}"),
     re.compile(r"\bwhsec_[A-Za-z0-9]{10,}"),
     re.compile(r"\b(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{8,}"),
     re.compile(r"\bSG\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{16,}"),
-    re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY"
-               r"(?: BLOCK)?-----"),
+    re.compile(_PEM_RE, re.I),
     # Further known vendor key shapes (decision A layer 1:
     # a documented vendor prefix is a strong form, not a
     # descriptive word).
@@ -2303,7 +2367,7 @@ _PREFIX_PATTERNS = (
     re.compile(r"\br8_[A-Za-z0-9]{20,}"),
     re.compile(r"\btvly-[A-Za-z0-9_-]{16,}"),
     re.compile(r"\blin_api_[A-Za-z0-9]{20,}"),
-    re.compile(r"\bAKIA[0-9A-Z]{16}\b"),
+    re.compile(r"(?i)\bAKIA[0-9A-Z]{16}\b"),
     # webhook URLs carry the credential in the path itself
     re.compile(r"hooks\.slack\.com/services/[A-Za-z0-9/]{10,}|"
                r"discord(?:app)?\.com/api/webhooks/\d+/"
@@ -2895,8 +2959,9 @@ def _decoded_candidates(text: str):
     import codecs
     rotated = codecs.decode(text, "rot_13")
     if rotated != text and re.search(
-            r"sk[-_.]|gh[pousr]_|AKIA|BEGIN [A-Z0-9 ]*PRIVATE KEY|"
-            r"xox[baprs]-|glpat-|github_pat_", rotated):
+            r"(?i)sk[-_.]|gh[pousr]_|AKIA|AIza|"
+            r"xox[baprs]-|glpat-|github_pat_|" + _PEM_RE,
+            rotated):
         out.append(rotated)
     for cand in _B64_CANDIDATE.findall(text):
         token = cand.strip("-_=")
