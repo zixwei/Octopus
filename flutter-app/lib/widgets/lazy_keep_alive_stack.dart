@@ -5,7 +5,9 @@ import 'package:flutter/material.dart';
 /// 只放占位, builder 不调用, 启动时不齐发所有页的请求。
 /// children 槽位固定、key 稳定, 索引永不错位。已保活页的
 /// widget 配置随父级 rebuild 更新 (initialTab/topBanner 经
-/// didUpdateWidget 生效), 数据新鲜度由各页 SSE 自刷新保证。
+/// didUpdateWidget 生效)。数据新鲜度: SSE 页自刷新; 无 SSE 页
+/// (Skillpedia/文件/记忆/工作流/预算/密钥库/工具) 靠壳层
+/// visit 代际在切回时静默重拉 (B-FRESH), 不转圈不丢 State。
 class LazyKeepAliveStack extends StatefulWidget {
   const LazyKeepAliveStack({
     super.key,

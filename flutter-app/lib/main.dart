@@ -1205,6 +1205,10 @@ class _MainShellState extends ConsumerState<MainShell> {
   final BadgeRefreshGate _badgeGate = BadgeRefreshGate();
   final BadgeRefreshGate _approvalGate = BadgeRefreshGate();
   final BadgeRefreshThrottle _navBadgeThrottle = BadgeRefreshThrottle();
+
+  /// 每顶层页的 visit 代际: 切回已保活页时 +1, 无 SSE 页靠
+  /// 代际变化静默重拉 (B-FRESH), 不转圈不丢 State。
+  final List<int> _visitGenerations = List<int>.filled(6, 0);
   Set<String>? _seenPending;
 
   final UpdateService _updates = UpdateService();
@@ -1339,7 +1343,10 @@ class _MainShellState extends ConsumerState<MainShell> {
   /// 导航切换刷新角标: 本地 markRead/markUnread/归档/删除不发
   /// SSE 事件, 切页时对齐计数作兜底, 不挂旧数。
   void _selectNav(int index) {
-    setState(() => _selectedIndex = index);
+    setState(() {
+      if (index != _selectedIndex) _visitGenerations[index]++;
+      _selectedIndex = index;
+    });
     // 高延迟优化: 切导航兜底刷新 15 秒节流, SSE/本地信号
     // 已实时对齐角标, 连点导航不再每点叠一轮请求。
     if (_navBadgeThrottle.tryAcquire(DateTime.now())) {
@@ -1586,11 +1593,17 @@ class _MainShellState extends ConsumerState<MainShell> {
       index: _selectedIndex,
       builders: <Widget Function()>[
         () => AgentsPage(topBanner: _updateBanner()),
-        () => TasksHubPage(initialTab: _tasksInitialTab),
+        () => TasksHubPage(
+            initialTab: _tasksInitialTab,
+            visitGeneration: _visitGenerations[1]),
         () => const ApprovalsPage(),
-        () => const SkillpediaPage(),
-        () => AssetsHubPage(initialTab: _assetsInitialTab),
-        () => AdminHubPage(initialTab: _adminInitialTab),
+        () => SkillpediaPage(visitGeneration: _visitGenerations[3]),
+        () => AssetsHubPage(
+            initialTab: _assetsInitialTab,
+            visitGeneration: _visitGenerations[4]),
+        () => AdminHubPage(
+            initialTab: _adminInitialTab,
+            visitGeneration: _visitGenerations[5]),
       ],
     );
     return Scaffold(

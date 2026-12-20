@@ -22,7 +22,11 @@ import '../core/l10n.dart';
 /// (JSON) 存进同一密钥库, 只由 Hub 自己读来发唤醒邮件, 不授权给
 /// 任何成员、成员也取不到。不走 .env, 不走外部密钥库。
 class SecretsPage extends ConsumerStatefulWidget {
-  const SecretsPage({super.key});
+  const SecretsPage({super.key, this.visitGeneration = 0});
+
+  /// 顶层导航 visit 代际 (壳层切回本页时 +1): 保活后切回靠
+  /// didUpdateWidget 察觉代际变化静默重拉, 不转圈不丢 State。
+  final int visitGeneration;
 
   @override
   ConsumerState<SecretsPage> createState() => _SecretsPageState();
@@ -48,6 +52,8 @@ class _SecretsPageState extends ConsumerState<SecretsPage> {
   List<SecretExpiryReminder> _reminders = const <SecretExpiryReminder>[];
   bool _loading = true;
   String? _error;
+  int _loadSeq = 0;
+  bool _hasLoaded = false;
 
   @override
   void initState() {
@@ -55,29 +61,45 @@ class _SecretsPageState extends ConsumerState<SecretsPage> {
     _load();
   }
 
-  Future<void> _load() async {
-    setState(() {
-      _loading = true;
-      _error = null;
-    });
+  @override
+  void didUpdateWidget(SecretsPage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.visitGeneration != widget.visitGeneration) {
+      unawaited(_load(silent: true));
+    }
+  }
+
+  Future<void> _load({bool silent = false}) async {
+    final int seq = ++_loadSeq;
+    if (!silent) {
+      setState(() {
+        _loading = true;
+        _error = null;
+      });
+    }
     try {
       final ApiClient api = ref.read(apiClientProvider);
       final List<SecretEntry> secrets = await api.listSecrets();
       final List<Agent> agents = await api.listAgents();
       final List<SecretExpiryReminder> reminders =
           await api.fetchSecretExpiryReminders();
-      if (!mounted) return;
+      if (!mounted || seq != _loadSeq) return;
       setState(() {
         _secrets = secrets;
         _agents = agents;
         if (reminders.isNotEmpty) _reminders = reminders;
         _loading = false;
+        _error = null;
+        _hasLoaded = true;
       });
     } catch (e) {
-      if (!mounted) return;
+      if (!mounted || seq != _loadSeq) return;
       setState(() {
         _loading = false;
-        _error = e is ApiException ? e.message : tr('密钥库加载失败, 点重试再试。');
+        // 静默重拉失败保留旧列表, 不进错误屏。
+        if (!silent || !_hasLoaded) {
+          _error = e is ApiException ? e.message : tr('密钥库加载失败, 点重试再试。');
+        }
       });
     }
   }
@@ -120,7 +142,7 @@ class _SecretsPageState extends ConsumerState<SecretsPage> {
               actions: <Widget>[
                 IconButton(
                   tooltip: tr('刷新'),
-                  onPressed: _loading ? null : _load,
+                  onPressed: _loading ? null : () => _load(),
                   icon: const Icon(Icons.refresh),
                 ),
                 FilledButton.icon(
@@ -149,7 +171,7 @@ class _SecretsPageState extends ConsumerState<SecretsPage> {
           children: <Widget>[
             Text(_error!, style: TextStyle(color: theme.colorScheme.error)),
             const SizedBox(height: AppSpacing.sm),
-            FilledButton(onPressed: _load, child: Text(tr('重试'))),
+            FilledButton(onPressed: () => _load(), child: Text(tr('重试'))),
           ],
         ),
       );

@@ -1,12 +1,16 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:octopus/core/api_client.dart';
 import 'package:octopus/core/auth_store.dart';
+import 'package:octopus/core/models.dart';
+import 'package:octopus/pages/files_page.dart';
 import 'package:octopus/widgets/lazy_keep_alive_stack.dart';
 import 'package:octopus/widgets/nav_badge.dart';
 
@@ -134,6 +138,142 @@ void main() {
     });
   });
 
+
+  group('B-FRESH visit generation', () {
+    testWidgets(
+        'switch away and back reloads once, state kept, same-gen rebuild does not',
+        (WidgetTester tester) async {
+      final List<int> loads = <int>[0, 0];
+      Widget host(int index, int gen0, int gen1) => MaterialApp(
+            home: LazyKeepAliveStack(
+              index: index,
+              builders: <Widget Function()>[
+                () => _GenPage(
+                    label: 'p0',
+                    visitGeneration: gen0,
+                    onLoad: () => loads[0]++),
+                () => _GenPage(
+                    label: 'p1',
+                    visitGeneration: gen1,
+                    onLoad: () => loads[1]++),
+              ],
+            ),
+          );
+
+      await tester.pumpWidget(host(0, 0, 0));
+      expect(loads, <int>[1, 0]); // first visit: initState load only
+      await tester.tap(find.text('p0:0'));
+      await tester.pump();
+      expect(find.text('p0:1'), findsOneWidget);
+
+      // Same generation rebuild: no reload.
+      await tester.pumpWidget(host(0, 0, 0));
+      expect(loads, <int>[1, 0]);
+
+      // Switch away: p1 first visit loads once, p0 untouched.
+      await tester.pumpWidget(host(1, 0, 1));
+      expect(loads, <int>[1, 1]);
+
+      // Switch back with bumped generation: exactly one silent
+      // reload, counter state retained.
+      await tester.pumpWidget(host(0, 1, 1));
+      expect(loads, <int>[2, 1]);
+      expect(find.text('p0:1'), findsOneWidget);
+
+      await tester.pumpWidget(host(0, 1, 1));
+      expect(loads, <int>[2, 1]);
+    });
+
+    testWidgets(
+        'FilesPage revisit silently reloads, old list stays, no spinner',
+        (WidgetTester tester) async {
+      final _FakeFilesApi client = _FakeFilesApi();
+      Widget host(int gen) => ProviderScope(
+            overrides: <Override>[
+              apiClientProvider.overrideWithValue(client),
+            ],
+            child: MaterialApp(
+              home: Scaffold(body: FilesPage(visitGeneration: gen)),
+            ),
+          );
+
+      await tester.pumpWidget(host(0));
+      await tester.pump();
+      await tester.pump();
+      expect(client.calls, 1);
+      expect(find.text('old.txt'), findsOneWidget);
+
+      // Revisit: generation bump starts one silent reload; while it
+      // is in flight the old list remains and nothing spins.
+      client.snapshot = const SharedFilesSnapshot(
+        files: <SharedFile>[
+          SharedFile(fileId: 'f-2', name: 'new.txt', size: 3),
+        ],
+        fileCount: 1,
+        totalBytes: 3,
+      );
+      client.gate = Completer<void>();
+      await tester.pumpWidget(host(1));
+      await tester.pump();
+      expect(client.calls, 2);
+      expect(find.text('old.txt'), findsOneWidget);
+      expect(find.byType(CircularProgressIndicator), findsNothing);
+
+      client.gate!.complete();
+      client.gate = null;
+      await tester.pump();
+      await tester.pump();
+      expect(find.text('new.txt'), findsOneWidget);
+      expect(find.text('old.txt'), findsNothing);
+
+      // Same generation rebuild does not reload again.
+      await tester.pumpWidget(host(1));
+      await tester.pump();
+      expect(client.calls, 2);
+    });
+
+    test('all seven no-SSE pages wired for silent revisit reload', () {
+      const Map<String, String> pages = <String, String>{
+        'lib/pages/skillpedia_page.dart': '_load(silent: true)',
+        'lib/pages/files_page.dart': '_load(silent: true)',
+        'lib/pages/memory_page.dart': '_load(silent: true)',
+        'lib/pages/workflows_page.dart': '_load(silent: true)',
+        'lib/pages/budget_page.dart': '_load(silent: true)',
+        'lib/pages/secrets_page.dart': '_load(silent: true)',
+        'lib/pages/connectors_page.dart':
+            '_fetchConnectors(showLoading: false)',
+      };
+      pages.forEach((String path, String call) {
+        final String src = File(path).readAsStringSync();
+        expect(src, contains('this.visitGeneration = 0'), reason: path);
+        expect(
+            src,
+            contains(
+                'oldWidget.visitGeneration != widget.visitGeneration'),
+            reason: path);
+        expect(src, contains('unawaited($call)'), reason: path);
+      });
+      final String hubs =
+          File('lib/pages/workspace_hubs.dart').readAsStringSync();
+      for (final String page in <String>[
+        'WorkflowsPage',
+        'FilesPage',
+        'MemoryPage',
+        'ConnectorsPage',
+        'BudgetPage',
+        'SecretsPage',
+      ]) {
+        expect(
+            hubs, contains('$page(visitGeneration: widget.visitGeneration)'),
+            reason: page);
+      }
+      final String main = File('lib/main.dart').readAsStringSync();
+      expect(main, contains('_visitGenerations[index]++'));
+      expect(main,
+          contains('SkillpediaPage(visitGeneration: _visitGenerations[3])'));
+    });
+  });
+
   group('shell wiring (source)', () {
     test('main uses lazy keep-alive + counts + throttle', () {
       final String main = File('lib/main.dart').readAsStringSync();
@@ -211,4 +351,61 @@ ApiClient _client(_RoutingAdapter adapter) {
     dio: dio,
     retryDelays: const <Duration>[Duration.zero, Duration.zero],
   );
+}
+
+class _GenPage extends StatefulWidget {
+  const _GenPage(
+      {required this.label,
+      required this.visitGeneration,
+      required this.onLoad});
+  final String label;
+  final int visitGeneration;
+  final VoidCallback onLoad;
+  @override
+  State<_GenPage> createState() => _GenPageState();
+}
+
+class _GenPageState extends State<_GenPage> {
+  int _n = 0;
+  @override
+  void initState() {
+    super.initState();
+    widget.onLoad();
+  }
+
+  @override
+  void didUpdateWidget(_GenPage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.visitGeneration != widget.visitGeneration) {
+      widget.onLoad();
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => TextButton(
+        onPressed: () => setState(() => _n++),
+        child: Text('${widget.label}:$_n'),
+      );
+}
+
+class _FakeFilesApi extends ApiClient {
+  _FakeFilesApi() : super(authStore: AuthStore());
+
+  int calls = 0;
+  Completer<void>? gate;
+  SharedFilesSnapshot snapshot = const SharedFilesSnapshot(
+    files: <SharedFile>[
+      SharedFile(fileId: 'f-1', name: 'old.txt', size: 3),
+    ],
+    fileCount: 1,
+    totalBytes: 3,
+  );
+
+  @override
+  Future<SharedFilesSnapshot> listSharedFiles({String? projectId}) async {
+    calls++;
+    final Completer<void>? g = gate;
+    if (g != null) await g.future;
+    return snapshot;
+  }
 }
