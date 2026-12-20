@@ -289,15 +289,35 @@ def _fold_protecting_identifiers(text, fold):
     _V25_STATS["fold_steps"] += 1
     _V25_STATS["fold_max_state"] = max(
         _V25_STATS["fold_max_state"], min(len(text), 46))
-    low = text.lower()
-    if "auth0" not in low and "oauth2" not in low:
-        # Digit-heavy prescreen (r27 B-PERF): no identifier
-        # spelling to protect, fold directly.
+    if not re.search(r"auth0|oauth2|\d{4}", text, re.I):
+        # No identifier spelling to protect, fold directly
+        # (r28 B-PERF: a lower() copy of the whole text per
+        # fold was the foldheavy regression).
         return fold(text)
     protected = re.sub(r"(?i)auth0", "\ue000", text)
     protected = re.sub(r"(?i)oauth2", "\ue001", protected)
-    return fold(protected).replace("\ue000", "auth0").replace(
-        "\ue001", "oauth2")
+    # Pure-digit year / plain-id segments are descriptive-ref
+    # grammar, not leet (r28 B-DESCREF): folding window-2024
+    # to window-2o2a manufactured the leet-year shape the
+    # release refuses, while an original leet segment
+    # (window-2o24) is not pure-digit and stays unprotected.
+    # Digit-wise private-use mapping, restored by one
+    # translate: per-segment placeholder restore was
+    # O(segments x text) on fold-heavy input (B-PERF).
+    _to_priv = str.maketrans(
+        "0123456789",
+        "".join(chr(0xE110 + i) for i in range(10)))
+    _from_priv = str.maketrans(
+        "".join(chr(0xE110 + i) for i in range(10)),
+        "0123456789")
+    protected = re.sub(
+        r"(?<=[A-Za-z]-)(?:(?:19|20)\d\d|\d{4,})\b"
+        r"|\b(?:19|20)\d\d(?=-[A-Za-z])"
+        r"|\b\d{4,}(?=-[A-Za-z])",
+        lambda m: m.group().translate(_to_priv), protected)
+    return fold(protected).replace(
+        "\ue000", "auth0").replace(
+        "\ue001", "oauth2").translate(_from_priv)
 
 
 def _leet_fold(text):
@@ -1637,6 +1657,71 @@ def _attested_short(low):
     return bool(table[index >> 3] & (1 << (index & 7)))
 
 
+# Attested full-word table (design v2.5 section 5.1, r28
+# B-BASE): pinned dwyl english-words words_alpha.txt, 370105
+# words, Unlicense, shipped as app/attested_dwyl.lzma
+# (regenerate with scripts/regen_attested.py).  Loaded once,
+# lazily; lookup is O(1).  Attestation is terminal evidence
+# only: it exonerates an exact-surface descriptive word with
+# no hard transform/stack signal, it never launders a
+# transform-shaped stem (writable) or a stacked head
+# (gereader), neither of which the hard gates exempt.
+_ATTESTED_WORDS = None
+
+
+def _attested_word(low):
+    global _ATTESTED_WORDS
+    if _ATTESTED_WORDS is None:
+        try:
+            from pathlib import Path
+            raw = lzma.decompress(
+                (Path(__file__).parent
+                 / "attested_dwyl.lzma").read_bytes())
+            _ATTESTED_WORDS = frozenset(
+                raw.decode().split())
+        except Exception:
+            _ATTESTED_WORDS = frozenset()
+    return low in _ATTESTED_WORDS
+
+
+# Common-word table (r28 B-TRANS/B-BASE): hermitdave
+# FrequencyWords en_50k (OpenSubtitles frequency list,
+# 50000 entries, raw sha256 5351ff405b1126ef555791dd4d9798
+# a48e3e9a501a9fc481a9da957752cfb458), alpha entries only,
+# 46717 words, shipped as app/attested_common.lzma
+# (newline-joined, raw sha256 7fcc536378022ef20972c06342bd
+# ffabffcc898b0a69d3bd277c5f4fb7e64857).  Broad dwyl
+# attestation cannot separate a lexicalized e-drop word
+# (capable, likable, notable) from a productive transform
+# borrowing (ridable, takable, makable): all are dwyl
+# words with identical shape.  Common attestation is the
+# evidence domain for that exemption only; it never
+# exonerates a token by itself.
+_COMMON_WORDS = None
+
+
+def _common_word(low):
+    global _COMMON_WORDS
+    if _COMMON_WORDS is None:
+        try:
+            from pathlib import Path
+            raw = lzma.decompress(
+                (Path(__file__).parent
+                 / "attested_common.lzma").read_bytes())
+            _COMMON_WORDS = frozenset(
+                raw.decode().split())
+        except Exception:
+            _COMMON_WORDS = frozenset()
+    return low in _COMMON_WORDS
+
+
+# Eager load (r28 B-PERF): table decompression is startup
+# cost, not per-screening cost; lazy first-call load made
+# the first screening superlinear.
+_attested_word("")
+_common_word("")
+
+
 _CLUSTER_ONSETS = (
     ('schw', 'schm', 'str', 'spr', 'scr', 'spl', 'squ', 'thr', 'shr', 'sch', 'sph', 'chr', 'phr', 'phl', 'psh', 'bl', 'br', 'cl', 'cr', 'dr', 'fl', 'fr', 'gl', 'gr', 'pl', 'pr', 'tr', 'tw', 'dw', 'qu', 'th', 'sh', 'ch', 'ph', 'wh', 'gh', 'kn', 'gn', 'wr', 'ps', 'pt', 'pn', 'mn', 'rh', 'ts', 'tz', 'sw', 'sk', 'sl', 'sm', 'sn', 'sp', 'st', 'sc', 'sq', 'sv', 'fj', 'cz', 'kh', 'zh')
 )
@@ -2076,7 +2161,8 @@ def _derived_evidence(part, depth=0):
         # for i-stems a basic parse), not the loose stem
         # branch.  Genuine full/odd/stiff and happi/beauti/
         # plenti pass that bar; tenn/hopp/brekki do not.
-        if suffix not in ("ed", "ing", "er", "est") \
+        if suffix not in ("ed", "ing", "er", "est", "s",
+                          "es") \
                 and len(stem) >= 3 \
                 and stem[-1] == stem[-2] \
                 and stem[-1] not in _VOWELS \
@@ -2113,6 +2199,8 @@ def _part_evidence(part, context="standalone", depth=0):
     if len(part) == 1:
         return part in "ai"
     if part in _FUNCTION2 or part in _ATTESTED2:
+        return True
+    if len(part) >= 5 and _attested_word(part):
         return True
     if len(part) <= 4 and _attested_short(part) and (
             _quad_misses(part)[0] == 0
@@ -2177,7 +2265,10 @@ def _head_form(rest, depth=0, strict=False):
     are not head forms: flat parse or length < 5 or a
     non-head initial letter."""
     if strict and not (_attested_short(rest[1:])
-                       or _compound_parts(rest[1:]) >= 2):
+                       or _attested_word(rest[1:])
+                       or _compound_parts(rest[1:]) >= 2
+                       or _part_evidence(rest[1:])
+                       and _quad_misses(rest[1:]) == (0, 0)):
         # Alpha stacked gate: inner remainder must be an
         # attested word or compound (book, ticket, reader,
         # axis, turn, bookclub), not a quad-clean fragment
@@ -2411,10 +2502,11 @@ def _basic_segmentation(low, depth=0):
         memo[pos] = -1
         for end in range(pos + 4, n + 1):
             part = low[pos:end]
-            if _part_evidence(part, depth=depth) \
-                    and _quad_misses(part)[1] == 0 \
-                    and (end - pos <= 4
-                         or _compound_parts(part, depth) >= 2):
+            # Every segment attested full word (r28
+            # B-STACK): gere|ader and doge|eticket are not
+            # home|garden; a quad-clean fragment segment
+            # does not carry a basic attribution.
+            if _attested_word(part):
                 rest = go(end)
                 if rest >= 0:
                     memo[pos] = max(memo[pos], rest + 1)
@@ -2517,10 +2609,12 @@ def _symbol_context_shaped(tok):
 
 
 def _symbol_chunk_shaped(tok):
-    if len(tok) > 80:
-        return False  # prescreen (r27 B-PERF)
+    # No length/count prescreen (r28 B-PERF: len>80 and
+    # parts>8 prescreens let long symbol bindings escape);
+    # nd>=1 is decisive, so exit at the first such segment
+    # and long chunks stay linear in the first bad segment.
     parts = [s for s in re.split(r"[^A-Za-z0-9]+", tok) if s]
-    if len(parts) < 2 or len(parts) > 8:
+    if len(parts) < 2:
         return False
     nd = 0
     for seg in parts:
@@ -2533,7 +2627,7 @@ def _symbol_chunk_shaped(tok):
         if not alpha or any(c.isdigit() for c in seg) \
                 or not _part_evidence(alpha,
                                       "symbol-segment"):
-            nd += 1
+            return True
     return nd >= 1
 
 
@@ -2683,6 +2777,103 @@ def _word_skeleton_bad(tok):
     return longest_run >= 6
 
 
+_STRONG_SUFFIXES = (
+    "ities", "ition", "ation", "ness", "ment", "ship",
+    "hood", "able", "ible", "ally", "ical", "tion",
+    "sion", "ance", "ence", "less", "ful", "ous", "ive",
+    "ity", "dom", "ism", "ist", "ly", "ic", "al", "er",
+    "est", "ed", "ing", "ies", "ied", "es", "s")
+
+
+def _transform_hard(low):
+    """Out-of-class transform hard signal (r28 B-TRANS):
+    a y->i / e-drop / undoubling stem borrowing evidence
+    outside its suffix class.  Attested full-word evidence
+    does not exempt a hard signal (writable, brekkily);
+    a stem whose y-form is attested with a quad-clean
+    profile (happi->happy, verifi->verify) or a short /
+    polysyllabic e-drop stem in an attested whole word
+    (likable, capable, vegetable) carries no hard signal.
+    """
+    # A common-attested whole word is lexicalized, not a
+    # transform borrowing (family, decision, capable);
+    # broad dwyl attestation alone does not exempt
+    # (writable, ridable are dwyl-only).
+    if _common_word(low):
+        return False
+    # Productive prefix over an attested, transform-clean
+    # remainder (restoppable = re + stoppable) is not a
+    # borrowing; the remainder carries the evidence.
+    for prefix in ("re", "un", "pre"):
+        if low.startswith(prefix) and len(low) > len(prefix) + 4 \
+                and _attested_word(low[len(prefix):]) \
+                and not _transform_hard(low[len(prefix):]):
+            return False
+    for suffix in _STRONG_SUFFIXES:
+        if not low.endswith(suffix) \
+                or len(low) - len(suffix) < 3:
+            continue
+        stem = low[:-len(suffix)]
+        # y->i stem: consonant+i before any suffix other
+        # than the in-class -ies/-ied; -ily is i-stem + ly.
+        if suffix not in ("ies", "ied") \
+                and len(stem) >= 4 and stem[-1] == "i" \
+                and stem[-2] not in _VOWELS \
+                and not _attested_word(stem) \
+                and not _attested_word(low[1:]) \
+                and not (_quad_misses(stem) == (0, 0)
+                         and _attested_word(
+                             stem[:-1] + "y")):
+            return True
+        # -ty spelling of i-stem + ity (heezi+ty).
+        if suffix == "ity" and len(low) >= 7 \
+                and low[-3] == "i" \
+                and low[-4] not in _VOWELS:
+            istem = low[:-2]
+            if not _attested_word(low) and not (
+                    _quad_misses(istem) == (0, 0)
+                    and _attested_word(istem[:-1] + "y")):
+                return True
+        # e-drop stem: monosyllabic CVC stem whose e-form
+        # is attested (writ+e, mak+e, hop+e) before a
+        # non-e-drop suffix.  The lexicalized class
+        # (capable, likable, notable, madness, widely) is
+        # separated from productive borrowing (ridable,
+        # makable, hopness) by common attestation of the
+        # whole word, not by broad dwyl attestation, which
+        # contains both classes.  Polysyllabic stems
+        # (veget+e) carry no hard signal.
+        if suffix in ("able", "ible", "ity", "ful",
+                      "hood", "ic", "ness", "ly", "ous",
+                      "ive", "al", "ment", "less") \
+                and len(stem) >= 3 \
+                and stem[-1] not in _VOWELS \
+                and stem[-2] in _VOWELS \
+                and stem[-3] not in _VOWELS \
+                and sum(c in _VOWELS for c in stem) == 1 \
+                and not _common_word(low) \
+                and (_attested_word(stem + "e")
+                     or _attested_short(stem + "e")):
+            return True
+        # Undoubling stem before a non-undoubling suffix:
+        # the stem itself must be attested (full, odd,
+        # stiff, glass); a quad-clean fragment stem
+        # (shett, tenn, hopp) borrows no evidence.
+        if suffix not in ("ed", "ing", "er", "est", "s", "es") \
+                and len(stem) >= 3 \
+                and stem[-1] == stem[-2] \
+                and stem[-1] not in _VOWELS \
+                and not _attested_word(stem) \
+                and not (len(stem) >= 6
+                         and _part_evidence(stem[:-1])
+                         and _quad_misses(stem[:-1])
+                         == (0, 0)) \
+                and not _attested_short(stem):
+            return True
+        break
+    return False
+
+
 @lru_cache(maxsize=16384)
 def _alpha_value_shaped(tok, _depth=0):
     """True when a pure-alpha token in binding position has an
@@ -2718,6 +2909,16 @@ def _alpha_value_shaped(tok, _depth=0):
         return True
     low = tok.lower()
     n = len(low)
+    # Transform hard signal outranks attestation (r28
+    # B-TRANS/B-BASE): writable/brekkily refuse even though
+    # writable is attested; an attested exact-surface word
+    # with no hard signal is descriptive evidence and
+    # exonerates before the stacked/density gates, which
+    # false-blocked override/position/tester/capable.
+    if _depth == 0 and _transform_hard(low):
+        return True
+    if len(low) >= 5 and _attested_word(low):
+        return False
     # Stacked-head gate (r27 B-STACK): a head letter over a
     # head form (xebook, xeticket, dogxebook) is shaped even
     # when density is quad-clean; the remainder of a
@@ -3275,16 +3476,22 @@ def _descriptive_ref_release(tok):
         if seg.isdigit():
             if re.fullmatch(r"(19|20)\d\d", seg):
                 date = True
+            elif len(seg) == 4 and len(set(seg)) > 1 \
+                    and seg[:2] not in ("18", "21"):
+                # Plain 4-digit id (dashboard-1234,
+                # window-1234) releases in every binding
+                # form, not only hyphenated (r28
+                # B-DESCREF); repeated-digit (9999) and
+                # out-of-domain century years (1899, 2100)
+                # do not release.
+                date = True
             elif len(seg) > 2:
                 return False
             continue
         if any(c.isdigit() for c in seg):
-            folded = seg.lower().translate(str.maketrans(
-                {"o": "0", "a": "4", "i": "1", "l": "1",
-                 "s": "5", "t": "7", "b": "8", "e": "3"}))
-            if re.fullmatch(r"(19|20)\d\d", folded):
-                date = True
-                continue
+            # Leet-folded year (window-2o24, window-l999)
+            # is a shaped segment, never a date release
+            # (r28 B-DESCREF).
             return False
         alpha_seen = True
         low = seg.lower()
@@ -3445,11 +3652,24 @@ def _segment_binding_hit(variant):
                             and not re.fullmatch(
                                 r"(19|20)\d\d", tail) \
                             and (len(tail) in (3, 5)
+                                 or len(tail) in (6, 7)
                                  or len(tail) == 4
-                                 and len(set(tail)) == 1):
+                                 and (len(set(tail)) == 1
+                                      or tail[:2] in (
+                                          "18", "21"))):
                         # Placeholder numeric tail (9999,
-                        # 12345, 123); a plain 4-digit id
-                        # (dashboard-1234) is descriptive.
+                        # 12345, 123, 123456) and
+                        # out-of-domain century year (1899,
+                        # 2100) bind (r28 B-DESCREF); a plain
+                        # 4-digit id (dashboard-1234) is
+                        # descriptive.
+                        return True
+                    if tail is not None \
+                            and re.fullmatch(
+                                r"\d+[A-Za-z]\d*|[A-Za-z]\d{3,}", tail) \
+                            and segments[start].isalpha():
+                        # Alnum tail after a descriptive
+                        # segment (window-2099x) binds.
                         return True
                     if tail is not None and re.fullmatch(
                             r"(19|20)\d\d", tail) \

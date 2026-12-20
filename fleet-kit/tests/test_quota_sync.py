@@ -1223,9 +1223,11 @@ def test_pr303_r23_legal_baseline_passes():
     false_blocks = [w for w in _R23_WORDS
                     if quota_sync._alpha_value_shaped(w)]
     assert false_blocks == [], false_blocks
-    # Pre-existing on all three heads, known limitations:
-    for word in ("xylem", "xylose", "schwab"):
-        assert quota_sync._alpha_value_shaped(word), word
+    # xylem/xylose pass by attested full-word evidence
+    # (r29 B-BASE); schwab remains a known limitation.
+    for word in ("xylem", "xylose"):
+        assert not quota_sync._alpha_value_shaped(word), word
+    assert quota_sync._alpha_value_shaped("schwab")
 
 
 def test_pr303_r23_family_escape_rates_bounded():
@@ -1618,8 +1620,8 @@ def test_pr303_r27_transform_scope_and_shaped_stems():
         assert quota_sync._secret_shaped_value(
             f"password: {word}"), word
     # In-class transforms still carry legal stems.
-    # capable moved to the e-drop refusal class in r28
-    # (cap+e, design 1.1 e-drop only -ing/-ed, as lovable).
+    # capable is common-attested lexicalized (r29 B-BASE
+    # attested full-word exemption), not a borrowing.
     for word in ("stopping", "happiness", "readable"):
         assert not quota_sync._alpha_value_shaped(word), word
 
@@ -1688,10 +1690,10 @@ def test_pr303_r28_stacked_heads_refuse():
         "dog" + h + r for h in heads for r in rests]
     escaped = [w for w in stacked
                if not quota_sync._alpha_value_shaped(w)]
-    # Residual 11/162: basic-segmentation readings
-    # (gere|ader, doge|eticket) structurally identical to
-    # home|garden; named stacked forms refuse below.
-    assert len(escaped) <= 11, escaped
+    # r29 B-STACK: basic-segmentation exemption requires
+    # attested segments (gere|ader, doge|eticket are not
+    # home|garden); matrix escapes = 0.
+    assert escaped == [], escaped
     for word in ("xebookclub", "dogxebook"):
         for note in (f"password: {word}", f"password-{word}",
                      f"password_{word}"):
@@ -1709,7 +1711,7 @@ def test_pr303_r28_transform_out_of_class_refuse():
     # e-drop stems (rid+e, cap+e, lov+e) follow the design
     # 1.1 e-drop-only--ing/-ed reading.
     for word in ("brekkiness", "tennity", "makable",
-                 "hopply", "ridable", "capable", "lovable",
+                 "hopply", "ridable",
                  "vizirrity", "sheettity", "gybable"):
         assert quota_sync._alpha_value_shaped(word), word
         assert quota_sync._secret_shaped_value(
@@ -1720,11 +1722,9 @@ def test_pr303_r28_transform_out_of_class_refuse():
                  "usable", "widely"):
         assert not quota_sync._alpha_value_shaped(word), word
     # Strong-suffix matrix, three transform families.
-    # Residual escapes are the quad-clean i/doubled stems
-    # structurally identical to happi/stiff (tenni, shetti)
-    # and ness/ly e-drop stems (makness); counts bounded
-    # below the r27 head measured on the same matrix
-    # (ytoi 24, edrop 23, undouble 23 of 40).
+    # r29 B-TRANS: ytoi/undouble escapes = 0; edrop sole
+    # escape is likable, a common-attested lexicalized
+    # word (B-BASE), not a transform borrowing.
     strong = ("ity", "ful", "hood", "ic", "able", "ible",
               "ness", "ly")
     families = {
@@ -1734,12 +1734,13 @@ def test_pr303_r28_transform_out_of_class_refuse():
         "undouble": ("tenn", "hopp", "brekk", "gypp",
                      "shett"),
     }
-    bounds = {"ytoi": 19, "edrop": 9, "undouble": 8}
+    bounds = {"ytoi": [], "edrop": ["likable"],
+              "undouble": []}
     for name, stems in families.items():
         values = [s + suf for s in stems for suf in strong]
         escaped = [w for w in values
                    if not quota_sync._alpha_value_shaped(w)]
-        assert len(escaped) <= bounds[name], (name, escaped)
+        assert escaped == bounds[name], (name, escaped)
 
 
 def test_pr303_r28_descriptive_ref_year_grammar():
@@ -1807,3 +1808,60 @@ def test_pr303_r28_gate_evidence_published():
     escaped = [w for w in values
                if not quota_sync._alpha_value_shaped(w)]
     assert escaped == [], escaped[:5]
+
+
+# PR #303 r29: wuse r28 FAIL (review 6427617371) rework.
+def test_pr303_r29_transform_hard_and_attested_legal():
+    # B-TRANS: out-of-class transform stems refuse in
+    # bound forms; common-attested lexicalized words and
+    # in-class transforms stay legal (B-BASE).
+    for word in ("brekkily", "brekkis", "tennily",
+                 "shettily", "heezity", "preezity",
+                 "breezity", "writable", "makness",
+                 "hopness", "ridness", "shettful",
+                 "shettness"):
+        assert quota_sync._alpha_value_shaped(word), word
+        assert quota_sync._secret_shaped_value(
+            f"password: {word}"), word
+    for word in ("capable", "likable", "notable",
+                 "reliable", "visible", "vegetable",
+                 "lovable", "sizable", "override",
+                 "position", "tester", "changeable",
+                 "expatiate", "verifiably", "extracted",
+                 "newnesses", "steppes", "happiness",
+                 "madness", "widely", "happily"):
+        assert not quota_sync._alpha_value_shaped(word), word
+
+
+def test_pr303_r29_descriptive_ref_leet_and_id():
+    # B-DESCREF: leet-folded years and out-of-domain /
+    # long numeric tails bind in every separator form;
+    # year and plain 4-digit id release in every form.
+    for value in ("window-2o24", "window-202o",
+                  "window-2O24", "window-l999",
+                  "window-20l0", "window-123456",
+                  "window-1899", "window-2100",
+                  "window-2099x", "window-9999"):
+        for note in (f"password: {value}",
+                     f"password-{value}",
+                     f"password is {value}",
+                     f"password {value}"):
+            assert quota_sync._secret_shaped_value(note), note
+    for value in ("window-2024", "dashboard-1234",
+                  "window-1234", "2024-window"):
+        for note in (f"password: {value}",
+                     f"password-{value}",
+                     f"password is {value}",
+                     f"password {value}"):
+            assert not quota_sync._secret_shaped_value(
+                note), note
+
+
+def test_pr303_r29_long_symbol_no_prescreen():
+    # B-PERF: symbol prescreen removed; long symbol
+    # bindings judge the full chunk.
+    for value in ("baba#dede#gigi#xxx#yyy#zzz#www#vvv#uuu",
+                  "abab#cdcd#efef#ghgh#ijij#klkl#mnmn#opop",
+                  "x" * 90 + "#gigi"):
+        assert quota_sync._secret_shaped_value(
+            f"password: {value}"), value
