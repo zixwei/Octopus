@@ -9,10 +9,20 @@ authorized connector, or a manually verified reading). This module
 never calls a provider, never reverse-engineers a private interface,
 and never stores credentials.
 
-Screening criterion (design v2.6.1, PR #303): account_ref is a
-format allowlist -- a lowercase slug (1-32 chars) or a canonical
-lowercase UUID -- plus a closed reserved-prefix refusal (sk-/rk-
-with total length >= 24). provider/unit refuse only strong
+Screening criterion (design v2.6.1 + split stop-loss
+2026-12-20, PR #303): account_ref is a format allowlist -- a
+lowercase slug (1-32 chars) or a canonical lowercase UUID --
+plus a closed reserved-prefix refusal (sk-/rk- with total
+length >= 24). provider/unit are a positive charset allowlist
+(ASCII letters/digits/space/./_/-//(), provider <= 64 chars,
+unit <= 32, empty legal), which structurally excludes every
+operator and leet glyph, so the trailing-glyph / copula-value
+/ padding / mixed-reading binding families are unreachable on
+the write path and redacted on read; the binding layer below
+is retained as defense in depth, with its remaining
+mixed-reading escapes pinned by strict-xfail tests until the
+follow-up completes per-glyph dual-reading alignment.
+provider/unit also refuse strong
 credential shapes (known vendor forms, PEM/JWT, URL-embedded
 passwords, high-entropy opaque tokens, base64 decoding to such
 material) or a credential subject bound to a value: explicit
@@ -87,6 +97,28 @@ SOURCES = ("official_api", "official_dashboard_export",
 MAX_ROWS = 200
 MAX_AMOUNT = 10 ** 15
 MAX_TEXT = 128
+# Split stop-loss (2026-12-20): provider/unit positive charset
+# allowlist. Display labels only -- never a path, key, or
+# command -- so "." / "/" carry no traversal meaning here.
+_PROVIDER_UNIT_MAX = {"provider": 64, "unit": 32}
+_PROVIDER_UNIT_RE = re.compile(r"^[A-Za-z0-9 ._()/\-]+$")
+
+
+def _provider_unit_format_ok(name, value):
+    """Positive charset gate for provider/unit: ASCII letters,
+    digits, space, . _ - / ( ) only, provider <= 64 / unit
+    <= 32 chars, empty legal. Leading/trailing space is
+    non-conforming (the write path strips, so a stored padded
+    value never came through it). Every operator (= : fullwidth
+    forms), leet glyph (@ $ ! |), quote, and non-ASCII character
+    is outside the set by construction."""
+    if not isinstance(value, str):
+        return False
+    if value == "":
+        return True
+    return (len(value) <= _PROVIDER_UNIT_MAX[name]
+            and value == value.strip()
+            and _PROVIDER_UNIT_RE.match(value) is not None)
 FUTURE_SKEW = timedelta(minutes=5)
 # Matched against separator-normalized keys (lowercase, all
 # non-alphanumerics stripped), so api_key / api-key / x-api-key
@@ -1267,13 +1299,22 @@ def _tail_operator_value(variant, seg_end):
     passes); an operator with only punctuation after
     it carries no token."""
     tail = variant[seg_end:]
+    # Single-pass linear (M-PERF-R38): suffix alphanumeric
+    # presence precomputed in one reverse pass, so a pure
+    # operator tail is O(n), not O(n^2). Semantics unchanged:
+    # an operator binds iff a non-dash-placeholder tail after
+    # it carries an alphanumeric token.
+    suffix_alnum = [False] * (len(tail) + 1)
+    for pos in range(len(tail) - 1, -1, -1):
+        suffix_alnum[pos] = (tail[pos].isalnum()
+                             or suffix_alnum[pos + 1])
     for pos, ch in enumerate(tail):
         if ch not in "=:为是":
             continue
         after = tail[pos + 1:]
         if re.match(r"\s*-{2,}(\s|$)", after):
             continue
-        if any(c.isalnum() for c in after):
+        if suffix_alnum[pos + 1]:
             return True
     return False
 
@@ -1846,9 +1887,19 @@ def _validate(row, tenant_id, now):
         return None, ("account_ref format invalid: reserved "
                       "credential-shaped prefix")
     for name in ("provider", "unit"):
+        # Secret layer first (pinned reasons unchanged for
+        # bound/strong shapes), then the split charset gate:
+        # a binding-family escape is still format-refused.
+        # Validation completes before any write, so a format
+        # refusal leaves nothing stored.
         if _secret_shaped_value(fields[name]):
             return None, (f"secret-shaped value refused in {name}: "
                           "quota sync never carries credentials")
+        if not _provider_unit_format_ok(name, fields[name]):
+            return None, (
+                f"{name} format invalid: use ASCII letters, "
+                "digits, space, . _ - / ( ) only, at most "
+                f"{_PROVIDER_UNIT_MAX[name]} chars")
     if fields["source"] not in SOURCES:
         return None, ("source not in allowlist; only "
                       "official/authorized quota interfaces "
@@ -2054,10 +2105,14 @@ def _view(row, now, ttl):
     if not _account_ref_format_ok(text["account_ref"]):
         _redact("account_ref", "invalid (redacted)")
     for name in ("provider", "unit"):
-        if len(text[name]) > MAX_TEXT:
-            _redact(name, "invalid (redacted)")
-        elif text[name] and _secret_shaped_value(text[name]):
+        # Redaction is output-only; the stored original is
+        # judged, never the redacted text. Secret-shaped
+        # keeps its pinned note; any other charset/length
+        # non-conformance (split gate) redacts as invalid.
+        if text[name] and _secret_shaped_value(text[name]):
             _redact(name, "secret-shaped (redacted)")
+        elif not _provider_unit_format_ok(name, text[name]):
+            _redact(name, "invalid (redacted)")
     if not text["agent_id"] or len(text["agent_id"]) > MAX_TEXT \
             or _secret_shaped_value(text["agent_id"]):
         _redact("agent_id", "invalid (redacted)")

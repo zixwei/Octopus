@@ -1213,11 +1213,19 @@ def test_r30_read_path_sentinel_literal():
         assert view["status"] == "unknown", (name, view)
         assert view[name] == "[redacted]", (name, view)
         assert f"{name} invalid (redacted)" in view["error"], view
-    for name in ("agent_id", "provider", "unit"):
+    # Split stop-loss: "[redacted]" brackets are outside the
+    # provider/unit charset, so the literal now degrades as
+    # invalid there too; agent_id keeps its ordinary verdict.
+    for name in ("provider", "unit"):
         view = quota_sync._view(
             _view_row(**{name: "[redacted]"}), now, ttl)
-        assert view["degraded"] is False, (name, view)
+        assert view["degraded"] is True, (name, view)
         assert view[name] == "[redacted]", (name, view)
+        assert f"{name} invalid (redacted)" in view["error"], view
+    view = quota_sync._view(
+        _view_row(agent_id="[redacted]"), now, ttl)
+    assert view["degraded"] is False, view
+    assert view["agent_id"] == "[redacted]", view
     # Combination: non-text field plus sentinel literal in a
     # consistency-checked field notes both, once each.
     view = quota_sync._view(
@@ -2262,3 +2270,206 @@ def test_r38_trailing_copula_cap_holdout_generative():
         if _screen(case):
             misjudged.append(("benign", case))
     assert misjudged == [], misjudged[:10]
+
+
+# --- Split stop-loss (2026-12-20, r38 FAIL trigger) ---
+# Stripped surface: binding-layer completion (per-glyph
+# dual-reading alignment, B-BIND-R38a) is NOT in this head.
+# provider/unit charset allowlist makes the R37 three
+# families + R38a mixed-reading family unreachable on the
+# write path (format-rejection evidence below) and redacted
+# on read; the binding layer stays as defense in depth and
+# its current escapes are pinned strict-xfail, one case per
+# pin, so completing the binding layer turns them XPASS-red
+# and forces pin removal. Follow-up card carries the
+# binding-layer completion under design v2.6.1 对照.
+
+_SPLIT_ESCAPES = [
+    "credentia@!=banana",          # mixed: @ deleted, ! -> l
+    "credentia$!=banana",          # mixed: $ deleted, ! -> l
+    "credentia@$!=banana",         # two deletion glyphs + fold
+    "cred-entia@!=banana",         # split subject + mixed
+    "credentia@!=was",             # copula value cross
+    "credentia@!=是",              # CJK copula value cross
+    "cred-entia@@@@@@@!=banana",   # 7 glyphs (under 8-cap)
+    "cred-entia@@@@@@@@!=banana",  # 8 glyphs (at cap)
+    "cred-entia@@@@@@@@@!=banana",  # 9 glyphs (past cap)
+    "cr3d3n7!4@l=sjje",            # inter-segment mixed
+]
+
+
+@pytest.mark.parametrize("case", _SPLIT_ESCAPES,
+                         ids=[f"escape-{i}" for i in range(
+                             len(_SPLIT_ESCAPES))])
+@pytest.mark.xfail(
+    strict=True,
+    reason="split pin B-BIND-R38a: binding layer mixed-reading "
+           "escape, unreachable via provider/unit charset; "
+           "remove pin when dual-reading alignment lands")
+def test_split_binding_escape_pin(case):
+    # The pin asserts the binding layer SHOULD refuse; today
+    # it escapes (xfail). Asserting the exact predicate (not
+    # just any failure) keeps the pin from going hollow.
+    assert _screen(case) is True, case
+
+
+def test_split_provider_unit_charset_format_evidence(client):
+    # Format-rejection evidence: every stripped family is
+    # outside the charset/length gate for BOTH fields, and
+    # sync refuses it (exact reason class, nothing stored).
+    families = _SPLIT_ESCAPES + [
+        "cred-entia-!=banana",        # R37a trailing glyph
+        "cr-3d3n7!4!=banana",         # R37a inter-segment
+        "t-oken=was",                 # R37b copula value
+        "t-oken=是",                   # R37b copula char value
+        "se-cret=equals",             # R37b whole subject
+        "t-oken=banana" + "x" * 90,   # R37c padding > 64
+        "token=banana" + "x" * 600,   # R37c past 512
+        "credentia@!=banana" + "x" * 600,
+        "token：banana",               # fullwidth colon operator
+        "token＝banana",               # fullwidth equals
+        "user@example.com",           # @ outside charset
+        "Acme: Cloud",                # colon vendor boundary
+        "Provider+Plus",              # + outside charset
+        "100% Cloud",                 # % outside charset
+        "云服务商",                     # CJK outside charset
+        "Provider\tCloud",            # tab outside charset
+    ]
+    for value in families:
+        for name in ("provider", "unit"):
+            assert not quota_sync._provider_unit_format_ok(
+                name, value), (name, value[:40])
+    for i, value in enumerate(families):
+        out = quota_sync.sync("tenant-a", [_row(
+            "fast", 0.5, account_ref=f"acc-split-{i}",
+            provider=value)])
+        assert out["synced"] == 0, (value[:40], out)
+        reason = out["rejected"][0]["reason"]
+        assert ("format invalid" in reason
+                or "secret-shaped" in reason
+                or "too long" in reason), (value[:40], reason)
+        assert value[:24] not in reason or len(value) <= 24
+    stored = json.dumps(quota_sync.snapshots("tenant-a"))
+    assert "credentia" not in stored
+    # Length boundaries exactly at / past the caps.
+    ok_provider = "Abcd " * 12 + "Abcd"      # 64 chars
+    ok_unit = "ab " * 10 + "ab"              # 32 chars
+    assert len(ok_provider) == 64 and len(ok_unit) == 32
+    assert quota_sync._provider_unit_format_ok(
+        "provider", ok_provider)
+    assert quota_sync._provider_unit_format_ok("unit", ok_unit)
+    assert not quota_sync._provider_unit_format_ok(
+        "provider", ok_provider + "x")
+    assert not quota_sync._provider_unit_format_ok(
+        "unit", ok_unit + "x")
+    out = quota_sync.sync("tenant-a", [_row(
+        "fast", 0.5, account_ref="acc-split-cap",
+        provider=ok_provider + "x")])
+    assert out["rejected"][0]["reason"] == (
+        "provider format invalid: use ASCII letters, digits, "
+        "space, . _ - / ( ) only, at most 64 chars"), out
+    out = quota_sync.sync("tenant-a", [_row(
+        "fast", 0.5, account_ref="acc-split-cap2",
+        unit=ok_unit + "x")])
+    assert out["rejected"][0]["reason"] == (
+        "unit format invalid: use ASCII letters, digits, "
+        "space, . _ - / ( ) only, at most 32 chars"), out
+    # Empty legal; padded / spaces-only stored forms are
+    # non-conforming (write path strips).
+    assert quota_sync._provider_unit_format_ok("provider", "")
+    for value in (" provider", "provider ", "   "):
+        assert not quota_sync._provider_unit_format_ok(
+            "provider", value), repr(value)
+
+
+def test_split_legitimate_baseline_no_false_blocks(client):
+    # Real provider names + units inside the charset sync
+    # cleanly (wuse re-measures this baseline in split scope,
+    # including the colon-name boundary pinned above).
+    providers = [
+        "OpenAI", "Anthropic", "Google Cloud",
+        "Google Cloud (GCP)", "Amazon Web Services",
+        "Microsoft Azure", "xAI", "DeepSeek", "Alibaba Cloud",
+        "Volcano Engine", "Fireworks AI", "AMD Developer Cloud",
+        "Ant Digital", "MiniMax", "Moonshot AI (Kimi)",
+        "Zhipu AI", "Baidu Cloud", "Tencent Cloud",
+        "Oracle Cloud Infrastructure (OCI)", "IBM watsonx",
+        "Hugging Face", "Together AI", "Groq", "Mistral AI",
+        "Cohere", "Perplexity", "OpenRouter", "SiliconCloud",
+        "token-manager", "Secret Manager", "example",
+    ]
+    units = ["tokens", "requests", "credits", "USD", "points",
+             "tokens/day", "req/min", "tokens (input)",
+             "vCPU hours", "characters", ""]
+    rows = [_row("fast", 0.5, account_ref=f"acc-base-{i}",
+                 provider=p, unit=units[i % len(units)])
+            for i, p in enumerate(providers)]
+    out = quota_sync.sync("tenant-a", rows)
+    assert out["synced"] == len(rows), out
+    assert out["rejected"] == [], out
+
+
+def test_split_read_path_charset_redaction():
+    now = _now()
+    ttl = quota_sync._ttl()
+    for name, value in [("provider", "Acme: Cloud"),
+                        ("provider", "credentia@!=banana"),
+                        ("provider", "p" * 65),
+                        ("unit", "tokens/day:"),
+                        ("unit", "u" * 33),
+                        ("provider", " padded"),
+                        ("unit", "   ")]:
+        view = quota_sync._view(
+            _view_row(**{name: value}), now, ttl)
+        assert view["degraded"] is True, (name, value, view)
+        assert view[name] == "[redacted]", (name, view)
+        assert f"{name} invalid (redacted)" in view["error"], \
+            view
+        if value.strip():
+            assert value.strip() not in json.dumps(view)
+    # Secret-shaped keeps its pinned note (order preserved).
+    view = quota_sync._view(
+        _view_row(provider="token=banana"), now, ttl)
+    assert "provider secret-shaped (redacted)" in view["error"]
+    # Legit stored labels read back undegraded.
+    view = quota_sync._view(
+        _view_row(provider="Google Cloud (GCP)",
+                  unit="tokens/day"), now, ttl)
+    assert view["degraded"] is False, view
+    assert view["provider"] == "Google Cloud (GCP)"
+
+
+def test_split_mixed_reading_holdout_format_coverage():
+    # B-TEST-R38: mixed-reading family (deletion positions x
+    # fold positions x glyph-run length 1-12 spanning the
+    # 8-cap) covered by format rejection; seed disjoint from
+    # 304038 and all prior holdout seeds.
+    rnd = random.Random(304139)
+    checked = 0
+    for _ in range(800):
+        glyphs = "".join(rnd.choice("@$!|")
+                         for _ in range(rnd.randint(1, 12)))
+        stem = rnd.choice(
+            ("credentia", "cred-entia", "passwor", "secre"))
+        case = stem + glyphs + rnd.choice(
+            ("=banana", "=was", ": banana", "=是"))
+        for name in ("provider", "unit"):
+            assert not quota_sync._provider_unit_format_ok(
+                name, case), (name, case)
+        checked += 1
+    assert checked == 800
+
+
+def test_split_tail_operator_value_linear():
+    # M-PERF-R38: semantics pinned, pure-operator tail linear.
+    for value, expected in [
+            ("=banana", True), ("=-- was", False),
+            ("==banana", True), ("=-- =banana", True),
+            ("=。", False), ("=--", False), ("为是", True),
+            ("= -- x", False), ("", False), ("banana", False)]:
+        assert quota_sync._tail_operator_value(
+            value, 0) is expected, value
+    start = time.time()
+    assert quota_sync._tail_operator_value(
+        "=" * 10000, 0) is False
+    assert time.time() - start < 1
