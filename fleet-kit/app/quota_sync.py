@@ -272,11 +272,34 @@ _LEET_DIGITS = {"0": "o", "1": "i", "3": "e", "4": "a", "5": "s",
 
 
 def _normalize(text):
-    decomposed = unicodedata.normalize("NFKD", str(text))
+    text = str(text)
+    if text.isascii():
+        # NFKD is identity on ASCII, no ASCII char is in
+        # Cf/Mn/Me, and every confusable key is non-ASCII:
+        # the full pipeline is a no-op (r28 B-PERF).
+        return text
+    decomposed = unicodedata.normalize("NFKD", text)
     stripped = "".join(
         ch for ch in decomposed
         if unicodedata.category(ch) not in ("Cf", "Mn", "Me"))
     return stripped.translate(_CONFUSABLES)
+
+
+_PROTECT_RE = re.compile(r"auth0|oauth2|\d{4}", re.I)
+_DIGIT_TO_PRIV = str.maketrans(
+    "0123456789",
+    "".join(chr(0xE110 + i) for i in range(10)))
+_PRIV_TO_DIGIT = str.maketrans(
+    "".join(chr(0xE110 + i) for i in range(10)),
+    "0123456789")
+_LEET_SYMBOL = str.maketrans({"@": "a", "$": "s"})
+_DIGIT_SEGMENT_RE = re.compile(
+    r"(?<=[A-Za-z]-)(?:(?:19|20)\d\d|\d{4,})\b"
+    r"|\b(?:19|20)\d\d(?=-[A-Za-z])"
+    r"|\b\d{4,}(?=-[A-Za-z])")
+_LEET_AGGRESSIVE = str.maketrans(
+    {"@": "a", "$": "s", "0": "o", "1": "i", "3": "e",
+     "4": "a", "5": "s", "7": "t", "8": "b", "!": "i"})
 
 
 def _fold_protecting_identifiers(text, fold):
@@ -289,7 +312,7 @@ def _fold_protecting_identifiers(text, fold):
     _V25_STATS["fold_steps"] += 1
     _V25_STATS["fold_max_state"] = max(
         _V25_STATS["fold_max_state"], min(len(text), 46))
-    if not re.search(r"auth0|oauth2|\d{4}", text, re.I):
+    if not _PROTECT_RE.search(text):
         # No identifier spelling to protect, fold directly
         # (r28 B-PERF: a lower() copy of the whole text per
         # fold was the foldheavy regression).
@@ -304,20 +327,12 @@ def _fold_protecting_identifiers(text, fold):
     # Digit-wise private-use mapping, restored by one
     # translate: per-segment placeholder restore was
     # O(segments x text) on fold-heavy input (B-PERF).
-    _to_priv = str.maketrans(
-        "0123456789",
-        "".join(chr(0xE110 + i) for i in range(10)))
-    _from_priv = str.maketrans(
-        "".join(chr(0xE110 + i) for i in range(10)),
-        "0123456789")
-    protected = re.sub(
-        r"(?<=[A-Za-z]-)(?:(?:19|20)\d\d|\d{4,})\b"
-        r"|\b(?:19|20)\d\d(?=-[A-Za-z])"
-        r"|\b\d{4,}(?=-[A-Za-z])",
-        lambda m: m.group().translate(_to_priv), protected)
+    protected = _DIGIT_SEGMENT_RE.sub(
+        lambda m: m.group().translate(_DIGIT_TO_PRIV),
+        protected)
     return fold(protected).replace(
         "\ue000", "auth0").replace(
-        "\ue001", "oauth2").translate(_from_priv)
+        "\ue001", "oauth2").translate(_PRIV_TO_DIGIT)
 
 
 def _leet_fold(text):
@@ -326,7 +341,7 @@ def _leet_fold(text):
     def fold(t):
         folded = re.sub(r"(?<=[A-Za-z])[0134578](?=[A-Za-z])",
                         lambda m: _LEET_DIGITS[m.group()], t)
-        return folded.translate(str.maketrans({"@": "a", "$": "s"}))
+        return folded.translate(_LEET_SYMBOL)
     return _fold_protecting_identifiers(text, fold)
 
 
@@ -334,10 +349,8 @@ def _leet_fold_aggressive(text):
     # Whole-token leet: p@55w0rd -> password, p455 -> pass,
     # w0rd -> word. Digits fold everywhere in this variant only;
     # the plain variant keeps digit-suffix rules meaningful.
-    return _fold_protecting_identifiers(text, lambda t: t.translate(
-        str.maketrans(
-            {"@": "a", "$": "s", "0": "o", "1": "i", "3": "e",
-             "4": "a", "5": "s", "7": "t", "8": "b", "!": "i"})))
+    return _fold_protecting_identifiers(
+        text, lambda t: t.translate(_LEET_AGGRESSIVE))
 
 
 def _screen_variants(value):
