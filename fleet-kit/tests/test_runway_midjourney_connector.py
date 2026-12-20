@@ -578,7 +578,8 @@ _RULE_IDS = frozenset(
 )
 _LABELS = frozenset(
     "apikey secretkey accesstoken authtoken bearertoken "
-    "refreshtoken idtoken sessiontoken password passwd "
+    "refreshtoken idtoken sessiontoken password passwd pwd pw "
+    "pass passcode pswd cred creds "
     "passphrase secret token credential credentials "
     "authorization cookie setcookie privatekey clientsecret "
     "apisecret sharedsecret signingkey encryptionkey accesskey "
@@ -665,7 +666,8 @@ _WRAP_CLOSE = ")]}>\"'`"
 _GLUE_RE = re.compile(r"[_\-./ \t]+")
 _SEP_STRONG = (
     r"[\]\)\}>\"'`]*\s*"
-    r"(?:(?:->|=>|\u2192|\u21d2|:=|::|[:=|])\s*)+")
+    r"(?:(?:->|=>|~>|;>|<->|<=|>=|!=|<>|&&|>>|<<|"
+    r"\u2192|\u21d2|:=|::|[:=|;~<>])\s*)+")
 _SEP_WEAK = (
     r"[\]\)\}>\"'`]*"
     r"(?:\s+[-\u2014\u2013]\s*|\s*[-\u2014\u2013]\s+)")
@@ -822,7 +824,7 @@ def _strong_ids(text, depth=0):
         if not m.group(2) and not m.group(3):
             continue
         token = _clean_value(
-            m.group(3).lstrip("=|:>"))
+            m.group(3).lstrip("=|:>;~"))
         if _is_placeholder(token):
             continue
         if token.lower().startswith(
@@ -845,8 +847,17 @@ def _strong_ids(text, depth=0):
     # and the slash run after the scheme folds; an empty
     # user with a password still rejects.
     if re.search(
-        r"(?i)\b[a-z][a-z0-9+.-]*:/+[^/\s@\"']*"
-        r":[^/\s@\"']+@",
+        r"(?i)\b[a-z][a-z0-9+.-]*:[/\\]+[^/\\\s@\"']*"
+        r":[^/\\\s@\"']+@",
+        text,
+    ) or re.search(
+        # Authority userinfo with backslash separator is
+        # the colon form's sibling (Nexus glm-5p3);
+        # percent views fold %5C into this shape.
+        r"(?i)(?:\b[a-z][a-z0-9+.-]*:[/\\]+|//|\\\\)"
+        r"[^/\\\s@\"']+\\+[^/\\\s@\"']+@"
+        r"|\b[a-z][a-z0-9+.-]*:(?://\\+|\\\\\\+)"
+        r"[^/\\\s@\"']+@",
         text,
     ):
         ids.add("STR-05")
@@ -1064,6 +1075,15 @@ def _label_match(comps, labels):
     return False
 
 
+def _pwd_path_legal(candidate, token):
+    """Bare pwd is also the working-directory name: a
+    digit-free alpha path value stays legal, carrier
+    forms (pwdValue/PWD_VALUE) never use this."""
+    return _components(candidate) == ["pwd"] and bool(
+        re.fullmatch(r"(?:/|~/)[A-Za-z]+(?:/[A-Za-z]+)*",
+                     token))
+
+
 def _label_of(key):
     if str(key) in _CN_LABELS:
         return str(key)
@@ -1143,7 +1163,8 @@ def _binding_ids(text):
               "authorization", "cookie", "private",
               "client", "shared", "signing", "encryption",
               "master", "otp", "totp", "idtoken", "sig",
-              "jwt", "code", "sid", "pass", "key")
+              "jwt", "code", "sid", "pass", "pwd", "pw",
+              "passcode", "pswd", "cred", "key")
     if not any(root in text.lower() for root in _roots) \
             and not any(c in text for label in _CN_LABELS
                         for c in label):
@@ -1172,7 +1193,8 @@ def _binding_ids(text):
                 continue
             raw, strict = bound
             token = _clean_value(raw)
-            if _is_placeholder(token):
+            if _is_placeholder(token) or _pwd_path_legal(
+                    candidate, token):
                 continue
             if token.lower() in ("bearer", "basic"):
                 continue
@@ -1212,6 +1234,7 @@ def _binding_ids(text):
             continue
         token = _clean_value(bound[0])
         if not _is_placeholder(token) \
+                and not _pwd_path_legal(m.group(1), token) \
                 and _value_shape(token):
             ids.add("LBL-04")
     # Query + fragment entry: ? & ; | # delimiters, same
@@ -1227,6 +1250,7 @@ def _binding_ids(text):
             continue
         token = _clean_value(bound[0])
         if not _is_placeholder(token) \
+                and not _pwd_path_legal(m.group(1), token) \
                 and _value_shape(token):
             ids.add("LBL-02")
             ids.add("LBL-04")
@@ -1589,22 +1613,36 @@ def _comment_ids(line, pinned_bearer=False):
         single = bool(re.fullmatch(
             r"(?:\"[^\"]*\"|'[^']*'|`[^`]*`|[^\s]+)",
             rest))
-        prose_sentence = len(tokens) > 1 and all(
-            re.fullmatch(r"[A-Z][a-z]+[.,;:!?]?", t)
-            for t in tokens)
         first_strong = bool(first) and (
             any(c.isdigit() for c in first)
             or any(c in "._~+/=-" for c in first.strip(
                 "._~+/=-"))
             or (first.isalpha() and len(first) >= 12))
+        # B-FB-R49: env-name shape alone never triggers;
+        # a prose sentence (heading name or capitalised /
+        # all-caps first word, ordinary alpha words, no
+        # strong first token, no credential label) is
+        # legal. All-lower assignment prose under a
+        # lower-case name ("# note: fill locally") and
+        # strong first tokens stay blocked.
+        prose_sentence = (
+            len(tokens) > 1 and not first_strong
+            and not _label_of(name)
+            and all(re.fullmatch(
+                r"[A-Za-z]+(?:'[A-Za-z]+)?[.,;:!?]?", t)
+                for t in tokens)
+            and (name.isupper()
+                 or tokens[0][:1].isupper())
+            and "=" not in view[m.end():m.end() + span[2]])
+        if prose_sentence:
+            continue
         if _label_of(name) or _ENV_NAME_RE.fullmatch(name) \
                 or first_strong \
                 or (single and _value_shape(first)) \
                 or (len(tokens) >= 2 and all(
                     t.isalpha() and t.islower()
                     for t in tokens)):
-            if not prose_sentence:
-                ids.add("FMT-TOML-04")
+            ids.add("FMT-TOML-04")
     return ids
 
 
@@ -1964,7 +2002,7 @@ def test_root_gitignore_covers_dotenv():
 
 
 # --- Gate matrix (attempt46) ----------------------------------
-_SALT = "bf01db6a1647c72013438347a663f750"
+_SALT = "9096dd660513ff55a4778aa13d747653"
 _SEED = _hashlib.sha256(
     (_SALT + ":312-format-holdout-v1").encode()
 ).hexdigest()
@@ -2192,11 +2230,11 @@ def test_link_checks(tmp_path=None):
 
 
 def test_salt_holdout_format_families():
-    # New SALT bf01db6a... issued in fix list 7884190433
+    # SALT rotates per fix list; current 9096dd66... (7885223389)
     # (attempt48 FAIL); old seed retired.
     assert _SEED == (
-        "b8d50cd0a263a8aa6c3f5fcaf90fb3f64d58e5793e09d2c53"
-        "d6d915d07bed26f")
+        "237e248a79db1beea1d1f50355de690e94f213d98c34bcc1b"
+        "70f4453c79ed91a")
     rng = _random.Random(int(_SEED[:16], 16))
     blocked = legal = 0
     failures = []
@@ -3083,3 +3121,174 @@ def test_attempt50_holdout_separator_entry_combos():
         expect(entry.format(sep=sep, tok=tok), False)
     assert not failures, failures
     assert blocked >= 40 and legal >= 20, (blocked, legal)
+
+
+# --- attempt51 matrix (7885223389 six items) ----------------
+# B-ROOT/SEP: ; and ~ join the single _SEP_STRONG
+# definition, so every entry consumes them identically.
+# B-LBL: pwd is a label root component. B-STR05: slash
+# runs fold across / and \\. B-FB: comment prose
+# sentences stay legal, true assignments stay blocked.
+# B-TEST: SALT 9096dd66... (7885223389) seeds holdout.
+# M-PERF-R49 same-shape local: parent 8a33b53 7.048s vs
+# attempt51 6.346s (200x4 prose shapes, 2026-12-20 ET).
+_A51_SEPS = ["; ", " ~ ", ";", "~", ";; ", "~~ ",
+             ";= ", "~> ", " ; ", " ~"]
+
+
+def test_attempt51_matrix_counts_and_ids():
+    blocked = legal = 0
+    for sep in _A51_SEPS:
+        for text in (f"password{sep}hunter2x",
+                     f"Bearer{sep}Abc12345x",
+                     f"Basic{sep}Abc12345x",
+                     f"--password{sep}hunter2x",
+                     f"?sig{sep}hunter2x",
+                     f"#sig{sep}hunter2x",
+                     f"SSHPASS{sep}hunter2x",
+                     f"pwd{sep}hunter2x"):
+            assert _prose_ids(text), text
+            blocked += 1
+        assert "FMT-TOML-04" in _comment_ids(
+            f"# foo{sep}hunter2x"), sep
+        blocked += 1
+        for text in (f"password{sep}${{OCTOPUS_KEY}}",
+                     f"Bearer{sep}${{OCTOPUS_KEY}}",
+                     f"pwd{sep}required",
+                     f"tokenCount{sep}hunter2x"):
+            assert _prose_ids(text) == set(), (
+                text, _prose_ids(text))
+            legal += 1
+    # pwd root component family + metadata exemption.
+    for text in ("pwdValue=hunter2x", "pwd_value: hunter2x",
+                 "pwd-value: hunter2x", "userPwd=hunter2x",
+                 "pwdField=hunter2x", "PWD=hunter2x",
+                 "--pwd hunter2x", "?pwd=hunter2x",
+                 "pwd123: hunter2x"):
+        assert _prose_ids(text), text
+        blocked += 1
+    for text in ("pwdCount: hunter2x", "pwdType: hunter2x",
+                 "pwd: required", "pwdRequired: yes"):
+        assert _prose_ids(text) == set(), (
+            text, _prose_ids(text))
+        legal += 1
+    # Backslash slash-run userinfo, scheme independent.
+    for text in (r"https:\\user:pass1234@host",
+                 r"ftp:\\user:pass@host.example/",
+                 r"ws:\/user:pass@host.example/",
+                 r"https:/\user:pass@host.example/",
+                 r"wss:\\\\:pass@host.example/"):
+        assert "STR-05" in _prose_ids(text), text
+        blocked += 1
+    for text in (r"https:\\example.com/mcp",
+                 r"https:\\user@example.com",
+                 r"C:\Users\example\file.txt"):
+        assert _prose_ids(text) == set(), (
+            text, _prose_ids(text))
+        legal += 1
+    # Comment prose legal family vs true assignment.
+    for text in ("# NOTE: See docs",
+                 "# TODO: FIX THIS LATER",
+                 "# WARNING: DO NOT SHARE",
+                 "# NOTE: See the docs for details",
+                 "# TODO: Update this later",
+                 "# WARNING: Do not share this",
+                 "# Info: This is fine",
+                 "# FIXME: Refactor later please"):
+        assert _comment_ids(text) == set(), (
+            text, _comment_ids(text))
+        legal += 1
+    for text in ("# NOTE: hunter2x",
+                 "# TODO: hunter2 extra",
+                 "# WARNING: abcdefghijkl extra",
+                 "# note: fill locally",
+                 "# foo: hunter2 extra words",
+                 "# api_key: hunter2x"):
+        assert "FMT-TOML-04" in _comment_ids(text), text
+        blocked += 1
+    # Nexus glm-5p3/deepseek sibling families.
+    for text in ("password<=hunter2x", "password>=hunter2x",
+                 "password!=hunter2x", "password<>hunter2x",
+                 "password&&hunter2x", "password>>hunter2x",
+                 "pwValue: hunter2x",
+                 "passcodeValue: hunter2x",
+                 "pswdValue: hunter2x",
+                 "credValue: hunter2x",
+                 "passValue: hunter2x",
+                 r"https://user\hunter2x@example.com",
+                 r"https://user%5Chunter2x@example.com",
+                 r"//user\hunter2x@example.com",
+                 "PWD_VALUE=/home/user"):
+        assert _prose_ids(text), text
+        blocked += 1
+    for text in ("PWD=/home/user", "pwd: /home/user",
+                 "passCount: hunter2x",
+                 r"DOMAIN\user@example.com"):
+        assert _prose_ids(text) == set(), (
+            text, _prose_ids(text))
+        legal += 1
+    assert "FMT-TOML-04" in _comment_ids(
+        "# NOTE = rotate the key monthly")
+    blocked += 1
+    assert blocked >= 100 and legal >= 50, (blocked, legal)
+
+
+def test_attempt51_holdout_dimensions():
+    # New SALT 9096dd66... seed samples every attempt49
+    # family: cross-entry separators, pwd root,
+    # backslash userinfo, comment prose.
+    rng = _random.Random(int(_SEED[:16], 16) ^ 0xA51)
+    seen = set()
+    blocked = legal = 0
+    failures = []
+
+    def expect(text, should, family, comment=False):
+        nonlocal blocked, legal
+        if (text, should) in seen:
+            return
+        seen.add((text, should))
+        ids = _comment_ids(text) if comment \
+            else _prose_ids(text)
+        if should:
+            blocked += 1
+            if not ids:
+                failures.append((family, text))
+        else:
+            legal += 1
+            if ids:
+                failures.append((family, text, ids))
+
+    letters = "abcdefghijklmnopqrstuvwxyz"
+    tok = lambda: "".join(
+        rng.choice(letters) for _ in range(6)) + \
+        rng.choice("0123456789") + "x"
+    for _ in range(40):
+        sep = rng.choice(_A51_SEPS + _A50_SEPS)
+        entry = rng.choice([
+            "password{sep}{tok}", "Bearer{sep}Abc{tok}",
+            "--password{sep}{tok}", "?sig{sep}{tok}",
+            "SSHPASS{sep}{tok}", "pwdValue{sep}{tok}",
+            "userPwd{sep}{tok}"])
+        expect(entry.format(sep=sep, tok=tok()),
+               True, "H51-entry")
+    for scheme in ("https", "ftp", "ws", "wss", "http"):
+        for slashes in ("\\\\", "\\/", "/\\", "\\\\\\\\"):
+            expect(f"{scheme}:{slashes}user:pass@h.example/",
+                   True, "H51-userinfo")
+    for text in ("# NOTE: hunter2x", "# TODO: hunter2 x",
+                 "# note: fill locally"):
+        expect(text, True, "H51-comment", comment=True)
+    for _ in range(36):
+        sep = rng.choice(_A51_SEPS + _A50_SEPS)
+        entry = rng.choice([
+            "password{sep}${{OCTOPUS_KEY}}",
+            "pwdCount{sep}{tok}", "tokenType{sep}{tok}"])
+        expect(entry.format(sep=sep, tok=tok()),
+               False, "H51-legal")
+    for text in ("# NOTE: See docs",
+                 "# TODO: FIX THIS LATER",
+                 "# WARNING: DO NOT SHARE",
+                 "# Info: This is fine"):
+        expect(text, False, "H51-prose", comment=True)
+    assert not failures, failures
+    assert blocked >= 60 and legal >= 25, (blocked, legal)
