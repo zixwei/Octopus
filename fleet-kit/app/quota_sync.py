@@ -274,20 +274,28 @@ _CONFUSABLES = str.maketrans({
     "Ꮉ": "W", "Ꮊ": "W", "Ꮋ": "W", "Ꮌ": "W", "Ꮍ": "W",
     "Ꮎ": "W", "Ꮏ": "W", "Ꮐ": "L", "Ꮑ": "N",
 })
-# Leet glyph closed set (B-BIND-R34c audit): deterministic
-# digits 0/3/4/5/7/8 and symbols @/$; ambiguous glyphs
-# 1/!/| each fold to i or l (c1ientsecret / credentia!s /
-# va|uetoken only fold to a subject under ->l, p1n / p!n /
-# p|n only under ->i, so both mappings generate variants
-# and coexist, and the guided fold chooses per position).
-# 2/6/9 are not leet glyphs -- they are boundary digits
-# (pass2 / sha256 / gpt4 / oauth2 readings unchanged);
-# every other symbol is a separator, not a glyph.
+# Leet glyph closed set (B-BIND-R34c audit, B-BIND-R35b
+# ruling): deterministic digits 0/3/4/5/6/7/8/9 and
+# symbols @/$ (6->b / 9->g are standard mappings, word-
+# initial included: 6earer / si9nin9 fold to subjects);
+# ambiguous glyphs 1/!/| each fold to i or l
+# (c1ientsecret / credentia!s / va|uetoken only fold to a
+# subject under ->l, p1n / p!n / p|n only under ->i, so
+# both mappings generate variants and coexist, and the
+# guided fold chooses per position). Folding serves
+# subject recognition only: digit-segment exemptions are
+# judged on the original spelling (key123456 / sha256 /
+# ipv6 / win1999 keep their readings -- the guided parse
+# keeps a tail digit segment whole and no fold of those
+# spellings reaches a subject). 2 is not a leet glyph --
+# it is a boundary digit (pass2 / oauth2 readings
+# unchanged); every other symbol is a separator.
 _LEET_DETERMINISTIC = {"0": "o", "3": "e", "4": "a", "5": "s",
-                       "7": "t", "8": "b", "@": "a", "$": "s"}
+                       "6": "b", "7": "t", "8": "b", "9": "g",
+                       "@": "a", "$": "s"}
 _LEET_AMBIGUOUS = frozenset("1!|")
 _LEET_GLYPHS = frozenset(_LEET_DETERMINISTIC) | _LEET_AMBIGUOUS
-_LEET_GLYPH_RE = re.compile(r"[0134578@!$|]")
+_LEET_GLYPH_RE = re.compile(r"[013456789@!$|]")
 
 
 # Deletion table for Cf/Mn/Me below U+3000 (r30
@@ -373,8 +381,9 @@ def _context_fold_text(t, ambiguous):
     # glyphs stay, so boundary digit segments keep their
     # segment boundary (73s35510nkey -> 73sessionkey,
     # s35510nkey73 -> sessionkey73) and pass2 / auth0 /
-    # window2024 readings are unaffected. Non-leet digits
-    # (2/6/9) inside a run stay digits.
+    # window2024 readings are unaffected. The boundary
+    # digit 2 inside a run stays a digit; head/tail 6/9
+    # fold on the guided/aggressive routes only.
     folded = re.sub(
         r"(?<=[A-Za-z])[0-9]+(?=[A-Za-z])",
         lambda m: "".join(
@@ -719,7 +728,7 @@ _STRONG_SUBJECTS = (
     "authtoken", "clientsecret", "privatekey", "secretkey",
     "accesskey", "masterkey", "signingkey", "encryptionkey",
     "sessionkey", "authkey", "secret", "token", "credential", "credentials",
-    "cookie", "bearer")
+    "cookie", "bearer", "signing")
 _WEAK_SUBJECTS = ("auth", "oauth", "session", "cred", "creds",
                   "pass", "key", "keys", "pin", "otp", "pw")
 _SUBJECT_ALT = "|".join(sorted(_STRONG_SUBJECTS + _WEAK_SUBJECTS,
@@ -1066,6 +1075,142 @@ def _operator_between(variant, start, end):
     return True
 
 
+# Segment-sequence reassembly bounds (B-BIND-R35a): a
+# separator-split subject (t-oken, t-o-k-e-n,
+# cr3d3nt-141) is recovered by bounded DP over adjacent
+# segment sequences. The concatenation cap covers the
+# longest subject+filler+copula compound; screened
+# strings are <=128 chars, so the variant bound only
+# skips oversized direct screens, which keep the
+# single-segment judgment (guided-bound precedent).
+_REASSEMBLY_CONCAT_MAX = 32
+_REASSEMBLY_VARIANT_MAX = 512
+_REASSEMBLY_GAP_RE = re.compile(r"[ \t\-_./*+~\\]*\Z")
+
+
+@lru_cache(maxsize=4096)
+def _reassembled_subject(concat):
+    """(subject, copula) when a reassembled segment
+    sequence reads as a subject alone or subject +
+    filler (+ copula) under the same folding +
+    closed-vocabulary segmentation as a glued run, else
+    None. Benign compounds (tokenizer / secretary /
+    auth0 / oauth2 spellings) never reassemble into a
+    subject."""
+    low = concat.lower()
+    if low.startswith(_BENIGN_COMPOUNDS):
+        return None
+    forms = [low]
+    if _LEET_GLYPH_RE.search(concat):
+        forms += [
+            _leet_fold_context(concat, "i").lower(),
+            _leet_fold_context(concat, "l").lower(),
+            (_guided_run(concat) or "").lower(),
+            _leet_fold_aggressive(
+                concat, _LEET_AGGRESSIVE_I).lower(),
+            _leet_fold_aggressive(
+                concat, _LEET_AGGRESSIVE_L).lower(),
+        ]
+    for form in forms:
+        if form in _STRONG_SUBJECTS or form in _WEAK_SUBJECTS:
+            return (form, False)
+        pieces = _vocab_split(form)
+        if pieces and (pieces[0] in _STRONG_SUBJECTS
+                       or pieces[0] in _WEAK_SUBJECTS):
+            rest = pieces[1:]
+            if all(piece in _FILLER for piece in rest):
+                return (pieces[0], False)
+            if rest and rest[-1] in _COPULAS and all(
+                    piece in _FILLER for piece in rest[:-1]):
+                return (pieces[0], True)
+    return None
+
+
+def _reassembly_hit(variant, segments):
+    """Separator-split subject binding (B-BIND-R35a):
+    adjacent segment sequences whose gaps are empty or
+    separator-only (space / - _ . / * + ~ \\) -- never an
+    operator, quote, bracket or pipe, so reassembly
+    cannot cross a value boundary -- are concatenated
+    (bounded DP: every start, extend while the
+    concatenation fits the cap) and judged by
+    _reassembled_subject. A sequence with no separator
+    gap is one run and already judged by the segment
+    rule. The reassembled subject span runs from the
+    first segment start to the last segment end; the
+    deciding segment and the explicit/adjacency
+    judgment are exactly the span rule's (se-cret banana
+    passes, se-cret=banana refuses, secret-window-2024
+    keeps its descriptive deciding segment). A weak
+    subject reassembled against an adjacent digit
+    segment keeps the weak glued-digit limit
+    (ses-sion2 / au-th0 pass like session2 / auth0)."""
+    if len(variant) > _REASSEMBLY_VARIANT_MAX:
+        return False
+    n = len(segments)
+    for i in range(n):
+        concat = ""
+        separated = False
+        for j in range(i, n):
+            if j > i:
+                gap = variant[segments[j - 1][2]:segments[j][1]]
+                if not _REASSEMBLY_GAP_RE.fullmatch(
+                        "".join(ch for ch in gap
+                                if ch not in "@!$|")):
+                    break
+                if gap:
+                    separated = True
+                    # A leet glyph sitting in the gap is
+                    # part of the spelled subject, not a
+                    # separator (cr3-d3n7!41svalu3 split
+                    # at the !): keep it in the concat.
+                    concat += "".join(
+                        ch for ch in gap if ch in "@!$|")
+            concat += segments[j][0]
+            if len(concat) > _REASSEMBLY_CONCAT_MAX:
+                break
+            if j == i or not separated:
+                continue
+            found = _reassembled_subject(concat)
+            if not found:
+                continue
+            subject, copula = found
+            seg_end = segments[j][2]
+            if copula:
+                if j + 1 < n and _bound_token(
+                        segments[j + 1][0]):
+                    return True
+                continue
+            k = j + 1
+            while k < n and segments[k][0].lower() in _FILLER:
+                k += 1
+            if k < n and segments[k][0].lower() in _COPULAS:
+                if k + 1 < n and _bound_token(
+                        segments[k + 1][0]):
+                    return True
+                continue
+            if k >= n:
+                if k > j + 1 and _operator_between(
+                        variant, seg_end, segments[-1][1]):
+                    return True
+                continue
+            nxt = segments[k][0]
+            if (subject in _WEAK_SUBJECTS and k == j + 1
+                    and nxt.isdigit()
+                    and segments[k][1] == seg_end):
+                continue
+            if _operator_between(variant, seg_end,
+                                 segments[k][1]):
+                if _bound_token(nxt):
+                    return True
+            elif _segment_value(nxt) or (
+                    nxt.isalpha() and k + 1 < n
+                    and segments[k + 1][0].isdigit()
+                    and segments[k + 1][1] == segments[k][2]):
+                return True
+    return False
+
+
 @lru_cache(maxsize=512)
 def _segment_binding_hit(variant):
     """Identifier-form binding (N2/N3, B-BIND-R31 span rule):
@@ -1098,6 +1243,8 @@ def _segment_binding_hit(variant):
                 _spanned_segments(variant, camel=True)),
             _merge_compound_spanned(
                 _spanned_segments(variant, camel=False))):
+        if _reassembly_hit(variant, segments):
+            return True
         for i, (seg, seg_start, seg_end) in enumerate(segments):
             low = seg.lower()
             if low.startswith(_BENIGN_COMPOUNDS):

@@ -1007,6 +1007,36 @@ def test_v261_deletion_regression():
                 "scripts/regen_attested.py"):
         assert not os.path.exists(
             os.path.join(here, "..", rel)), rel
+    # B-TEST-R35: the retained leet/guided/reassembly
+    # tables exist and are load-bearing -- deleting or
+    # altering any of them breaks a named verdict below.
+    assert quota_sync._LEET_DETERMINISTIC == {
+        "0": "o", "3": "e", "4": "a", "5": "s", "6": "b",
+        "7": "t", "8": "b", "9": "g", "@": "a", "$": "s"}
+    assert quota_sync._LEET_AMBIGUOUS == frozenset("1!|")
+    assert quota_sync._LEET_GLYPHS == (
+        frozenset(quota_sync._LEET_DETERMINISTIC)
+        | quota_sync._LEET_AMBIGUOUS)
+    for glyph in "013456789@!$|":
+        assert quota_sync._LEET_GLYPH_RE.search(glyph), glyph
+    assert "69".translate(
+        quota_sync._LEET_AGGRESSIVE_I) == "bg"
+    assert "69".translate(
+        quota_sync._LEET_AGGRESSIVE_L) == "bg"
+    assert quota_sync._GUIDED_RUN_MAX == 256
+    index = quota_sync._guided_vocab_index()
+    assert "signing" in index["s"]
+    assert "bearer" in index["b"]
+    assert quota_sync._guided_run("si9nin9") == "signing"
+    assert quota_sync._guided_run("6earer") == "bearer"
+    assert quota_sync._REASSEMBLY_CONCAT_MAX == 32
+    assert quota_sync._REASSEMBLY_VARIANT_MAX == 512
+    assert quota_sync._reassembled_subject("token") == (
+        "token", False)
+    assert quota_sync._reassembled_subject(
+        "cr3d3nt141") == ("credential", False)
+    assert quota_sync._reassembled_subject(
+        "tokenizer") is None
 
 
 def test_v261_independent_holdout_generative():
@@ -1752,4 +1782,148 @@ def test_r35_mixed_leet_holdout_generative():
                        for _ in range(rnd.randint(3, 10)))
         if not _screen(f"{spelled}{op}{word}"):
             misjudged.append((spelled, op, word))
+    assert misjudged == [], misjudged[:10]
+
+
+def test_r36_separator_split_and_standard_leet_cross():
+    # B-BIND-R35a: separator-split subjects. Dimensions:
+    # every subject x every split position x separator
+    # {- _ . /} x plain/leet spelling, long chains, and
+    # double splits on short subjects; adjacency with a
+    # pure-letter token stays descriptive, the protection
+    # surface keeps its verdicts.
+    import itertools
+    reject, allow = [], []
+    leet = {"o": "0", "e": "3", "a": "4", "s": "5",
+            "t": "7", "b": "6", "g": "9", "i": "1",
+            "l": "1"}
+    subjects = (list(quota_sync._STRONG_SUBJECTS)
+                + list(quota_sync._WEAK_SUBJECTS))
+    for subject in subjects:
+        spelled = "".join(leet.get(c, c) for c in subject)
+        for sep in "-_./":
+            for i in range(1, len(subject)):
+                reject += [
+                    f"{subject[:i]}{sep}{subject[i:]}=banana",
+                    f"{spelled[:i]}{sep}{spelled[i:]}=banana"]
+            reject.append(sep.join(subject) + "=banana")
+            if len(subject) <= 8:
+                for i, j in itertools.combinations(
+                        range(1, len(subject)), 2):
+                    reject.append(
+                        f"{subject[:i]}{sep}{subject[i:j]}"
+                        f"{sep}{subject[j:]}=banana")
+    # Checklist named surface (a) + sibling separators.
+    reject += [
+        "t-oken=banana", "se-cret=banana",
+        "enc-ryptionkey=banana", "cr3d3nt-141=banana",
+        "t-o-k-e-n=banana", "t oken = banana",
+        "pass*word=banana", "t-oken-value=banana",
+        "token-va-lue=banana", "cli-ent-secret=banana",
+        "ke-y=banana", "se-cret abc123",
+        "cr3-d3n7!41svalu3=banana",
+        "c|!en/ts3cr37=banana",
+        "encrypt10nk3y/va|/u3=banana"]
+    allow += [
+        "se-cret banana", "t-oken banana", "ke-y banana",
+        "tokenizer=banana", "token-izer=banana",
+        "to-ken-izer=banana", "secretary=banana",
+        "sec-retary=banana", "example.com/token",
+        "example.com/to-ken", "path/to/secret",
+        "secret-window-2024", "secret-window=banana",
+        "t-oken-window=banana", "oauth2=banana",
+        "auth0=banana", "au-th0=banana",
+        "ses-sion2=banana", "key6=banana"]
+    # B-BIND-R35b: 6->b / 9->g standard mappings in the
+    # deterministic set, word-initial included; digit-
+    # segment exemptions judged on the original spelling.
+    for word in subjects + ["bearervalue", "signingvalue",
+                            "signingkeyvalue"]:
+        for ch, rep in (("b", "6"), ("g", "9")):
+            spots = [i for i, c in enumerate(word) if c == ch]
+            for r in range(1, len(spots) + 1):
+                for combo in itertools.combinations(spots, r):
+                    spelled = list(word)
+                    for i in combo:
+                        spelled[i] = rep
+                    reject.append(
+                        "".join(spelled) + "=banana")
+    reject += ["6earer=banana", "6earervalue=banana",
+               "si9nin9=banana", "signing=banana"]
+    allow += [
+        "sha256=banana", "sha-256=banana", "ipv6=banana",
+        "win1999=banana", "1999 token", "gpt4=banana",
+        "pass2=banana", "session2=banana",
+        "key123456", "key123456=banana",
+        "signing banana", "signing ceremony"]
+    escapes = [c for c in reject if not _screen(c)]
+    assert escapes == [], \
+        f"{len(escapes)}/{len(reject)} escapes: {escapes[:10]}"
+    false_blocks = [c for c in allow if _screen(c)]
+    assert false_blocks == [], \
+        f"{len(false_blocks)}/{len(allow)} false blocks: " \
+        f"{false_blocks[:10]}"
+    # Performance bound: long split chains and many-segment
+    # descriptive text stay near-linear (reassembly DP is
+    # bounded by concat length, no subsequence explosion).
+    for value in ("t-" * 60 + "oken=banana",
+                  "a-" * 60 + "=banana",
+                  "x " * 60 + "=banana",
+                  "-".join("credentialvalue") + "=banana"):
+        start = time.time()
+        _screen(value)
+        assert time.time() - start < 1, value[:24]
+
+
+def test_r36_split_leet_holdout_generative():
+    # Independent hold-out for B-BIND-R35a/b: seed disjoint
+    # from the main cross and from 303261/303312/303432/
+    # 303533/303634/303735; random subject + filler, random
+    # deterministic leet (6/9 included) and ambiguous
+    # glyphs, 1-3 random separator splits, explicit
+    # binding. Benign compounds split the same way stay
+    # allowed.
+    rnd = random.Random(303836)
+    subjects = [s for s in quota_sync._STRONG_SUBJECTS]
+    deterministic = {"o": "0", "e": "3", "a": "4",
+                     "s": "5", "t": "7", "b": "6",
+                     "g": "9"}
+    misjudged = []
+    for _ in range(800):
+        glued = rnd.choice(subjects) + rnd.choice(
+            ("value", "code", "string", "text", ""))
+        spelled = []
+        for c in glued:
+            if c in "il" and rnd.random() < 0.7:
+                spelled.append(rnd.choice("1!|"))
+            elif c in deterministic and rnd.random() < 0.7:
+                spelled.append(deterministic[c])
+            else:
+                spelled.append(c)
+        spelled = "".join(spelled)
+        cuts = sorted(rnd.sample(
+            range(1, len(spelled)),
+            min(len(spelled) - 1, rnd.randint(1, 3))))
+        pieces, prev = [], 0
+        for cut in cuts:
+            pieces.append(spelled[prev:cut])
+            prev = cut
+        pieces.append(spelled[prev:])
+        split = pieces[0]
+        for piece in pieces[1:]:
+            split += rnd.choice("-_./") + piece
+        op = rnd.choice(("=", "=>", ": ", "== ", " is ",
+                         " equals ", "是", "为"))
+        word = "".join(rnd.choice(string.ascii_lowercase)
+                       for _ in range(rnd.randint(3, 10)))
+        if not _screen(f"{split}{op}{word}"):
+            misjudged.append((split, op, word))
+    for _ in range(200):
+        benign = rnd.choice(
+            ("tokenizer", "secretary", "secretariat"))
+        cut = rnd.randint(1, len(benign) - 1)
+        split = (benign[:cut] + rnd.choice("-_./")
+                 + benign[cut:])
+        if _screen(f"{split}=banana"):
+            misjudged.append(("benign", split))
     assert misjudged == [], misjudged[:10]
