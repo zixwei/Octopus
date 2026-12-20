@@ -2310,10 +2310,10 @@ class ThirdPartyConnectorStore {
                 }
                 break;
               case ClearAftermathKind.writeTombstoneOnly:
-                final SyncActionsupplementAction =
+                final SyncAction supplementAction =
                     writeTombstoneOnlyAfterClearAction(
                         cluster.identityFields);
-                final boolsupplementOk = await cloud.writeTombstoneOnly(
+                final bool supplementOk = await cloud.writeTombstoneOnly(
                   cluster.def.id,
                   clearId,
                   label: cluster.label,
