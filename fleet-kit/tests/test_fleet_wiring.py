@@ -541,3 +541,23 @@ def test_create_task_acceptance_and_user_reviewer(client):
     t=_task(_board(client), "T-099")
     assert t["reviewer"] == "user"
     assert t["snapshot"]["acceptance"] == ["owner sees button"]
+
+
+def test_b2_lead_agent_remarks_card_dispatched_by_another(client):
+    """B2 wiring: the tenant lead agent (AI_FLEET_FLEET_LEAD_AGENT)
+    maps to the P0 lead role in fleet.set_category, so it may
+    re-mark a card it did not dispatch; a plain non-dispatcher
+    agent may not."""
+    r = client.post("/fleet/tasks",
+                    json={"task_id": "T-060", "title": "ordinary work"},
+                    headers=CODER)   # dispatcher = coder, not the lead
+    assert r.status_code == 200, r.text
+    assert _task(_board(client), "T-060")["category"] == "ordinary"
+    denied = client.post("/fleet/tasks/T-060/category",
+                         json={"category": "payment"}, headers=RESEARCHER)
+    assert denied.status_code == 409, denied.text
+    ok = client.post("/fleet/tasks/T-060/category",
+                     json={"category": "payment"}, headers=LEAD)
+    assert ok.status_code == 200, ok.text
+    assert ok.json()["category"] == "payment"
+    assert _task(_board(client), "T-060")["category"] == "payment"

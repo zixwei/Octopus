@@ -132,7 +132,10 @@ class CardStatus(str, Enum):
 EVENT_VERBS = ("claim", "release", "mark_lost_and_return", "block", "unblock",
                "breaker_switch", "split", "deliver", "return_for_changes",
                "accept_done", "suspend", "resume", "void", "handoff",
-               "return_expired", "escalate", "action_card")
+               "return_expired", "escalate", "action_card",
+               "handoff_remind", "handoff_check", "handoff_reassign",
+               "category", "question_default", "question_escalate",
+               "stocktake")
 
 
 
@@ -310,6 +313,15 @@ class Task(_CleanModel):
     # gate list (deliverables/criteria/non_goals/unresolved);
     # the surviving entries must not pass gates alone.
     six_field_partial: bool = False
+    # Taskflow step 1 (v3 N3/N4). category: "" ordinary | "payment" |
+    # "r01". The mark only decides expiry/reassign behaviour; it is not
+    # and never substitutes for R-01 consent (CI+review+accept / user).
+    category: str = ""
+    handoff_at: Optional[datetime] = None   # pending_handoff since (ACK ladder clock)
+    handoff_from: Optional[str] = None
+    ack_stage: int = 0          # 0 none, 1 reminded, 2 checked, 3 settled
+    reassigned_from: list = field(default_factory=list)  # barred from claim (409)
+    claim_frozen: bool = False  # stocktake freeze (N4 存量处置)
 
 
 @dataclass
@@ -343,6 +355,9 @@ class Question(_CleanModel):
     switched_to: Optional[str] = None
     resolution: Optional[str] = None
     resolved_by: Optional[str] = None
+    expires_at: Optional[datetime] = None   # N1: every Q expires
+    default_executed: bool = False          # N1: 按默认执行 marker
+    escalated: bool = False                 # N1: irreversible expiry escalation, once
 
 
 @dataclass

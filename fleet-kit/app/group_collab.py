@@ -705,7 +705,8 @@ def _create_commander_cards(tenant_id, chat_id, goal, commander, steps,
                     instruction=card["instruction"],
                     deliverables=card["deliverables"],
                     acceptance_criteria=card["acceptance_criteria"],
-                    non_goals=card["non_goals"])
+                    non_goals=card["non_goals"],
+                    confirm_category=True)
             except Exception as exc:  # noqa: BLE001 -- B3-R3: ANY failure
                 if isinstance(exc, FleetError) and "exists" in str(exc):
                     try:
