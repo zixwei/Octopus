@@ -271,6 +271,15 @@ _LEET_DIGITS = {"0": "o", "1": "i", "3": "e", "4": "a", "5": "s",
                 "7": "t", "8": "b"}
 
 
+# Deletion table for Cf/Mn/Me below U+3000 (r30
+# B-PERF-R29): the per-char category join was the
+# non-ASCII fold cost; translate is C-speed and exact
+# for every codepoint the table covers.
+_STRIP_TABLE = {
+    cp: None for cp in range(0x3000)
+    if unicodedata.category(chr(cp)) in ("Cf", "Mn", "Me")}
+
+
 def _normalize(text):
     text = str(text)
     if text.isascii():
@@ -279,6 +288,11 @@ def _normalize(text):
         # the full pipeline is a no-op (r28 B-PERF).
         return text
     decomposed = unicodedata.normalize("NFKD", text)
+    if max(decomposed, default="") < "\u3000":
+        # Bounded non-ASCII path: every Cf/Mn/Me char
+        # present is in the deletion table.
+        return decomposed.translate(
+            _STRIP_TABLE).translate(_CONFUSABLES)
     stripped = "".join(
         ch for ch in decomposed
         if unicodedata.category(ch) not in ("Cf", "Mn", "Me"))
@@ -459,8 +473,16 @@ def _screen_variants(value):
     # (%26%23x70..., \\u0026#x70...), so gating strategies on
     # "&" in the raw seed loses exactly those chains. Seeds are
     # deduped; entity-free values generate no extra seeds.
+    # Entity strategies differ only when an entity can
+    # appear, which needs %, backslash or & in the
+    # normalized seed (fullwidth markers fold to ASCII
+    # in _normalize, so the check is post-fold); without
+    # them every strategy is the same fixed point and
+    # re-decoding is pure fold cost (r30 B-PERF-R29).
     strategies = [None, "short-hex", "x-decimal",
-                   "bounded-decimal"]
+                   "bounded-decimal"] \
+        if any(mark in seeds[0] for mark in "%\\&") \
+        else [None]
     for strategy in strategies:
         text = decode_fixed_point(seeds[0], strategy)
         if text not in seeds:
@@ -2260,9 +2282,16 @@ def _compound_parts(low, depth=0):
             # Attested-tier parts only: a syllable+quad
             # opaque part (exagg in notexagghome) does not
             # carry a compound rescue (r25 family bound).
-            if end - pos <= 4 and _attested_short(part) \
-                    and part[-1] != part[-2] \
-                    and _quad_misses(part)[0] == 0:
+            # The evidence is the same at every part length
+            # (r30 B-BASE-R29): short parts attested-short
+            # quad-clean, longer parts attested full words;
+            # a length window on parts false-blocked the
+            # compound legal space (bookclubpaper).
+            if (end - pos <= 4 and _attested_short(part)
+                    and part[-1] != part[-2]
+                    and _quad_misses(part)[0] == 0
+                    or end - pos >= 5
+                    and _attested_word(part)):
                 best[pos] = max(best[pos], best[end] + 1)
     return best[0] if best[0] >= 2 else 0
 
@@ -2513,13 +2542,19 @@ def _basic_segmentation(low, depth=0):
         if pos in memo:
             return memo[pos]
         memo[pos] = -1
-        for end in range(pos + 4, n + 1):
+        for end in range(pos + 3, n + 1):
             part = low[pos:end]
-            # Every segment attested full word (r28
-            # B-STACK): gere|ader and doge|eticket are not
+            # Every segment attested (r28 B-STACK):
+            # gere|ader and doge|eticket are not
             # home|garden; a quad-clean fragment segment
-            # does not carry a basic attribution.
-            if _attested_word(part):
+            # does not carry a basic attribution.  Short
+            # segments take the same attested-short
+            # evidence as compound parts (r30 B-BASE-R29).
+            if _attested_word(part) or (
+                    len(part) <= 4
+                    and _attested_short(part)
+                    and part[-1] != part[-2]
+                    and _quad_misses(part)[0] == 0):
                 rest = go(end)
                 if rest >= 0:
                     memo[pos] = max(memo[pos], rest + 1)
@@ -2541,13 +2576,13 @@ def _v25_rescue(low):
         # multi-part compound branch (r27 B-BASE) still
         # applies up to the part cap.
         return len(low) <= 46 and (
-            _compound_parts(low) >= 3
+            _compound_parts(low) >= 2
             or _derived_evidence(low) and any(
                 low.endswith(suffix)
                 and _compound_parts(
-                    low[:-len(suffix)]) >= 3
+                    low[:-len(suffix)]) >= 2
                 for suffix in _SUFFIXES
-                if len(low) - len(suffix) >= 9))
+                if len(low) - len(suffix) >= 6))
     if len(low) < 5:
         return low[0] in _VOWELS and _attested_short(low[1:]) \
             and _quad_misses(low[1:])[0] == 0
@@ -2574,11 +2609,22 @@ def _v25_rescue(low):
             if len(suffix) >= 3
             and len(low) - len(suffix) >= 3):
         return True
-    if len(low) >= 9 and _compound_parts(low) >= 3:
-        # Triple-plus compound of evidence parts (r27
-        # B-BASE: bookclubdogwalkmudbath, dogedogwalk):
-        # complete multi-part parse is descriptive evidence
-        # the density pipeline cannot see across part seams.
+    if len(low) >= 7 and _compound_parts(low) >= 2:
+        # Compound of attested parts (r27 B-BASE triple,
+        # r30 B-BASE-R29 two-part and nested): a complete
+        # attested-part segmentation is descriptive
+        # evidence the density pipeline cannot see across
+        # part seams, at any part count or nesting depth.
+        # Transform/stacked/repeat/laundered gates run
+        # before this rescue and are not bypassed by it.
+        return True
+    if len(low) >= 9 and _derived_evidence(low) and any(
+            low.endswith(suffix)
+            and _compound_parts(low[:-len(suffix)]) >= 2
+            for suffix in _SUFFIXES
+            if len(low) - len(suffix) >= 6):
+        # Nested compound stem + closed suffix
+        # (bookclubdogwalkness class, r30 B-BASE-R29).
         return True
     if len(low) >= 6 and _descriptive_parse(
             low, require_b=True):
@@ -2629,6 +2675,20 @@ def _symbol_chunk_shaped(tok):
     parts = [s for s in re.split(r"[^A-Za-z0-9]+", tok) if s]
     if len(parts) < 2:
         return False
+    # Long symbol chain (r30 B-SYM-R29): a reduplicative
+    # repeat segment is non-descriptive evidence, and in
+    # a chain of >= 3 segments the first such segment
+    # decides, however long the chain runs (baba# x30);
+    # the scan is linear and exits at that segment.  A
+    # two-segment repeat pair (baba#gigi) stays
+    # descriptive.
+    if len(parts) >= 3:
+        for seg in parts:
+            low = seg.lower()
+            if seg.isalpha() and len(low) >= 4 \
+                    and len(low) % 2 == 0 \
+                    and low[:len(low) // 2] * 2 == low:
+                return True
     nd = 0
     for seg in parts:
         if seg.isdigit():
@@ -2798,92 +2858,332 @@ _STRONG_SUFFIXES = (
     "est", "ed", "ing", "ies", "ied", "es", "s")
 
 
-def _transform_hard(low):
-    """Out-of-class transform hard signal (r28 B-TRANS):
-    a y->i / e-drop / undoubling stem borrowing evidence
-    outside its suffix class.  Attested full-word evidence
-    does not exempt a hard signal (writable, brekkily);
-    a stem whose y-form is attested with a quad-clean
-    profile (happi->happy, verifi->verify) or a short /
-    polysyllabic e-drop stem in an attested whole word
-    (likable, capable, vegetable) carries no hard signal.
+@lru_cache(maxsize=16384)
+def _common_parts_segmentation(low):
+    """Segmentation into exactly 2 common parts of
+    length >= 3 (sun|bath); chemical fragment
+    segmentations (ace|tani|lid) do not count."""
+    n = len(low)
+    return n <= 11 and any(
+        _common_word(low[:i]) and _common_word(low[i:])
+        for i in range(3, n - 2))
+
+
+def _transform_hard(low, _depth=0):
+    """Out-of-class transform hard signal (r28 B-TRANS,
+    r30 B-TRANS-R29): a y->i / e-drop / undoubling stem
+    borrowing evidence outside its suffix class.  The
+    exemption lands on the FULL word: a common-attested
+    whole word (family, capable) or an attested whole
+    word (prettily, readable, snazziness) carries no hard
+    signal, but an attested y-form / e-form / undoubled
+    base does not exempt an unattested derivative
+    (snazziity, veuves, quartettful, seizery).  The one
+    class where attestation does not exempt is the
+    monosyllabic CVC e-drop stem before a derivational
+    suffix (writable, movable: disclosed known limit);
+    common attestation separates that class (likable).
+    Every suffix parse is judged, and a chained suffix
+    (tizziical+ly) inherits the stem's hard signal.
     """
-    # A common-attested whole word is lexicalized, not a
-    # transform borrowing (family, decision, capable);
-    # broad dwyl attestation alone does not exempt
-    # (writable, ridable are dwyl-only).
     if _common_word(low):
         return False
     # Productive prefix over an attested, transform-clean
     # remainder (restoppable = re + stoppable) is not a
     # borrowing; the remainder carries the evidence.
-    for prefix in ("re", "un", "pre"):
-        if low.startswith(prefix) and len(low) > len(prefix) + 4 \
-                and _attested_word(low[len(prefix):]) \
-                and not _transform_hard(low[len(prefix):]):
-            return False
-    for suffix in _STRONG_SUFFIXES:
+    if _depth == 0:
+        for prefix in ("re", "un", "pre"):
+            if not low.startswith(prefix) \
+                    or len(low) <= len(prefix) + 4 \
+                    or not _attested_word(
+                        low[len(prefix):]):
+                continue
+            # The borrowing must live in the remainder
+            # only: if the prefixed stem itself has an
+            # attested e-form / y-form (precontribute),
+            # the whole word is the transform derivative.
+            remainder = low[len(prefix):]
+            borrowed = False
+            for suffix in _STRONG_SUFFIXES + (
+                    "ery", "ory", "ary", "ol"):
+                if remainder.endswith(suffix) and len(
+                        remainder) - len(suffix) >= 3:
+                    stem = prefix + remainder[
+                        :-len(suffix)]
+                    if _attested_word(stem + "e") or (
+                            stem.endswith("i")
+                            and _attested_word(
+                                stem[:-1] + "y")):
+                        borrowed = True
+                    break
+            if not borrowed:
+                return False
+    full_attested = _attested_word(low)
+    # -axis compound head noun (daxis, yaxis class):
+    # the i is the head noun's own stem, not y->i.
+    if low.endswith("axis") and len(low) <= 7:
+        return False
+    # Single head over a vowel-initial attested
+    # remainder (yaxis = y+axis) is a head form, not a
+    # transform borrowing; a consonant-initial attested
+    # remainder (ethinness = e+thinness) does not exempt
+    # an e-drop stem.
+    if low[0] in "exzqgvtuy" and low[1] in _VOWELS \
+            and _attested_word(low[1:]) and not any(
+                low.endswith(suffix)
+                and _attested_word(
+                    low[:-len(suffix)] + "e")
+                for suffix in _STRONG_SUFFIXES + (
+                    "ery", "ory", "ary", "ol")
+                if len(low) - len(suffix) >= 3):
+        return False
+    suffixes = _STRONG_SUFFIXES + (
+        "ically", "ities", "ments", "ists", "ery", "ory",
+        "ary", "ol")
+    for suffix in suffixes:
         if not low.endswith(suffix) \
                 or len(low) - len(suffix) < 3:
             continue
         stem = low[:-len(suffix)]
-        # y->i stem: consonant+i before any suffix other
-        # than the in-class -ies/-ied; -ily is i-stem + ly.
-        if suffix not in ("ies", "ied") \
-                and len(stem) >= 4 and stem[-1] == "i" \
-                and stem[-2] not in _VOWELS \
-                and not _attested_word(stem) \
-                and not _attested_word(low[1:]) \
-                and not (_quad_misses(stem) == (0, 0)
-                         and _attested_word(
-                             stem[:-1] + "y")):
+        # Chained suffix: the stem itself is an out-of-class
+        # transform derivative (tizziical+ly, snazziity+s).
+        if _depth < 2 and not full_attested and suffix in (
+                "ly", "ally", "ically", "ness", "ments",
+                "ities", "ists", "s", "es") \
+                and _transform_hard(stem, _depth + 1):
             return True
-        # -ty spelling of i-stem + ity (heezi+ty).
-        if suffix == "ity" and len(low) >= 7 \
-                and low[-3] == "i" \
-                and low[-4] not in _VOWELS:
-            istem = low[:-2]
-            if not _attested_word(low) and not (
-                    _quad_misses(istem) == (0, 0)
-                    and _attested_word(istem[:-1] + "y")):
-                return True
-        # e-drop stem: monosyllabic CVC stem whose e-form
-        # is attested (writ+e, mak+e, hop+e) before a
-        # non-e-drop suffix.  The lexicalized class
-        # (capable, likable, notable, madness, widely) is
-        # separated from productive borrowing (ridable,
-        # makable, hopness) by common attestation of the
-        # whole word, not by broad dwyl attestation, which
-        # contains both classes.  Polysyllabic stems
-        # (veget+e) carry no hard signal.
-        if suffix in ("able", "ible", "ity", "ful",
-                      "hood", "ic", "ness", "ly", "ous",
-                      "ive", "al", "ment", "less") \
-                and len(stem) >= 3 \
-                and stem[-1] not in _VOWELS \
-                and stem[-2] in _VOWELS \
-                and stem[-3] not in _VOWELS \
-                and sum(c in _VOWELS for c in stem) == 1 \
-                and not _common_word(low) \
+        # y->i stem: consonant+i stem (snazzi, tizzi) or
+        # ie-final stem (tizzie) before any suffix; the
+        # in-class -ies/-ied/-ily forms are exempt only
+        # when the full word is attested (families,
+        # happily), not by the attested y-form alone.
+        if not full_attested and len(stem) >= 4 \
+                and stem[-1] == "i" \
+                and stem[-2] not in _VOWELS:
+            return True
+        if not full_attested and stem.endswith("ie") \
+                and len(stem) >= 5 \
+                and _attested_word(stem[:-2] + "y"):
+            return True
+        # e-drop stem: stem+e is attested or carries part
+        # evidence (veuve, xylite, seize, quartette,
+        # rulimefoe), at any syllable count and with a
+        # doubled final (quartett, serpett).  -ing/-ed are
+        # the in-class e-drop suffixes.  The monosyllabic
+        # CVC class stays hard even when attested
+        # (writable); every other class is exempt only by
+        # full-word attestation (readable, vegetable).
+        if suffix not in ("ing", "ed") \
+                and (stem[-1] not in _VOWELS
+                     or stem[-1] in "oa"
+                     and _descriptive_parse(stem + "e")) \
                 and (_attested_word(stem + "e")
-                     or _attested_short(stem + "e")):
+                     or _attested_short(stem + "e")
+                     or suffix in (
+                         "able", "ible", "ity", "ful",
+                         "hood", "ic", "ness", "ly", "ous",
+                         "ive", "al", "ment", "less",
+                         "ery", "ory", "ary", "ol")
+                     and (_part_evidence(stem + "e")
+                          or suffix in ("al", "ol")
+                          and _descriptive_parse(
+                              stem + "e"))
+                     and _compound_parts(stem) < 2):
+            monosyllabic_cvc = (
+                len(stem) >= 3
+                and stem[-2] in _VOWELS
+                and stem[-3] not in _VOWELS
+                and sum(c in _VOWELS for c in stem) == 1)
+            if suffix in ("er", "est") and not (
+                    len(stem) >= 3
+                    and stem[-2] in _VOWELS
+                    and stem[-3] not in _VOWELS
+                    and sum(c in _VOWELS
+                            for c in stem) == 1):
+                # Agent-noun -er on a polysyllabic e-stem
+                # is lexicalized derivation (tokenizer);
+                # -ery remains a transform class (seizery).
+                pass
+            elif _common_parts_segmentation(stem):
+                # Compound stem (sunbath+ness): the
+                # e-form attestation is the compound's
+                # own second part, not a borrowing.
+                pass
+            elif suffix in ("s", "es") and len(stem) < 4:
+                # Short-stem plural (fics, yeps): len-4
+                # attestation class, not e-drop borrowing.
+                pass
+            elif not full_attested or (
+                    monosyllabic_cvc and suffix in (
+                        "able", "ible", "ity", "ful",
+                        "hood", "ic", "ness", "ly", "ous",
+                        "ive", "al", "ment", "less")):
+                return True
+        # Plural e-drop (rulimefoes, vebelitaes): the
+        # e-form parses descriptively but neither stem
+        # nor full word carries attested/derived/
+        # compound evidence.  Plurals of derived forms
+        # (newnesses) and compounds (dogwalks) exempt.
+        if suffix in ("s", "es") and not full_attested \
+                and not low.endswith(("ness", "nes")) \
+                and stem[-1] not in "aeiu" \
+                and not _attested_word(stem + "e") \
+                and _descriptive_parse(stem + "e") \
+                and not _attested_word(stem) \
+                and not _attested_short(stem) \
+                and len(low) > 4 \
+                and not _derived_evidence(stem) \
+                and not stem.endswith(
+                    ("ness", "nes", "ity", "ities")) \
+                and _compound_parts(stem) < 2:
             return True
         # Undoubling stem before a non-undoubling suffix:
-        # the stem itself must be attested (full, odd,
-        # stiff, glass); a quad-clean fragment stem
-        # (shett, tenn, hopp) borrows no evidence.
-        if suffix not in ("ed", "ing", "er", "est", "s", "es") \
+        # the undoubled base is attested (quartet, rut,
+        # hop) and the full word is not common
+        # (quartettful, ruttlic, hoppity); common full
+        # words (fullness, oddity, stiffness) exempt at
+        # the top.  Broad attestation alone does not
+        # exempt this class, as with writable.
+        if suffix in (
+                "ity", "ful", "hood", "ic", "ness", "ly",
+                "ous", "ive", "al", "ment", "less", "able",
+                "ible", "ery", "ory", "ary", "ol", "ally",
+                "ically", "ities") \
+                and not stem.endswith(("less", "ness")) \
                 and len(stem) >= 3 \
                 and stem[-1] == stem[-2] \
                 and stem[-1] not in _VOWELS \
-                and not _attested_word(stem) \
-                and not (len(stem) >= 6
-                         and _part_evidence(stem[:-1])
-                         and _quad_misses(stem[:-1])
-                         == (0, 0)) \
-                and not _attested_short(stem):
+                and (_attested_word(stem[:-1])
+                     or _attested_short(stem[:-1])
+                     or _part_evidence(stem[:-1])
+                     and _quad_misses(stem[:-1]) == (0, 0)):
             return True
-        break
+    return False
+
+
+@lru_cache(maxsize=16384)
+def _strict_basic_segmentation(low):
+    """Segmentation into >= 2 attested full words of
+    length >= 4 (ticket|club); fragment parts do not
+    count (epa|per|club is not a basic attribution)."""
+    n = len(low)
+    memo = {n: 0}
+
+    def go(pos):
+        if pos in memo:
+            return memo[pos]
+        memo[pos] = -1
+        for end in range(pos + 4, n + 1):
+            if _attested_word(low[pos:end]):
+                rest = go(end)
+                if rest >= 0:
+                    memo[pos] = max(memo[pos], rest + 1)
+        return memo[pos]
+
+    return go(0) >= 2
+
+
+@lru_cache(maxsize=16384)
+def _common_segmentation(low):
+    """Segmentation into common words: >= 3 parts of
+    length >= 3 (sun|report|club) or 2 parts of length
+    >= 4 (ticket|club).  Two short fragments (gut|urn)
+    do not carry a compound reading."""
+    n = len(low)
+    # Two parts: one long common part carries the
+    # compound reading (ticket|dog); two short
+    # fragments (gut|urn) do not.
+    if any(_common_word(low[:i])
+           and _common_word(low[i:])
+           and max(i, n - i) >= 5
+           for i in range(3, n - 2)):
+        return True
+    # Three or more parts with one long part
+    # (sun|report|club); three short fragments
+    # (dog|gut|urn) do not.
+    memo = {n: {(0, 0)}}
+
+    def go(pos):
+        if pos in memo:
+            return memo[pos]
+        out = set()
+        memo[pos] = out
+        for end in range(pos + 3, n + 1):
+            if _common_word(low[pos:end]):
+                for parts, longest in go(end):
+                    out.add((parts + 1,
+                             max(longest, end - pos)))
+        return out
+
+    return any(parts >= 3 and longest >= 5
+               for parts, longest in go(0))
+
+
+def _double_head_stacked(low):
+    """Double-head stacked form (r30 B-STACK-R29): an
+    attested prefix (or none) over two one-letter heads
+    over an attested / head-form / compound remainder
+    (eepaperclub, etebook, extshirt, mudeereader, tebus).
+    A single head over an attested remainder is legal
+    (uturn, eticket, ereader) and is not double-headed;
+    the whole word attested is lexicalized.  The basic-
+    segmentation exemption does not apply: an attested
+    segment containing the stacked inner form (mudee in
+    mudeereader) lends no evidence, so the check is
+    recursive over the inner segment by construction."""
+    if _attested_word(low) or _common_word(low):
+        # Lexicalized full word (quinn, tyson are common
+        # names, not stacked heads over a remainder).
+        return False
+    # A segmentation into common words (ticket|club,
+    # home|ticket|club, note|book|club) is a descriptive
+    # compound even when a part internally contains two
+    # head letters; the stacked family has no common
+    # segmentation (mudee|reader, ee|paper|club).
+    if _common_segmentation(low):
+        return False
+    # Mineral/chemical suffix class (utsite): judged by
+    # stem evidence, like the stacked gate exemption.
+    for suffix in ("ite", "ide", "ine", "ium", "ate",
+                   "ose", "ase", "ol", "one", "ene",
+                   "yne"):
+        if low.endswith(suffix) and len(low) \
+                - len(suffix) >= 3 and (
+                _stem_evidence(low[:-len(suffix)])
+                or _syllable_parse(low[:-len(suffix)])
+                and _quad_misses(
+                    low[:-len(suffix)])[1] == 0):
+            return False
+    n = len(low)
+    for i in range(n - 2):
+        if low[i] not in "exzqgvtuy" \
+                or low[i + 1] not in "exzqgvtuy":
+            continue
+        prefix = low[:i]
+        if prefix and not (len(prefix) >= 3 and (
+                _attested_word(prefix)
+                or len(prefix) <= 4
+                and _attested_short(prefix))):
+            continue
+        rest = low[i + 2:]
+        if len(rest) < 3:
+            continue
+        # Single-head reading attested (uturn = u+turn,
+        # eticket = e+ticket, eticketclub = e+ticketclub
+        # with attested-word parts): not a double head.
+        # Fragment segmentations (epa|per|club) do not
+        # carry the single-head reading.
+        if not prefix and (
+                _attested_word(low[i + 1:])
+                or _attested_short(low[i + 1:])
+                or _strict_basic_segmentation(
+                    low[i + 1:])):
+            continue
+        if _attested_word(rest) or _attested_short(rest) \
+                or _head_form(rest) \
+                or _compound_parts(rest) >= 2 \
+                or _basic_segmentation(rest):
+            return True
     return False
 
 
@@ -2942,6 +3242,8 @@ def _alpha_value_shaped(tok, _depth=0):
             and low[i] in "exzqgvtuy"
             and _head_form(low[i + 1:], strict=True)
             for i in range(3, n - 5))
+    if _double_head_stacked(low):
+        return True
     if stacked and not _basic_segmentation(low) \
             and not any(
                 low.endswith(suffix)
@@ -3117,11 +3419,16 @@ def _alpha_value_shaped(tok, _depth=0):
             and any(c in _VOWELS for c in low)):
         shaped = True
     laundered = repeat_shaped
-    if not repeat_shaped and _depth == 0:
+    if not repeat_shaped and _depth == 0 and not (
+            _compound_parts(low) >= 2
+            and _basic_segmentation(low)):
         # Shaped-stem suffix gate (r26 B4): a closed suffix
         # on a shaped stem with no stem evidence and no
         # complete descriptive parse is shaped even when
-        # whole-token density passes (vizirrity).
+        # whole-token density passes (vizirrity).  A
+        # complete attested compound segmentation
+        # (cloud|forest|stone) outranks the suffix parse
+        # (r30 B-BASE-R29).
         for suffix in _SUFFIXES:
             if len(suffix) < 2 or not low.endswith(suffix) \
                     or n - len(suffix) < 3:
@@ -3307,9 +3614,17 @@ def _alpha_value_shaped(tok, _depth=0):
         stems.append(low[:-3])
     if not laundered and attested_miss <= 1 and any(
             not _alpha_value_shaped(stem, _depth + 1)
+            and (_attested_word(stem)
+                 or _attested_short(stem)
+                 or _common_word(stem)
+                 or len(stem) <= 3
+                 or _compound_parts(stem) >= 2)
             for stem in stems if len(stem) >= 3):
         # Plural/stem rescue never launders a compound or
-        # repeat shape (noteraccs, cescescesces, r25).
+        # repeat shape (noteraccs, cescescesces, r25), and
+        # the stem must carry attested-tier evidence: a
+        # merely parseable stem (vebelitae, rulimefoe)
+        # does not rescue its plural (r30 B-TRANS-R29).
         return False
     # Exact-repeat reduplication (tomtom, dumdum, pompom):
     # the repeated syllable must be an attested short token
@@ -3399,13 +3714,22 @@ def _alpha_value_shaped(tok, _depth=0):
     # parse (attested/function/derived parts, one-letter-head
     # nodes with basic remainder) is positive evidence and
     # outranks the density profile; laundered compound and
-    # repeat shapes never take this rescue.
-    if not laundered and not repeat_shaped \
-            and not cluster_parts and _v25_rescue(low):
+    # repeat shapes never take this rescue, unless the
+    # whole token also segments into attested parts at
+    # both evidence tiers (sun|report|club, r30
+    # B-BASE-R29): the opaque split is then a syllable
+    # boundary inside a true compound, and the laundered
+    # family (notecabb, sahhpage) has no such segmentation.
+    if not repeat_shaped and not cluster_parts and (
+            not laundered
+            or _compound_parts(low) >= 3
+            and _basic_segmentation(low)) \
+            and _v25_rescue(low):
         return False
     return True
 
 
+@lru_cache(maxsize=16384)
 def _symbol_segmented_shaped(tok):
     """Symbol-segmented strong form (Xk9#mQ2$vL8p class):
     short alnum segments joined by symbols, judged jointly
@@ -3475,6 +3799,7 @@ def _symbol_segmented_shaped(tok):
         return True
     return False
 
+@lru_cache(maxsize=16384)
 def _descriptive_ref_release(tok):
     """Descriptive-ref release (design 3.5, r26 B3): every
     alpha segment carries positive evidence, a date-grammar
@@ -3525,6 +3850,7 @@ def _descriptive_ref_release(tok):
     return date and alpha_seen
 
 
+@lru_cache(maxsize=16384)
 def _bound_value(tok):
     """Value shape in prose binding position (copula/colon/dash/
     adjacency after a subject): digit-bearing, or a long
@@ -3555,6 +3881,7 @@ def _bound_value(tok):
     return _alpha_value_shaped(tok)
 
 
+@lru_cache(maxsize=16384)
 def _segment_value(seg, weak=False):
     """Value shape as an identifier segment after a subject
     segment: secret-12345678 / token-abc123 / prod-secret-
@@ -3592,15 +3919,19 @@ def _placeholder(value):
 
 def _merge_compound_segments(segments):
     merged = []
+    lowers = {}
     i = 0
     while i < len(segments):
-        pair = tuple(s.lower() for s in segments[i:i + 2])
-        if len(pair) == 2 and pair in _COMPOUND_SUBJECTS:
-            merged.append(_COMPOUND_SUBJECTS[pair])
-            i += 2
-        else:
-            merged.append(segments[i])
-            i += 1
+        if i + 1 < len(segments):
+            pair = tuple(
+                lowers.setdefault(seg, seg.lower())
+                for seg in segments[i:i + 2])
+            if pair in _COMPOUND_SUBJECTS:
+                merged.append(_COMPOUND_SUBJECTS[pair])
+                i += 2
+                continue
+        merged.append(segments[i])
+        i += 1
     return merged
 
 
@@ -3613,6 +3944,7 @@ def _raw_segments(variant):
             if seg]
 
 
+@lru_cache(maxsize=512)
 def _segment_binding_hit(variant):
     """Identifier-form binding: subject segment followed by a
     value-shaped segment (optionally through one filler), glued
@@ -3622,12 +3954,21 @@ def _segment_binding_hit(variant):
     normalized view (camelCase split, lowercased) finds subject
     words inside identifiers, the raw view keeps mixed-case
     value tokens intact for the shape judgment."""
+    # Glued-subject prescreen (r30 B-PERF-R29): only
+    # subjects occurring in the variant can glue inside
+    # a segment; scanning every subject over every long
+    # segment was the foldheavy cost.
+    variant_low = variant.lower()
+    glued_subjects = [subject for subject in _STRONG_SUBJECTS
+                      if subject in variant_low]
     for segments in (
             _merge_compound_segments(_segments(variant)),
             _merge_compound_segments(_raw_segments(variant))):
+        lower_cache = {}
         for i, seg in enumerate(segments):
-            low = seg.lower()
-            if low.startswith(_BENIGN_COMPOUNDS):
+            low = lower_cache.setdefault(seg, seg.lower())
+            if low[:1] in "ts" and low.startswith(
+                    _BENIGN_COMPOUNDS):
                 continue
             strong = low in _STRONG_SUBJECTS or low == "authkey"
             weak = low in _WEAK_SUBJECTS
@@ -3658,6 +3999,51 @@ def _segment_binding_hit(variant):
                         segments[start:start + 3])
                     if _descriptive_ref_release(joint_ref):
                         continue
+                    # Descriptive-ref grammar is position-
+                    # and length-independent (r30
+                    # B-DESCREF-R29): after a subject, a
+                    # joint ref carrying a digit-bearing
+                    # segment beside an alpha segment binds
+                    # unless the release above fired.  The
+                    # only releasing digit segment is a
+                    # literal year / plain 4-digit id with
+                    # alpha positive evidence, in any
+                    # position; leet-folded years (2o24,
+                    # zo24, 2o2a) in any position, digit
+                    # tails of any length (1-2 digit and
+                    # 8+ digit alike), and shaped alpha
+                    # stems with an id (gigi-1234) do not
+                    # release.  No length enumeration.
+                    joint_segs = []
+                    for seg in segments[start:start + 3]:
+                        if joint_segs and seg.lower() in (
+                                "is", "equals", "was") \
+                                or joint_segs and \
+                                seg.lower() in _FILLER:
+                            # Prose after the ref
+                            # (playbook2 is healthy, count
+                            # is 42) is not part of it.
+                            break
+                        joint_segs.append(seg)
+                    if len(joint_segs) >= 2 and any(
+                            not seg.isalpha()
+                            for seg in joint_segs) and any(
+                            seg.isalpha()
+                            for seg in joint_segs):
+                        return True
+                    # Long repeat-segment chain after a
+                    # subject (password-baba#baba#...):
+                    # first repeat segment decides.
+                    if len(segments) - start >= 3 and any(
+                            seg.isalpha()
+                            and len(seg) >= 4
+                            and len(seg) % 2 == 0
+                            and seg.lower()[
+                                :len(seg) // 2] * 2
+                            == seg.lower()
+                            for seg in
+                            segments[start:start + 3]):
+                        return True
                     tail = segments[start + 1] \
                         if start + 1 < len(segments) else None
                     if tail is not None and tail.isdigit() \
@@ -3698,7 +4084,7 @@ def _segment_binding_hit(variant):
             # Glued forms inside one segment: password123,
             # mysecret1234, tokenabc123. A descriptive remainder
             # (passwordmanager, secretary) does not bind.
-            for subject in _STRONG_SUBJECTS:
+            for subject in glued_subjects:
                 idx = low.find(subject)
                 if idx < 0:
                     continue
@@ -3732,6 +4118,7 @@ def _join_compound_subjects(text):
     return text
 
 
+@lru_cache(maxsize=512)
 def _prose_binding_hit(variant):
     """Assignment/copula/adjacency binding in running text.
     Assignment syntax (=, =>, quoted JSON value) binds any
@@ -3932,7 +4319,13 @@ def _secret_shaped_value(value, stored_field=False, _depth=0):
             value.strip()):
         return False  # ISO timestamp identifier shape
     variants = _screen_variants(value)
+    seen_variants = set()
     for i, variant in enumerate(variants):
+        if variant in seen_variants:
+            # Identical fold (no leet digits/symbols to
+            # fold): every matcher already judged it.
+            continue
+        seen_variants.add(variant)
         if _prose_binding_hit(variant):
             return True
         if _segment_binding_hit(variant):

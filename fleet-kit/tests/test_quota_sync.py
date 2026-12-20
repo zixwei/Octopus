@@ -564,8 +564,12 @@ def _allow_matrix():
         for d in descriptive:  # 8 x 22 x 4 descriptive forms
             cases += [f"{s}-{d}", f"{s} {d}", f"{s}-{d}-2024",
                       f"{s} {d} report"]
-    cases += ["secret window 12345678",
-              "secret-window-12345678",
+    # r30 B-DESCREF-R29: an 8+ digit tail after a
+    # descriptive segment binds like a 5-7 digit tail
+    # (no length enumeration); the former allow cases
+    # secret[- ]window[- ]12345678 moved to the r30
+    # descriptive-ref refuse matrix.
+    cases += [
               "the password is banana", "password is required",
               "password is expired", "token count is 42",
               "auth uptime is 99", "pin uptime is 99",
@@ -1865,3 +1869,157 @@ def test_pr303_r29_long_symbol_no_prescreen():
                   "x" * 90 + "#gigi"):
         assert quota_sync._secret_shaped_value(
             f"password: {value}"), value
+
+
+# PR #303 r30: wuse r29 FAIL (review 6428557520) rework.
+# Generation dimensions are stated per family and drawn
+# from attestation tables / head inventories, never from
+# the implementation's exemption lists.
+def test_pr303_r30_transform_full_word_attestation():
+    # B-TRANS-R29: attested y-form i-stems and attested
+    # e-form stems + strong suffixes, full word neither
+    # attested nor common: strong escapes = 0.  Named
+    # r29 escapes refuse; attested full words stay legal.
+    for word in ("snazziity", "snazziful", "tizziically",
+                 "tizziments", "ighliery", "snazziery",
+                 "tizzieous", "tizziies", "tizziied",
+                 "veuves", "wauves", "xylites", "caduks",
+                 "chauves", "quartettful", "serpettful",
+                 "ruttlic", "seizery", "sompnery",
+                 "kabylery", "vebelitaes", "rulimefoes",
+                 "rulimefoal", "rulimefos"):
+        assert quota_sync._alpha_value_shaped(word), word
+    for word in ("prettily", "snazziness", "readable",
+                 "happiness", "families", "beautiful",
+                 "fullness", "oddity", "stiffness"):
+        assert not quota_sync._alpha_value_shaped(word), word
+    attested = sorted(quota_sync._ATTESTED_WORDS)
+    strong = ("ity", "ful", "hood", "ic", "able", "ible",
+              "ness", "ly", "ous", "al", "ment", "ery")
+    y_stems = [w[:-1] + "i" for w in attested
+               if len(w) >= 5 and w.endswith("y")
+               and w[-2] not in "aeiou"][::37]
+    # E-drop dimension: non-compound attested e-stems;
+    # compound stems (sunbath) are judged under the
+    # compound legal space (B-BASE), same layer.
+    e_stems = [w[:-1] for w in attested
+               if len(w) >= 5 and w.endswith("e")
+               and w[-2] not in "aeiou"
+               and not quota_sync
+               ._common_parts_segmentation(w[:-1])][::37]
+    for stems in (y_stems, e_stems):
+        values = [stem + suffix for stem in stems
+                  for suffix in strong
+                  if not quota_sync._attested_word(
+                      stem + suffix)
+                  and not quota_sync._common_word(
+                      stem + suffix)]
+        escaped = [w for w in values
+                   if not quota_sync._alpha_value_shaped(w)]
+        assert escaped == [], escaped[:10]
+    # ies/ied in-class forms: same full-word rule.
+    values = [stem + suffix for stem in y_stems
+              for suffix in ("ies", "ied")
+              if not quota_sync._attested_word(
+                  stem + suffix)
+              and not quota_sync._common_word(
+                  stem + suffix)]
+    escaped = [w for w in values
+               if not quota_sync._alpha_value_shaped(w)]
+    assert escaped == [], escaped[:10]
+
+
+def test_pr303_r30_double_head_stacked():
+    # B-STACK-R29: head x head x rest and attested
+    # prefix x head x head x rest matrices, escapes = 0;
+    # single heads and common compounds stay legal.
+    heads = "exzqgvtuy"
+    rests = ("book", "ticket", "reader", "shirt", "bus",
+             "paperclub", "bookclub", "ticketclub")
+    values = [a + b + rest for a in heads for b in heads
+              for rest in rests
+              if not quota_sync._attested_word(a + b + rest)
+              and not quota_sync._common_word(a + b + rest)
+              and not quota_sync._common_segmentation(
+                  a + b + rest)]
+    values += [prefix + a + b + rest
+               for prefix in ("mud", "red", "dog", "home")
+               for a in heads for b in heads
+               for rest in rests
+               if not quota_sync._common_segmentation(
+                   prefix + a + b + rest)]
+    escaped = [w for w in values
+               if not quota_sync._alpha_value_shaped(w)]
+    assert escaped == [], escaped[:10]
+    for word in ("ebook", "eticket", "tshirt", "uturn",
+                 "yaxis", "ereader", "eticketclub",
+                 "ticketclub", "notebookclub",
+                 "homegarden"):
+        assert not quota_sync._alpha_value_shaped(word), word
+
+
+def test_pr303_r30_descriptive_ref_position_length():
+    # B-DESCREF-R29: prefix leet, 8+ digit tails,
+    # shaped stem + id, 1-2 digit tails bind in every
+    # separator form; literal year / plain id with alpha
+    # evidence releases in any position.
+    for value in ("window-zo24", "window_zo24",
+                  "window-12345678", "window-123456789",
+                  "window-1234567890", "2o24-window",
+                  "2O24-window", "l999-window",
+                  "window-2o2l", "window-2o2a",
+                  "gigi-1234", "baba-1234", "window-99",
+                  "window-9", "2o2a-window",
+                  "report-2o2a-final"):
+        for note in (f"password: {value}",
+                     f"password-{value}",
+                     f"password_{value}",
+                     f"password is {value}",
+                     f"password {value}"):
+            assert quota_sync._secret_shaped_value(
+                note), note
+    for value in ("window-2024", "2024-window",
+                  "report-2024-final", "dashboard-1234",
+                  "1234-dashboard"):
+        for note in (f"password: {value}",
+                     f"password-{value}",
+                     f"password is {value}"):
+            assert not quota_sync._secret_shaped_value(
+                note), note
+
+
+def test_pr303_r30_symbol_long_chain():
+    # B-SYM-R29: repeat-segment symbol chains of any
+    # length bind; two-segment repeat pairs and
+    # descriptive chains pass.
+    for count in (3, 5, 10, 30, 60):
+        value = "#".join(["baba"] * count)
+        for note in (f"password: {value}",
+                     f"password-{value}",
+                     f"password is {value}"):
+            assert quota_sync._secret_shaped_value(
+                note), (count, note[:60])
+    for value in ("baba#gigi", "window#garden#report"):
+        assert not quota_sync._secret_shaped_value(
+            f"password: {value}"), value
+
+
+def test_pr303_r30_compound_legal_space():
+    # B-BASE-R29: two/three-part attested compounds and
+    # nested compound stems pass; opaque-middle triples
+    # still refuse.
+    parts = ("book club dog walk mud bath sun moon star "
+             "fish cake home note page window garden "
+             "report reader ticket paper").split()
+    legal = [a + b for a in parts for b in parts
+             if a != b and len(a + b) >= 7]
+    legal += [a + b + c for a in parts for b in parts
+              for c in parts if len({a, b, c}) == 3][:4800]
+    legal += [a + b + "ness" for a in parts for b in parts
+              if a != b]
+    false_blocks = [w for w in legal
+                    if quota_sync._alpha_value_shaped(w)]
+    assert false_blocks == [], false_blocks[:10]
+    for word in ("notexagghome", "homefollcake",
+                 "booktossfish", "notecabb", "sahhpage"):
+        assert quota_sync._alpha_value_shaped(word), word

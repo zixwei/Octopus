@@ -2,6 +2,7 @@
 import json
 import os
 import sys
+from datetime import datetime, timedelta, timezone
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 from conftest import admit_agent
@@ -135,10 +136,14 @@ def test_import_history_dedup_source_and_unknown(client):
 
 
 def _good_row(**over):
+    # Relative to now (r30 B-CI-R29): a fixed created_at
+    # slides out of the default 7-day scores window as
+    # calendar time passes and the readback goes empty.
     row = {"source": "crosswalk", "external_id": "x1",
            "agent_id": "fast", "task_type": "unclassified",
            "event": "completed", "verified": True,
-           "created_at": "2026-12-13T00:00:00+00:00"}
+           "created_at": (datetime.now(timezone.utc)
+                          - timedelta(days=1)).isoformat()}
     row.update(over)
     return row
 
