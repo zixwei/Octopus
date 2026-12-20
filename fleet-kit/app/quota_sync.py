@@ -274,13 +274,20 @@ _CONFUSABLES = str.maketrans({
     "Ꮉ": "W", "Ꮊ": "W", "Ꮋ": "W", "Ꮌ": "W", "Ꮍ": "W",
     "Ꮎ": "W", "Ꮏ": "W", "Ꮐ": "L", "Ꮑ": "N",
 })
-_LEET_DIGITS = {"0": "o", "1": "i", "3": "e", "4": "a", "5": "s",
-                "7": "t", "8": "b"}
-# 1 is ambiguous leet for both i and l (B-BIND-R33b):
-# c1ientsecret / credentia1s only fold to a subject under
-# 1->l, p1n only under 1->i, so both mappings generate
-# variants and coexist.
-_LEET_DIGITS_L = dict(_LEET_DIGITS, **{"1": "l"})
+# Leet glyph closed set (B-BIND-R34c audit): deterministic
+# digits 0/3/4/5/7/8 and symbols @/$; ambiguous glyphs
+# 1/!/| each fold to i or l (c1ientsecret / credentia!s /
+# va|uetoken only fold to a subject under ->l, p1n / p!n /
+# p|n only under ->i, so both mappings generate variants
+# and coexist, and the guided fold chooses per position).
+# 2/6/9 are not leet glyphs -- they are boundary digits
+# (pass2 / sha256 / gpt4 / oauth2 readings unchanged);
+# every other symbol is a separator, not a glyph.
+_LEET_DETERMINISTIC = {"0": "o", "3": "e", "4": "a", "5": "s",
+                       "7": "t", "8": "b", "@": "a", "$": "s"}
+_LEET_AMBIGUOUS = frozenset("1!|")
+_LEET_GLYPHS = frozenset(_LEET_DETERMINISTIC) | _LEET_AMBIGUOUS
+_LEET_GLYPH_RE = re.compile(r"[0134578@!$|]")
 
 
 # Deletion table for Cf/Mn/Me below U+3000 (r30
@@ -318,17 +325,14 @@ _DIGIT_TO_PRIV = str.maketrans(
 _PRIV_TO_DIGIT = str.maketrans(
     "".join(chr(0xE110 + i) for i in range(10)),
     "0123456789")
-_LEET_SYMBOL = str.maketrans({"@": "a", "$": "s"})
 _DIGIT_SEGMENT_RE = re.compile(
     r"(?<=[A-Za-z]-)(?:(?:19|20)\d\d|\d{4,})\b"
     r"|\b(?:19|20)\d\d(?=-[A-Za-z])"
     r"|\b\d{4,}(?=-[A-Za-z])")
-_LEET_AGGRESSIVE = str.maketrans(
-    {"@": "a", "$": "s", "0": "o", "1": "i", "3": "e",
-     "4": "a", "5": "s", "7": "t", "8": "b", "!": "i"})
+_LEET_AGGRESSIVE_I = str.maketrans(
+    dict(_LEET_DETERMINISTIC, **{"1": "i", "!": "i", "|": "i"}))
 _LEET_AGGRESSIVE_L = str.maketrans(
-    {"@": "a", "$": "s", "0": "o", "1": "l", "3": "e",
-     "4": "a", "5": "s", "7": "t", "8": "b", "!": "i"})
+    dict(_LEET_DETERMINISTIC, **{"1": "l", "!": "l", "|": "l"}))
 
 
 def _fold_protecting_identifiers(text, fold):
@@ -361,22 +365,165 @@ def _fold_protecting_identifiers(text, fold):
         "\ue001", "oauth2").translate(_PRIV_TO_DIGIT)
 
 
-def _leet_fold(text, digits=_LEET_DIGITS):
-    # Digits only fold between letters (p4ssw0rd, ap1key), so a
-    # trailing digit stays a digit: pass2 / Auth0 are unaffected.
-    def fold(t):
-        folded = re.sub(r"(?<=[A-Za-z])[0134578](?=[A-Za-z])",
-                        lambda m: digits[m.group()], t)
-        return folded.translate(_LEET_SYMBOL)
-    return _fold_protecting_identifiers(text, fold)
+def _context_fold_text(t, ambiguous):
+    # Letter-context fold (B-BIND-R34b): a digit run between
+    # letters folds whole, digit by digit (s35510n -> session
+    # under 1->i), and a symbol glyph between letters folds
+    # (c!ientsecret -> clientsecret under !->l); head/tail
+    # glyphs stay, so boundary digit segments keep their
+    # segment boundary (73s35510nkey -> 73sessionkey,
+    # s35510nkey73 -> sessionkey73) and pass2 / auth0 /
+    # window2024 readings are unaffected. Non-leet digits
+    # (2/6/9) inside a run stay digits.
+    folded = re.sub(
+        r"(?<=[A-Za-z])[0-9]+(?=[A-Za-z])",
+        lambda m: "".join(
+            _LEET_DETERMINISTIC.get(
+                c, ambiguous if c == "1" else c)
+            for c in m.group()), t)
+    return re.sub(
+        r"(?<=[A-Za-z])[@!$|](?=[A-Za-z])",
+        lambda m: _LEET_DETERMINISTIC.get(m.group(), ambiguous),
+        folded)
 
 
-def _leet_fold_aggressive(text, table=_LEET_AGGRESSIVE):
+def _leet_fold_context(text, ambiguous):
+    return _fold_protecting_identifiers(
+        text, lambda t: _context_fold_text(t, ambiguous))
+
+
+def _leet_fold_aggressive(text, table):
     # Whole-token leet: p@55w0rd -> password, p455 -> pass,
-    # w0rd -> word. Digits fold everywhere in this variant only;
-    # the plain variant keeps digit-suffix rules meaningful.
+    # w0rd -> word, c!ientsecret -> clientsecret under the
+    # !->l table. Glyphs fold everywhere in this variant
+    # only; the plain variant keeps digit-suffix rules
+    # meaningful.
     return _fold_protecting_identifiers(
         text, lambda t: t.translate(table))
+
+
+# Compound-subject parts that are not subjects alone but
+# complete a compound across a separator (client-secret,
+# api-key): the guided fold may recover them per run.
+_GUIDED_COMPOUND_PARTS = frozenset((
+    "client", "api", "access", "refresh", "id", "private",
+    "master", "signing", "encryption", "word", "phrase"))
+_GUIDED_VOCAB_INDEX = None
+_GUIDED_RUN_MAX = 256
+
+
+def _guided_vocab_index():
+    global _GUIDED_VOCAB_INDEX
+    if _GUIDED_VOCAB_INDEX is None:
+        index = {}
+        for word in _SEGMENT_VOCAB | _GUIDED_COMPOUND_PARTS:
+            index.setdefault(word[0], []).append(word)
+        _GUIDED_VOCAB_INDEX = index
+    return _GUIDED_VOCAB_INDEX
+
+
+def _glyph_letters(ch):
+    """Letters a run character can fold to (itself for a
+    letter, the deterministic letter, or i/l for an
+    ambiguous glyph); empty for a boundary digit/symbol
+    that can only be kept."""
+    if ch.isalpha():
+        return (ch.lower(),)
+    if ch in _LEET_DETERMINISTIC:
+        return (_LEET_DETERMINISTIC[ch],)
+    if ch in _LEET_AMBIGUOUS:
+        return ("i", "l")
+    return ()
+
+
+def _guided_run(run):
+    """Vocabulary-guided fold of one run (B-BIND-R34a): a
+    closed-vocabulary DP parse of the whole run where each
+    letter piece is a subject/filler/copula/compound-part
+    word spelled with leet glyphs -- ambiguous positions
+    choose i/l independently, so mixed spellings fold in
+    one variant (cr3d3nt141 -> credential, p1nva1ue ->
+    pinvalue, p1ncredentia! -> pincredential) -- and
+    digit/symbol pieces are kept as boundary segments
+    (credentia1130 -> credential130, 73sessionkey keeps
+    its 73). Head/tail glyphs may fold or stay, whichever
+    the parse needs (70ken -> token, credentia10 ->
+    credential0). Returns None when no parse covers the
+    run (descriptive runs: tokenizer, signature, banana)
+    or the run exceeds the guided bound; screened strings
+    are <=128 chars, so the 256 bound only skips oversized
+    direct screens, which keep the single-mapping folds."""
+    n = len(run)
+    if n > _GUIDED_RUN_MAX or not _LEET_GLYPH_RE.search(run):
+        return None
+    index = _guided_vocab_index()
+    # best[i] = (vocab chars, -kept chars) for run[i:], or
+    # None when run[i:] cannot parse; choice[i] = (next i,
+    # output piece).
+    best = [None] * (n + 1)
+    choice = [None] * n
+    best[n] = (0, 0)
+    for i in range(n - 1, -1, -1):
+        ch = run[i]
+        candidates = []
+        if not ch.isalpha():
+            # Keep one boundary digit/symbol character.
+            if best[i + 1] is not None:
+                candidates.append(
+                    ((best[i + 1][0], best[i + 1][1] - 1),
+                     i + 1, ch))
+        for first in _glyph_letters(ch):
+            for word in index.get(first, ()):
+                end = i + len(word)
+                if end > n or best[end] is None:
+                    continue
+                if all(word[j] in _glyph_letters(run[i + j])
+                       for j in range(len(word))):
+                    candidates.append(
+                        ((best[end][0] + len(word),
+                          best[end][1]), end, word))
+        if candidates:
+            score, nxt, piece = max(candidates)
+            best[i] = score
+            choice[i] = (nxt, piece)
+    if best[0] is None or best[0][0] < 2:
+        return None
+    pieces = []
+    i = 0
+    while i < n:
+        nxt, piece = choice[i]
+        pieces.append((piece, i, nxt))
+        i = nxt
+    out = []
+    for pos, (piece, start, nxt) in enumerate(pieces):
+        out.append(piece)
+        # A weak subject spelled with leet glyphs plus a
+        # kept tail digit (s35510n9 -> session + 9) is not
+        # the plain weak glued-digit alias (session2 /
+        # key123456 limit): keep the digit as its own
+        # deciding segment instead of letting the weak
+        # merge swallow it.
+        if (piece in _WEAK_SUBJECTS
+                and any(c in _LEET_GLYPHS
+                        for c in run[start:nxt])
+                and pos + 1 < len(pieces)
+                and pieces[pos + 1][0].isdigit()
+                # ...except the benign identifier spellings
+                # themselves leet-spelled (4uth0 / 04uth2
+                # read as auth0 / oauth2 and pass like them).
+                and (piece, pieces[pos + 1][0])
+                not in (("auth", "0"), ("oauth", "2"))):
+            out.append("-")
+    return "".join(out)
+
+
+def _leet_fold_guided(text):
+    def fold(t):
+        return re.sub(
+            r"[A-Za-z0-9@!$|]+",
+            lambda m: _guided_run(m.group())
+            or _context_fold_text(m.group(), "i"), t)
+    return _fold_protecting_identifiers(text, fold)
 
 
 def _screen_variants(value):
@@ -384,13 +531,14 @@ def _screen_variants(value):
     the value and every bounded decoding of it (percent-decoding
     repeated until stable, \\uXXXX escapes, and mixes), so
     p%61ssword / p%2561ssword / \\u0070assword reach every
-    matcher (B4-R8). Five variants per seed (B-BIND-R33b):
-    plain, leet 1->i, leet 1->l, aggressive 1->i, aggressive
-    1->l; index % 5 == 0 is the plain seed. A 1->l variant is
-    only generated when it can differ from its 1->i sibling,
-    otherwise the sibling string is reused (deduped by the
-    caller), so text without an ambiguous 1 pays no extra
-    fold or scan."""
+    matcher (B4-R8). Six variants per seed (B-BIND-R34a/b/c):
+    plain, context-i, context-l, context-guided (per-run
+    vocabulary DP, ambiguous positions choose i/l
+    independently), aggressive-i, aggressive-l; each entry
+    is (variant, is_plain_seed) so strong-shape matching
+    stays on plain/decoded seeds only. A seed without a
+    leet glyph folds to itself on every route and yields
+    only the plain entry."""
     seeds = [_normalize(value)]
     # Decode to a true fixed point, no level cap (B4-R28): every
     # decoding step strictly shrinks the encoding (%XX 3->1,
@@ -507,19 +655,18 @@ def _screen_variants(value):
             seeds.append(text)
     variants = []
     for seed in seeds:
-        leet_i = _leet_fold(seed)
-        aggressive_i = _leet_fold_aggressive(seed)
-        if re.search(r"[A-Za-z]1[A-Za-z]", seed):
-            leet_l = _leet_fold(seed, _LEET_DIGITS_L)
-        else:
-            leet_l = leet_i
-        if "1" in seed:
-            aggressive_l = _leet_fold_aggressive(
-                seed, _LEET_AGGRESSIVE_L)
-        else:
-            aggressive_l = aggressive_i
-        variants += [seed, leet_i, leet_l,
-                     aggressive_i, aggressive_l]
+        variants.append((seed, True))
+        if not _LEET_GLYPH_RE.search(seed):
+            continue
+        variants += [
+            (_leet_fold_context(seed, "i"), False),
+            (_leet_fold_context(seed, "l"), False),
+            (_leet_fold_guided(seed), False),
+            (_leet_fold_aggressive(
+                seed, _LEET_AGGRESSIVE_I), False),
+            (_leet_fold_aggressive(
+                seed, _LEET_AGGRESSIVE_L), False),
+        ]
     return variants
 
 
@@ -533,7 +680,7 @@ def _segments(text):
 
 
 def _secret_shaped_key(key):
-    for variant in _screen_variants(key):
+    for variant, _is_plain in _screen_variants(key):
         compact = re.sub(r"[^a-z0-9]", "", variant.lower())
         # M1: legit field names tokenizer/secretary/auth0_note are
         # not credential fields (bare or with a descriptive suffix).
@@ -1218,7 +1365,7 @@ def _secret_shaped_value(value, _depth=0):
         return False  # ISO timestamp identifier shape
     variants = _screen_variants(value)
     seen_variants = set()
-    for i, variant in enumerate(variants):
+    for variant, is_plain in variants:
         if variant in seen_variants:
             # Identical fold (no leet digits/symbols to
             # fold): every matcher already judged it.
@@ -1230,7 +1377,7 @@ def _secret_shaped_value(value, _depth=0):
             return True
         # Strong shapes on plain/decoded seeds only: leet folds
         # manufacture entropy out of descriptive tokens.
-        if i % 5 == 0:
+        if is_plain:
             if _strong_shape_hit(variant):
                 return True
             if _base64_binding_hit(variant, _depth):

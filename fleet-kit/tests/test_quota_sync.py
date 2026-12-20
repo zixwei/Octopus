@@ -1607,3 +1607,149 @@ def test_r34_digit_leet_holdout_generative():
                 misjudged.append(
                     ("leet", leet, op, word))
     assert misjudged == [], misjudged[:10]
+
+
+def test_r35_mixed_ambiguous_boundary_leet_cross():
+    # B-BIND-R34a: mixed ambiguous glyphs (1/!/|) in one
+    # token -- i-positions and l-positions coexist, the
+    # guided per-run DP fold chooses each position
+    # independently. Dimensions: subject+filler word x
+    # glyph per ambiguous position x operator; adjacency
+    # with a pure-letter token stays descriptive.
+    import itertools
+    reject, allow = [], []
+    for word in ("pinvalue", "credentialvalue",
+                 "clientsecretvalue", "pincredential",
+                 "valuepin", "credentialpin",
+                 "signingkeyvalue", "privatekeyvalue",
+                 "sessionkeyvalue", "cookievalue",
+                 "pinstring", "credentialstring"):
+        spots = [i for i, c in enumerate(word) if c in "il"]
+        for glyphs in itertools.product("1!|", repeat=len(spots)):
+            spelled = list(word)
+            for i, g in zip(spots, glyphs):
+                spelled[i] = g
+            spelled = "".join(spelled)
+            reject += [f"{spelled}=banana",
+                       f"{spelled} is banana",
+                       f"{spelled} abc12345"]
+    # Checklist named surface (a).
+    reject += [
+        "cr3d3nt141=banana", "p1nva1ue=banana",
+        "p1ncredentia1=banana", "va1uep1n=banana",
+        "cr3d3nt141value=banana", "p1ncredentia!=banana",
+        "c1ientsecret=banana", "p1nvalue=banana",
+        "t0kenva1ue=banana"]
+    allow += ["p!n banana", "c!ientsecret banana",
+              "p|n banana", "c|ientsecret banana",
+              "p1n banana", "token banana"]
+    # B-BIND-R34b: boundary digit segment x continuous /
+    # tail leet subject. Dimensions: boundary segment
+    # (incl. 0/73/130) x leet subject x prefix/suffix x
+    # filler; identifier protections keep their verdicts.
+    for subject in ("s35510n", "p455w0rd", "credentia1",
+                    "va1uecredentia1", "c1ientsecret",
+                    "t0ken", "s3cr3t", "c00kie", "b34r3r",
+                    "p1n", "53ss10nkey", "cr3d3nt141"):
+        for boundary in ("0", "8", "9", "73", "130", "42"):
+            reject += [
+                f"{boundary}{subject}=banana",
+                f"{subject}{boundary}=banana",
+                f"{boundary}{subject}value=banana",
+                f"{subject}value{boundary}=banana"]
+    # Checklist named surface (b).
+    reject += [
+        "73s35510nkey=banana", "s35510nkey73=banana",
+        "73p455w0rd=banana", "p455w0rd73=banana",
+        "8va1uecredentia1=banana",
+        "va1uecredentia1130=banana", "1s35510n=banana",
+        "s35510n9=banana", "credentia10=banana",
+        "s35510n0=banana", "0va1uecredentia1=banana",
+        "73t0ken=banana", "73token=banana",
+        "token73=banana"]
+    allow += [
+        "oauth2=banana", "auth0=banana", "sha256=banana",
+        "gpt4=banana", "claude3=banana", "pass2=banana",
+        "key2=banana", "session2=banana", "key123456",
+        "4uth0=banana", "04uth2=banana",
+        "window-2024", "secret-window-2024",
+        "auth0value=banana", "oauth2value=banana"]
+    # B-BIND-R34c: !->l and | in the glyph closed set,
+    # dual-mapped on every route; filler alone and
+    # descriptive spellings stay allowed.
+    reject += [
+        "c!ientsecret=banana", "credentia!s=banana",
+        "va!uetoken=banana", "c!ientsecretvalue=banana",
+        "p!n=banana", "s!gningkey=banana",
+        "c|ientsecret=banana", "credentia|s=banana",
+        "va|uetoken=banana", "p|n=banana",
+        "s|gningkey=banana", "token|value=banana"]
+    allow += [
+        "c1ient=banana", "va1ue=banana", "1value=banana",
+        "4code=banana", "3text=banana",
+        "s1gnature=banana", "g1t4=banana",
+        "tokenizer=banana", "secretary=banana"]
+    escapes = [c for c in reject if not _screen(c)]
+    assert escapes == [], \
+        f"{len(escapes)}/{len(reject)} escapes: {escapes[:10]}"
+    false_blocks = [c for c in allow if _screen(c)]
+    assert false_blocks == [], \
+        f"{len(false_blocks)}/{len(allow)} false blocks: " \
+        f"{false_blocks[:10]}"
+    # Performance bound: multi-ambiguous long tokens stay
+    # near-linear (guided DP is linear in run length, no
+    # per-position combination enumeration).
+    for value in ("p1nva1ue" * 16 + "=banana",
+                  "1!|" * 42 + "=banana",
+                  "cr3d3nt141va1uep1n" * 6 + "=banana",
+                  "a1" * 64 + "=banana"):
+        start = time.time()
+        _screen(value)
+        assert time.time() - start < 1, value[:24]
+
+
+def test_r35_mixed_leet_holdout_generative():
+    # Independent hold-out for B-BIND-R34a/b/c: seed
+    # disjoint from the main cross and from
+    # 303261/303312/303432/303533/303634; random subject +
+    # filler with every i/l position randomly spelled
+    # 1/!/|, random deterministic leet, random boundary
+    # digit segment on either side, explicit binding.
+    rnd = random.Random(303735)
+    subjects = ["password", "passwd", "passphrase",
+                "passcode", "passkey", "apikey",
+                "accesstoken", "refreshtoken", "authtoken",
+                "clientsecret", "privatekey", "secretkey",
+                "accesskey", "masterkey", "signingkey",
+                "encryptionkey", "sessionkey", "authkey",
+                "secret", "token", "credential",
+                "credentials", "cookie", "bearer",
+                "session", "pin"]
+    deterministic = {"o": "0", "e": "3", "a": "4",
+                     "s": "5", "t": "7", "b": "8"}
+    misjudged = []
+    for _ in range(800):
+        glued = rnd.choice(subjects) + rnd.choice(
+            ("value", "code", "string", "text", ""))
+        spelled = []
+        for c in glued:
+            if c in "il":
+                spelled.append(rnd.choice("1!|"))
+            elif c in deterministic and rnd.random() < 0.7:
+                spelled.append(deterministic[c])
+            else:
+                spelled.append(c)
+        spelled = "".join(spelled)
+        boundary = rnd.choice(
+            ("", "0", "8", "9", "73", "130", "42", "2024"))
+        if rnd.random() < 0.5:
+            spelled = boundary + spelled
+        else:
+            spelled = spelled + boundary
+        op = rnd.choice(("=", "=>", ": ", "== ", " is ",
+                         " equals ", "是", "为"))
+        word = "".join(rnd.choice(string.ascii_lowercase)
+                       for _ in range(rnd.randint(3, 10)))
+        if not _screen(f"{spelled}{op}{word}"):
+            misjudged.append((spelled, op, word))
+    assert misjudged == [], misjudged[:10]
