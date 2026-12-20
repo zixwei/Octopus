@@ -363,8 +363,11 @@ def test_concurrent_third_party_join_serialized_by_guard(
     assert not any("after-join" in t for t in texts)
 
 
-def test_batch_degraded_rows_no_crash(monkeypatch):
-    monkeypatch.setattr(main.db, "connect", lambda: _FakeConn([]))
+def test_batch_degraded_rows_no_crash(monkeypatch, tmp_path):
+    from app import config, storage
+    db_path = tmp_path / "degraded.db"
+    monkeypatch.setattr(config, "DATABASE_PATH", str(db_path))
+    storage.init_db()
     out = main._with_participants_batch(
         [{"agent_id": "muse"}, "junk",
          {"task_id": "t1", "agent_id": "muse",
@@ -372,3 +375,25 @@ def test_batch_degraded_rows_no_crash(monkeypatch):
     assert out[0]["participant_agent_ids"] == ["muse"]
     assert out[1] == "junk"
     assert out[2]["participant_agent_ids"] == ["console", "muse"]
+
+
+def test_idempotent_retry_after_third_party_join(tmp_path, monkeypatch):
+    from app import config, storage
+    from app.messaging import build_envelope
+    db_path = tmp_path / "idem.db"
+    monkeypatch.setattr(config, "DATABASE_PATH", str(db_path))
+    storage.init_db()
+    env = build_envelope(
+        tenant_id="tenant-a", sender_agent_id="console",
+        recipient_agent_id="muse", task_id="t-idem",
+        event_type="task.body", payload={"text": "hi"},
+        client_idempotency_key="idem-1")
+    assert storage.insert_message(
+        dict(env), direct_guard_agent_id="muse") is True
+    storage.insert_message(build_envelope(
+        tenant_id="tenant-a", sender_agent_id="guse",
+        recipient_agent_id="muse", task_id="t-idem",
+        event_type="reply", payload={"text": "joined"}))
+    # same envelope retry after join: dup False, not 409
+    assert storage.insert_message(
+        dict(env), direct_guard_agent_id="muse") is False
