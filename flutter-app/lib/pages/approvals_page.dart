@@ -467,8 +467,8 @@ class _ApprovalsPageState extends ConsumerState<ApprovalsPage> {
         );
         return;
       }
-      final int ok = okNum!.toInt();
-      final int remaining = remainingNum!.toInt();
+      final int ok = okNum.toInt();
+      final int remaining = remainingNum.toInt();
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(remaining > 0
