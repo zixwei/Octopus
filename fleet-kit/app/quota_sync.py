@@ -276,6 +276,11 @@ _CONFUSABLES = str.maketrans({
 })
 _LEET_DIGITS = {"0": "o", "1": "i", "3": "e", "4": "a", "5": "s",
                 "7": "t", "8": "b"}
+# 1 is ambiguous leet for both i and l (B-BIND-R33b):
+# c1ientsecret / credentia1s only fold to a subject under
+# 1->l, p1n only under 1->i, so both mappings generate
+# variants and coexist.
+_LEET_DIGITS_L = dict(_LEET_DIGITS, **{"1": "l"})
 
 
 # Deletion table for Cf/Mn/Me below U+3000 (r30
@@ -321,6 +326,9 @@ _DIGIT_SEGMENT_RE = re.compile(
 _LEET_AGGRESSIVE = str.maketrans(
     {"@": "a", "$": "s", "0": "o", "1": "i", "3": "e",
      "4": "a", "5": "s", "7": "t", "8": "b", "!": "i"})
+_LEET_AGGRESSIVE_L = str.maketrans(
+    {"@": "a", "$": "s", "0": "o", "1": "l", "3": "e",
+     "4": "a", "5": "s", "7": "t", "8": "b", "!": "i"})
 
 
 def _fold_protecting_identifiers(text, fold):
@@ -353,22 +361,22 @@ def _fold_protecting_identifiers(text, fold):
         "\ue001", "oauth2").translate(_PRIV_TO_DIGIT)
 
 
-def _leet_fold(text):
+def _leet_fold(text, digits=_LEET_DIGITS):
     # Digits only fold between letters (p4ssw0rd, ap1key), so a
     # trailing digit stays a digit: pass2 / Auth0 are unaffected.
     def fold(t):
         folded = re.sub(r"(?<=[A-Za-z])[0134578](?=[A-Za-z])",
-                        lambda m: _LEET_DIGITS[m.group()], t)
+                        lambda m: digits[m.group()], t)
         return folded.translate(_LEET_SYMBOL)
     return _fold_protecting_identifiers(text, fold)
 
 
-def _leet_fold_aggressive(text):
+def _leet_fold_aggressive(text, table=_LEET_AGGRESSIVE):
     # Whole-token leet: p@55w0rd -> password, p455 -> pass,
     # w0rd -> word. Digits fold everywhere in this variant only;
     # the plain variant keeps digit-suffix rules meaningful.
     return _fold_protecting_identifiers(
-        text, lambda t: t.translate(_LEET_AGGRESSIVE))
+        text, lambda t: t.translate(table))
 
 
 def _screen_variants(value):
@@ -376,7 +384,13 @@ def _screen_variants(value):
     the value and every bounded decoding of it (percent-decoding
     repeated until stable, \\uXXXX escapes, and mixes), so
     p%61ssword / p%2561ssword / \\u0070assword reach every
-    matcher (B4-R8). Index % 3 == 2 is the aggressive variant."""
+    matcher (B4-R8). Five variants per seed (B-BIND-R33b):
+    plain, leet 1->i, leet 1->l, aggressive 1->i, aggressive
+    1->l; index % 5 == 0 is the plain seed. A 1->l variant is
+    only generated when it can differ from its 1->i sibling,
+    otherwise the sibling string is reused (deduped by the
+    caller), so text without an ambiguous 1 pays no extra
+    fold or scan."""
     seeds = [_normalize(value)]
     # Decode to a true fixed point, no level cap (B4-R28): every
     # decoding step strictly shrinks the encoding (%XX 3->1,
@@ -493,8 +507,19 @@ def _screen_variants(value):
             seeds.append(text)
     variants = []
     for seed in seeds:
-        variants += [seed, _leet_fold(seed),
-                     _leet_fold_aggressive(seed)]
+        leet_i = _leet_fold(seed)
+        aggressive_i = _leet_fold_aggressive(seed)
+        if re.search(r"[A-Za-z]1[A-Za-z]", seed):
+            leet_l = _leet_fold(seed, _LEET_DIGITS_L)
+        else:
+            leet_l = leet_i
+        if "1" in seed:
+            aggressive_l = _leet_fold_aggressive(
+                seed, _LEET_AGGRESSIVE_L)
+        else:
+            aggressive_l = aggressive_i
+        variants += [seed, leet_i, leet_l,
+                     aggressive_i, aggressive_l]
     return variants
 
 
@@ -727,22 +752,36 @@ def _segment_value(seg):
 
 def _spanned_segments(variant, camel):
     """Segments with original spans: (text, start, end).
-    A letter run that decomposes completely into the
-    closed subject/filler/copula vocabulary is split at
-    those word boundaries whatever its case pattern
-    (TOKENVALUE -> TOKEN|VALUE, tokenvalue ->
-    token|value, codetext -> code|text; B-BIND-R32);
-    the pieces keep their original spans, so the span
-    rule below is unchanged. Otherwise camel=True splits
-    case boundaries (tokenValue -> token|Value, APIKey ->
-    API|Key) before filler skipping, with each piece
-    again offered to the vocabulary split
+    Each alphanumeric run is first split at digit<->letter
+    boundaries (B-BIND-R33a: 1token -> 1|token,
+    sha256token -> sha|256|token, token123 -> token|123),
+    so a subject behind a digit prefix is a whole segment
+    and the span rule decides it unchanged. Two merges
+    preserve established readings: auth+0 / oauth+2 merge
+    back into the benign auth0/oauth2 segment (only that
+    one digit is consumed -- oauth2token -> oauth2|token
+    still binds on token), and a weak subject plus its
+    trailing digit piece merge into one segment, keeping
+    the recorded weak glued-digit limit (key123456,
+    key2=banana pass; a strong subject plus digit stays
+    split and the digit segment decides, token123 /
+    token1value refuse). A letter piece that decomposes
+    completely into the closed subject/filler/copula
+    vocabulary is split at those word boundaries whatever
+    its case pattern (TOKENVALUE -> TOKEN|VALUE,
+    tokenvalue -> token|value, codetext -> code|text;
+    B-BIND-R32); the pieces keep their original spans, so
+    the span rule below is unchanged. Otherwise camel=True
+    splits case boundaries (tokenValue -> token|Value,
+    APIKey -> API|Key) before filler skipping, with each
+    piece again offered to the vocabulary split
     (authstringText -> auth|string|Text); camel=False
-    splits on separators only, so a mixed-case value
-    token stays whole for the value-shape judgment. The
-    raw span between two segments is variant[end:start]
-    of the neighbours -- separator originals are
-    preserved, never discarded (B-BIND-R31)."""
+    splits on separators and digit boundaries only, so a
+    mixed-case value token stays whole for the value-shape
+    judgment. The raw span between two segments is
+    variant[end:start] of the neighbours -- separator
+    originals are preserved, never discarded
+    (B-BIND-R31)."""
     segments = []
 
     def append_piece(text, start):
@@ -757,27 +796,85 @@ def _spanned_segments(variant, camel):
                  offset, offset + len(piece)))
             offset += len(piece)
 
-    for m in re.finditer(r"[A-Za-z0-9]+", str(variant)):
-        run, base = m.group(), m.start()
-        if _vocab_split(run.lower()) is not None:
-            append_piece(run, base)
-            continue
+    def append_letter_piece(text, start):
+        if _vocab_split(text.lower()) is not None:
+            append_piece(text, start)
+            return
         if not camel:
-            segments.append((run, base, m.end()))
-            continue
+            segments.append((text, start, start + len(text)))
+            return
         starts = [0]
-        for i in range(1, len(run)):
-            prev, cur = run[i - 1], run[i]
-            nxt = run[i + 1] if i + 1 < len(run) else ""
+        for i in range(1, len(text)):
+            prev, cur = text[i - 1], text[i]
+            nxt = text[i + 1] if i + 1 < len(text) else ""
             if ((prev.islower() or prev.isdigit())
                     and cur.isupper()) or (
                     prev.isupper() and cur.isupper()
                     and nxt.islower()):
                 starts.append(i)
-        starts.append(len(run))
+        starts.append(len(text))
         for a, b in zip(starts, starts[1:]):
-            append_piece(run[a:b], base + a)
-    return segments
+            append_piece(text[a:b], start + a)
+
+    for m in re.finditer(r"[A-Za-z0-9]+", str(variant)):
+        run, base = m.group(), m.start()
+        # Alternating letter/digit pieces with offsets.
+        pieces = []
+        i = 0
+        while i < len(run):
+            j = i + 1
+            digit = run[i].isdigit()
+            while j < len(run) and run[j].isdigit() == digit:
+                j += 1
+            pieces.append([run[i:j], base + i])
+            i = j
+        # Benign auth0/oauth2 and weak-subject digit-suffix
+        # merges (see docstring).
+        merged = []
+        i = 0
+        while i < len(pieces):
+            text, start = pieces[i]
+            low = text.lower()
+            if i + 1 < len(pieces) and pieces[i + 1][0].isdigit() \
+                    and ((low == "auth"
+                          and pieces[i + 1][0] == "0")
+                         or (low == "oauth"
+                             and pieces[i + 1][0] == "2")
+                         or low in _WEAK_SUBJECTS):
+                merged.append([text + pieces[i + 1][0], start])
+                i += 2
+            else:
+                merged.append(pieces[i])
+                i += 1
+        for text, start in merged:
+            if text.isdigit() or not text.isalpha():
+                # Digit piece, or a merged subject+digit
+                # segment judged whole downstream.
+                segments.append(
+                    (text, start, start + len(text)))
+            else:
+                append_letter_piece(text, start)
+    # A weak subject segment arising from camel/vocabulary
+    # splitting plus an adjacent digit segment is the same
+    # weak glued-digit form as the run-level merge above
+    # (StrongPass1 -> Strong|Pass1, valuekey1 ->
+    # value|key1): merge so the recorded limit is judged
+    # one way however the segment arose.
+    out = []
+    i = 0
+    while i < len(segments):
+        text, start, end = segments[i]
+        if (text.lower() in _WEAK_SUBJECTS
+                and i + 1 < len(segments)
+                and segments[i + 1][0].isdigit()
+                and segments[i + 1][1] == end):
+            out.append((text + segments[i + 1][0],
+                        start, segments[i + 1][2]))
+            i += 2
+        else:
+            out.append(segments[i])
+            i += 1
+    return out
 
 
 def _merge_compound_spanned(segments):
@@ -890,17 +987,37 @@ def _segment_binding_hit(variant):
                                   segments[j][1]):
                     if _bound_token(nxt):
                         return True
-                elif _segment_value(nxt):
+                elif _segment_value(nxt) or (
+                        nxt.isalpha()
+                        and j + 1 < len(segments)
+                        and segments[j + 1][0].isdigit()
+                        and segments[j + 1][1]
+                        == segments[j][2]):
+                    # A deciding letter piece glued to a
+                    # digit piece is one alphanumeric value
+                    # token (1key abc12345): digit-boundary
+                    # splitting must not launder its
+                    # structural shape into a pure-letter
+                    # descriptive segment.
                     return True
                 continue
             # Glued forms inside one segment: password123,
             # mysecret1234, tokenabc123. A pure-letter remainder
-            # (passwordmanager, secretary) does not bind.
+            # (passwordmanager, secretary) does not bind. The
+            # remainder includes an adjacent digit segment:
+            # digit-boundary splitting (B-BIND-R33a) must not
+            # launder passwordishunter2 / tokenisabc123 into
+            # a pure-letter remainder.
+            tail = ""
+            if (i + 1 < len(segments)
+                    and segments[i + 1][0].isdigit()
+                    and segments[i + 1][1] == seg_end):
+                tail = segments[i + 1][0]
             for subject in glued_subjects:
                 idx = low.find(subject)
                 if idx < 0:
                     continue
-                rest = seg[idx + len(subject):]
+                rest = seg[idx + len(subject):] + tail
                 if rest and _segment_value(rest) and (
                         idx == 0 or any(
                             "0" <= c <= "9" for c in rest)):
@@ -1113,7 +1230,7 @@ def _secret_shaped_value(value, _depth=0):
             return True
         # Strong shapes on plain/decoded seeds only: leet folds
         # manufacture entropy out of descriptive tokens.
-        if i % 3 == 0:
+        if i % 5 == 0:
             if _strong_shape_hit(variant):
                 return True
             if _base64_binding_hit(variant, _depth):

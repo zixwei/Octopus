@@ -1476,3 +1476,134 @@ def test_r33_glued_vocab_holdout_generative():
         if not _screen(f"{head}-{word}12345"):
             misjudged.append(("structural", head, word))
     assert misjudged == [], misjudged[:10]
+
+
+def test_r34_digit_boundary_and_leet_cross():
+    # B-BIND-R33a: digit<->letter boundary segmentation in
+    # the single spanned-segment pipeline. Dimensions:
+    # digit prefix length x strong/weak subject x
+    # operator/copula x value, digit infix before the
+    # subject, benign digit identifiers and the weak
+    # glued-digit limit on the allow face.
+    # B-BIND-R33b: leet 1->l beside 1->i, plain and
+    # aggressive, subject and filler positions.
+    strong = ["token", "secret", "password", "cookie",
+              "bearer", "credential", "credentials",
+              "apikey", "accesstoken", "clientsecret",
+              "passkey", "authkey", "sessionkey", "pwd"]
+    weak = ["key", "keys", "auth", "oauth", "session",
+            "cred", "creds", "pass", "pin", "otp", "pw"]
+    reject, allow = [], []
+    for s in strong + weak:
+        for prefix in ("1", "9", "12", "123", "2024",
+                       "value1", "abc123", "sha256",
+                       "x9y8"):
+            for op in ("=banana", "=>banana", ": banana",
+                       "==banana", ":=banana",
+                       " is banana", " are banana",
+                       " equals banana", " was banana",
+                       "是banana", "为banana"):
+                reject.append(f"{prefix}{s}{op}")
+            reject.append(f"{prefix}{s} abc12345")
+            reject.append(f"{prefix}{s}value=banana")
+            reject.append(f"{prefix}{s}code is banana")
+            if s in weak:
+                allow.append(f"{prefix}{s} banana")
+    # Checklist named surface.
+    reject += [
+        "1token=banana", "value1token=banana",
+        "abc123token=banana", "9password=banana",
+        "sha256token=banana", "1token is banana",
+        "value1secretcode=banana", "3cookie=banana",
+        "1key=banana", "1auth=banana", "2session=banana",
+        "oauth2token=banana", "auth0token=banana",
+        "auth0secret=banana", "password1=banana",
+        "1key abc12345", "1token abc12345",
+        "auth1key=banana", "api1key=banana",
+        "client1secret=banana", "keyvalue1=banana"]
+    allow += [
+        "oauth2=banana", "auth0=banana", "sha256=banana",
+        "gpt4=banana", "v2=banana", "claude3=banana",
+        "key123456", "key2=banana", "session2=banana",
+        "key2value=banana", "1key banana",
+        "auth0value=banana", "oauth2value=banana",
+        "auth0code=banana", "gpt4o=banana",
+        "claude3opus=banana", "sha256sum=banana",
+        "StrongPass1=banana", "valuekey1=banana",
+        "oauth2 flow", "auth0 tenant", "window-2024",
+        "secret-window-2024", "token window 2024"]
+    # Leet alternation: 1->l in subject and filler
+    # positions, 1->i kept, both plain (between letters)
+    # and aggressive (edge) forms, case patterns.
+    reject += [
+        "c1ientsecret=banana", "credentia1s=banana",
+        "t0kenva1ue=banana", "va1uetoken=banana",
+        "c1ientsecretvalue=banana", "p1nvalue=banana",
+        "C1IENTSECRET=banana", "CREDENTIA1S=banana",
+        "tokenva1ue=banana", "secretc0de=banana",
+        "va1ue token=banana", "c0detoken=banana",
+        "credentia1=banana", "1c1ientsecret=banana",
+        "2credentia1s=banana", "sess10n=banana",
+        "ap1key=banana", "passw0rd=banana",
+        "c1ient secret=banana", "c1ientsecret is banana"]
+    allow += [
+        "c1ient=banana", "va1ue=banana", "g1t4=banana",
+        "s1gnature=banana", "auth0=banana",
+        "oauth2=banana", "window-2024"]
+    escapes = [c for c in reject if not _screen(c)]
+    assert escapes == [], \
+        f"{len(escapes)}/{len(reject)} escapes: {escapes[:10]}"
+    false_blocks = [c for c in allow if _screen(c)]
+    assert false_blocks == [], \
+        f"{len(false_blocks)}/{len(allow)} false blocks: " \
+        f"{false_blocks[:10]}"
+
+
+def test_r34_digit_leet_holdout_generative():
+    # Independent hold-out for B-BIND-R33a/R33b: seed
+    # disjoint from the main cross and from
+    # 303261/303312/303432/303533; random digit prefix,
+    # subject, operator and value for the digit family,
+    # and random 1-substitution (i-position or l-position)
+    # in subject/filler for the leet family.
+    rnd = random.Random(303634)
+    subjects = ["passwd", "passphrase", "passcode",
+                "refreshtoken", "authtoken", "privatekey",
+                "secretkey", "accesskey", "masterkey",
+                "signingkey", "encryptionkey", "pswd",
+                "token", "secret", "cookie"]
+    misjudged = []
+    for _ in range(800):
+        s = rnd.choice(subjects)
+        prefix = "".join(
+            rnd.choice(string.digits + string.ascii_lowercase)
+            for _ in range(rnd.randint(1, 6)))
+        if not any(c.isdigit() for c in prefix):
+            prefix += rnd.choice(string.digits)
+        # The prefix must end in a digit so the subject is
+        # reached across a digit boundary, and must not
+        # itself end in a subject/filler word.
+        if prefix[-1].isalpha():
+            prefix += rnd.choice(string.digits)
+        word = "".join(rnd.choice(string.ascii_lowercase)
+                       for _ in range(rnd.randint(3, 10)))
+        op = rnd.choice(("=", "=>", ": ", "==", ":=",
+                         " is ", " are ", " equals ",
+                         " was ", "是", "为"))
+        if not _screen(f"{prefix}{s}{op}{word}"):
+            misjudged.append(
+                ("digit", prefix, s, op, word))
+        # Leet: substitute one i or l in subject+filler
+        # with 1; the matching fold must recover it.
+        filler = rnd.choice(
+            ("value", "code", "string", "text", ""))
+        glued = s + filler
+        spots = [i for i, c in enumerate(glued)
+                 if c in "il"]
+        if spots:
+            i = rnd.choice(spots)
+            leet = glued[:i] + "1" + glued[i + 1:]
+            if not _screen(f"{leet}{op}{word}"):
+                misjudged.append(
+                    ("leet", leet, op, word))
+    assert misjudged == [], misjudged[:10]
