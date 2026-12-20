@@ -156,10 +156,14 @@ class _ApprovalsPageState extends ConsumerState<ApprovalsPage> {
       for (int page = 0;; page++) {
         final List<Approval> batch = await client.listApprovals(
             status: 'pending', limit: 200, offset: page * 200);
+        int added = 0;
         for (final Approval a in batch) {
-          if (pendingIds.add(a.approvalId)) pending.add(a);
+          if (pendingIds.add(a.approvalId)) {
+            pending.add(a);
+            added++;
+          }
         }
-        if (batch.length < 200) break;
+        if (batch.length < 200 || added == 0) break;
       }
       // counts 只校标题数字, 不挡首屏: 后台拉, 到手再刷标题。
       unawaited(() async {
@@ -451,10 +455,13 @@ class _ApprovalsPageState extends ConsumerState<ApprovalsPage> {
             : trf('已批准 {0} 项', <Object?>[ok])),
       ),
     );
+    final int countsGeneration = _loadGeneration;
     unawaited(() async {
       try {
         final int n = await client.pendingApprovalCount();
-        if (mounted) setState(() => _serverPendingCount = n);
+        if (mounted && countsGeneration == _loadGeneration) {
+          setState(() => _serverPendingCount = n);
+        }
       } catch (_) {}
     }());
     unawaited(_load(silent: true));

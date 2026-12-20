@@ -119,6 +119,16 @@ class _ScriptedClient extends ApiClient {
     return c.future;
   }
 
+  int pendingCountValue = 0;
+  Completer<int>? pendingCountGate;
+
+  @override
+  Future<int> pendingApprovalCount() {
+    final Completer<int>? gate = pendingCountGate;
+    if (gate != null) return gate.future;
+    return Future<int>.value(pendingCountValue);
+  }
+
   @override
   Future<List<Agent>> listAgents() {
     final Completer<List<Agent>> c = Completer<List<Agent>>();
@@ -217,6 +227,18 @@ void main() {
     await tester.pump(const Duration(milliseconds: 200));
     expect(find.textContaining('Hub 响应太慢'), findsOneWidget);
     expect(find.text('重试'), findsOneWidget);
+  });
+
+  testWidgets('counts 挂起不挡首屏渲染', (WidgetTester tester) async {
+    final _ScriptedClient client = _ScriptedClient();
+    client.pendingCountGate = Completer<int>();
+    await tester.pumpWidget(_wrap(client));
+    await tester.pump();
+    client.approvalCalls.single.complete(<Approval>[_ap('ap-1', 'pending')]);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(find.textContaining('待批准'), findsWidgets);
+    expect(find.byType(CircularProgressIndicator), findsNothing);
   });
 
   // B1 回归: 成员未 settled 时不得宣称全部处理完/暂无审批。
