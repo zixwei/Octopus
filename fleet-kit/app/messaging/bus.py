@@ -11,14 +11,14 @@ from app.messaging import build_envelope
 
 
 class MessageBus:
-    def publish(self, envelope: dict) -> dict:
+    def publish(self, envelope: dict, direct_guard_agent_id=None) -> dict:
         """Store a message. Returns {"stored": bool, "message": dict}.
         stored=False means this exact delivery was already seen."""
         # #yrqyzz: insert_message now also writes the task.message outbox
         # row in the same `with connect()` block when stored=True (see
         # storage/__init__.py). publish()'s own contract/signature is
         # unchanged -- it still just returns {"stored", "message"}.
-        stored = db.insert_message(envelope)
+        stored = db.insert_message(envelope, direct_guard_agent_id=direct_guard_agent_id)
         if stored:
             return {"stored": True, "message": envelope}
         return {"stored": False, "message": db.get_message_by_key(envelope["idempotency_key"])}
@@ -36,6 +36,7 @@ class MessageBus:
         trace_id: str | None = None,
         correlation_id: str | None = None,
         level: str = "normal",
+        direct_guard_agent_id=None,
     ) -> dict:
         envelope = build_envelope(
             tenant_id=tenant_id,
@@ -49,7 +50,7 @@ class MessageBus:
             correlation_id=correlation_id,
             level=level,
         )
-        return self.publish(envelope)
+        return self.publish(envelope, direct_guard_agent_id=direct_guard_agent_id)
 
     def republish(self, envelope: dict) -> dict:
         """Retry a delivery with the same envelope (same idempotency key)."""

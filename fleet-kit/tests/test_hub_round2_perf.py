@@ -519,4 +519,4 @@ def test_list_tasks_key_shape():
         assert isinstance(data, list)
         for r in data:
             assert "_rowid" not in r.keys()
-            assert set(r.keys()) == keys
+            assert set(r.keys()) == keys | {"participant_agent_ids"}

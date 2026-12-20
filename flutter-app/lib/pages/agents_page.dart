@@ -88,6 +88,49 @@ bool connectWaitConfirmed(Agent? agent, DateTime codeGeneratedAt) {
 
 /// 是否作为真实成员展示。
 bool isDisplayMember(Agent agent) => !kSeedAgentIds.contains(agent.agentId);
+/// 1:1 对话只认双方: 参与者集恰为 {console, 对方} 的任务才是单聊。
+/// 服务端下发 participant_agent_ids; 旧 Hub 无此字段时退 creator 代理
+/// (发送前复核 fail-closed, 见 _deliver)。console 是用户本人身份。
+bool isDirectConversationTask(TaskItem t, String agentId) {
+  if (agentId.isEmpty || t.agentId != agentId) return false;
+  final List<String>? parts = t.participantAgentIds;
+  if (parts != null) {
+    return parts.isNotEmpty &&
+        parts.contains(agentId) &&
+        parts.every((String id) => id == 'console' || id == agentId);
+  }
+  final String? creator = t.createdByAgentId;
+  return creator == null || creator == 'console' || creator == agentId;
+}
+
+/// 消息对对判定: console->agent / agent->console / agent->agent 旧自收件。
+/// 第三方收发、系统信封 console->console、recipient='' 降级族剔除。
+bool isDirectMessage(TaskMessage m, String agentId) {
+  if (agentId.isEmpty) return false;
+  final String from = m.senderAgentId;
+  final String to = m.recipientAgentId;
+  return (from == 'console' && to == agentId) ||
+      (from == agentId && to == 'console') ||
+      (from == agentId && to == agentId) ||
+      (from == 'console' && to == 'console' && m.eventType == 'task.body');
+}
+
+List<TaskMessage> directConversationMessages(
+    List<TaskMessage> msgs, String agentId) {
+  return msgs.where((TaskMessage m) => isDirectMessage(m, agentId)).toList();
+}
+
+/// 发送前复核原始消息集: 任一第三方收发即共享任务, 不得往里发。
+bool hasThirdPartyMessage(List<TaskMessage> msgs, String agentId) {
+  return msgs.any((TaskMessage m) =>
+      (m.senderAgentId.isNotEmpty &&
+          m.senderAgentId != 'console' &&
+          m.senderAgentId != agentId) ||
+      (m.recipientAgentId.isNotEmpty &&
+          m.recipientAgentId != 'console' &&
+          m.recipientAgentId != agentId));
+}
+
 
 /// 拖动落位 (#yta086): ReorderableListView 的 newIndex 是移除前坐标,
 /// 向下拖时要减一。越界/原地不动都原样返回。
@@ -225,7 +268,7 @@ class LocalSend {
 
   /// 首发时无当前任务 = 走派发新任务; 重试必须走同一条路 (同派发键
   /// 返回原任务), 不能改发消息, 否则超时已建的任务会多一条正文。
-  final bool dispatchNewTask;
+  bool dispatchNewTask;
   String? taskId;
   LocalSendState state = LocalSendState.sending;
   String? serverMessageId;
@@ -2346,7 +2389,8 @@ class _ConversationPaneState extends ConsumerState<_ConversationPane> {
         .where((TaskItem t) =>
             t.agentId == _agentId &&
             (t.status == 'working' || t.status == 'submitted') &&
-            !_isGroupTask(t))
+            !_isGroupTask(t) &&
+            isDirectConversationTask(t, _agentId))
         .toList();
     if (candidates.isEmpty) return null;
     candidates.sort((TaskItem a, TaskItem b) =>
@@ -2428,6 +2472,11 @@ class _ConversationPaneState extends ConsumerState<_ConversationPane> {
     try {
       final List<TaskMessage> msgs =
           await ref.read(apiClientProvider).listTaskMessages(task.taskId);
+      final List<TaskMessage> direct =
+          directConversationMessages(msgs, _agentId);
+      msgs
+        ..clear()
+        ..addAll(direct);
       msgs.sort((TaskMessage a, TaskMessage b) =>
           (a.createdAt ?? DateTime(0)).compareTo(b.createdAt ?? DateTime(0)));
       if (!mounted) return;
@@ -2496,6 +2545,15 @@ class _ConversationPaneState extends ConsumerState<_ConversationPane> {
     _sendChain = _sendChain.then((_) => _deliver(local));
   }
 
+  Future<bool> _taskBecameShared(ApiClient api, String taskId) async {
+    try {
+      final List<TaskMessage> raw = await api.listTaskMessages(taskId);
+      return hasThirdPartyMessage(raw, _agentId);
+    } catch (_) {
+      return true; // 复核不可用 fail-closed: 改建新任务
+    }
+  }
+
   /// 有当前任务: 发 task.body; 没有: #k0v13z 一次调用派发 (body + 派发键)。
   Future<void> _deliver(LocalSend local) async {
     final ApiClient api = ref.read(apiClientProvider);
@@ -2530,6 +2588,12 @@ class _ConversationPaneState extends ConsumerState<_ConversationPane> {
           return;
         }
         local.taskId = created.taskId;
+      } else if (await _taskBecameShared(api, local.taskId!)) {
+        // 发送瞬间第三方已加入: 改建新任务, 不静默发进共享任务。
+        local.dispatchNewTask = true;
+        local.taskId = null;
+        await _deliver(local);
+        return;
       } else {
         final TaskMessage sent = await api.sendTaskMessage(
           local.taskId!,
@@ -2560,6 +2624,12 @@ class _ConversationPaneState extends ConsumerState<_ConversationPane> {
       // 拉回声对账撤本地气泡, 待回复提示随即接上 (#204)。
       unawaited(_loadMessages(forceScroll: true));
     } on ApiException catch (e) {
+      if (e.statusCode == 409 && !local.dispatchNewTask) {
+        local.dispatchNewTask = true;
+        local.taskId = null;
+        await _deliver(local);
+        return;
+      }
       _markLocalFailed(local, e.message);
     } catch (_) {
       _markLocalFailed(local, tr('发送失败, 请重试'));

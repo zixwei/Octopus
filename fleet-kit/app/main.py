@@ -953,8 +953,8 @@ def bootstrap(
         ],
         "group_chats": lambda: group_chat_service.list_chats(
             tenant_id, agent_id),
-        "tasks": lambda: orchestration.list_tasks(
-            tenant_id, limit=tasks_limit),
+        "tasks": lambda: _with_participants_batch(
+            orchestration.list_tasks(tenant_id, limit=tasks_limit)),
         "needs_you": lambda: room_ops_service.needs_you(
             tenant_id, limit=needs_limit),
     }
@@ -2629,6 +2629,66 @@ def _is_task_participant(task: dict, agent_id: str, messages=None) -> bool:
     )
 
 
+
+def _participant_agent_ids(task: dict) -> list:
+    """All parties of a task: assignee, creator, message sender/recipient.
+    Clients use this to tell a true 1:1 from a shared task (ledger)."""
+    ids = {task.get("agent_id"), task.get("created_by_agent_id")}
+    for m in bus.list_for_task(task["task_id"]):
+        ids.add(m.get("sender_agent_id"))
+        ids.add(m.get("recipient_agent_id"))
+    return sorted(i for i in ids if i)
+
+
+def _with_participants(task: dict) -> dict:
+    out = dict(task)
+    out["participant_agent_ids"] = _participant_agent_ids(task)
+    return out
+
+
+def _with_participants_batch(tasks: list) -> list:
+    """One grouped DISTINCT query for the whole page, not per task."""
+    if not tasks:
+        return tasks
+    ids = [t["task_id"] for t in tasks
+           if isinstance(t, dict)
+           and isinstance(t.get("task_id"), str) and t.get("task_id")]
+    parties = {tid: set() for tid in ids}
+    if ids:
+        marks = ",".join("?" * len(ids))
+        with db.connect() as conn:
+            rows = conn.execute(
+                f"SELECT DISTINCT task_id, sender_agent_id,"
+                f" recipient_agent_id FROM messages"
+                f" WHERE task_id IN ({marks})", ids).fetchall()
+        for row in rows:
+            parties[row[0]].add(row[1])
+            parties[row[0]].add(row[2])
+    out = []
+    for t in tasks:
+        if not isinstance(t, dict) or not isinstance(
+                t.get("task_id"), str) or not t.get("task_id"):
+            out.append(t)
+            continue
+        item = dict(t)
+        ids_set = parties.get(t.get("task_id"), set()) | {
+            t.get("agent_id"), t.get("created_by_agent_id")}
+        item["participant_agent_ids"] = sorted(i for i in ids_set if i)
+        out.append(item)
+    return out
+
+
+def _assert_direct_console_send(task: dict, recipient_id: str) -> None:
+    """409 when a console send would land in a shared task."""
+    parties = set(_participant_agent_ids(task))
+    parties.add(recipient_id)
+    if not parties <= {"console", task["agent_id"]}:
+        raise HTTPException(
+            status_code=409,
+            detail="task has third-party participants; "
+                   "not a direct conversation",
+        )
+
 @app.get("/tasks")
 def list_tasks(
     group_id: str | None = None,
@@ -2645,11 +2705,12 @@ def list_tasks(
             raise HTTPException(status_code=404, detail="project not found")
         if auth["agent_id"] not in proj["member_agent_ids"]:
             raise HTTPException(status_code=403, detail="not a member of this project")
-    return orchestration.list_tasks(
+    tasks = orchestration.list_tasks(
         auth["tenant_id"], group_id=group_id,
         participant_agent_id=auth.get("agent_id"),
         project_id=clean_pid, limit=limit,
     )
+    return _with_participants_batch(tasks)
 
 
 def _get_task_for_tenant(task_id: str, tenant_id: str) -> dict:
@@ -2670,7 +2731,7 @@ def get_task(task_id: str, auth=Depends(require_api_key)):
     agent_id = auth.get("agent_id")
     if agent_id is not None and not _is_task_participant(task, agent_id):
         raise HTTPException(status_code=404, detail="task not found")
-    return task
+    return _with_participants(task)
 
 
 # --- #wff3cu: task archive / delete (tenant credential only) ---
@@ -3833,6 +3894,9 @@ def send_message(task_id: str, body: MessageIn, auth=Depends(require_task_auth))
     body.idempotency_key = mcp_policy.clean_surrogates(
         body.idempotency_key)
     body.approval_id = mcp_policy.clean_surrogates(body.approval_id)
+    # 1:1 guard: a console send into a task whose participant set is not
+    # within {console, task.agent_id} would leak to third parties (409,
+    # client creates a fresh direct task instead).
     consumed_approval = None
     try:
         result = bus.send(
@@ -3846,6 +3910,15 @@ def send_message(task_id: str, body: MessageIn, auth=Depends(require_task_auth))
             trace_id=body.trace_id or task.get("trace_id"),
             correlation_id=body.correlation_id,
             level=wake_level,
+            direct_guard_agent_id=(
+                task["agent_id"]
+                if body.sender_agent_id == "console" else None),
+        )
+    except db.ThirdPartyParticipantError:
+        raise HTTPException(
+            status_code=409,
+            detail="task has third-party participants; "
+                   "not a direct conversation",
         )
     except Exception:
         _rest_burn(auth, tenant_id, "send_message", consumed_approval)
