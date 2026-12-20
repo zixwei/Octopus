@@ -8,7 +8,7 @@ and are readable by any key in the tenant, tenant key or registered
 Active agent key; cross-tenant is 404, no key is 401. Hooks declared
 in a manifest are recorded only; nothing here executes plugin content.
 """
-from fastapi import APIRouter, Body, Depends, HTTPException
+from fastapi import APIRouter, Body, Depends, HTTPException, Request
 
 from app import observability as audit
 from app import plugins as plugin_service
@@ -30,8 +30,24 @@ def list_plugins(auth=Depends(require_api_key)):
 
 
 @router.post("/plugins/install", status_code=201)
-def install_plugin(body: dict = Body(...),
-                   auth=Depends(require_tenant_auth)):
+async def install_plugin(request: Request,
+                         auth=Depends(require_tenant_auth)):
+    # Raw body parse preserving numeric source tokens (K1b):
+    # 12.30 / 1e-999 under an exact label judge on the source
+    # token, which a float-parsed body would have lost.
+    try:
+        body = plugin_service.loads_preserving_number_tokens(
+            await request.body())
+    except (ValueError, RecursionError):
+        raise HTTPException(
+            status_code=400,
+            detail="request body must be a JSON object "
+                   "[source=format]")
+    if not isinstance(body, dict):
+        raise HTTPException(
+            status_code=400,
+            detail="request body must be a JSON object "
+                   "[source=format]")
     plugin = _plugin_call(
         plugin_service.install, auth["tenant_id"], body.get("manifest"),
         acknowledge_risk=body.get("acknowledge_risk") is True,

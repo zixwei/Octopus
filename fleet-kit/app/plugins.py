@@ -103,10 +103,54 @@ _TIMESTAMP = re.compile(
 
 
 class PluginError(Exception):
-    def __init__(self, status: int, message: str):
+    """Rejection with a distinguishable source (design v1 s0):
+    (i) "format" field-format violation, (ii) "exact-label"
+    exact credential label bound to a literal, (iii)
+    "strong-form" strong-form credential value. The source is
+    carried on the exception and appended to the message as
+    [source=...]; the rejected value/key is never echoed.
+    Lifecycle errors (403/404/409) carry source=None."""
+
+    def __init__(self, status: int, message: str, source=None):
+        if source is None and status == 400:
+            source = "format"
+        if source is not None:
+            message = f"{message} [source={source}]"
         super().__init__(message)
         self.status = status
         self.message = message
+        self.source = source
+
+
+class _RawInt(int):
+    """JSON integer preserving its source token text (K1b raw
+    counting). A token past the int<->str digit limit keeps a
+    sentinel magnitude; the raw text still judges."""
+
+    def __new__(cls, raw: str):
+        try:
+            value = int(raw)
+        except ValueError:
+            value = -(10 ** 30) if raw.startswith("-") else 10 ** 30
+        obj = super().__new__(cls, value)
+        obj.raw = raw
+        return obj
+
+
+class _RawFloat(float):
+    """JSON float preserving its source token text (K1b: 12.30
+    and 1e-999 judge on the source token, not the float)."""
+
+    def __new__(cls, raw: str):
+        obj = super().__new__(cls, float(raw))
+        obj.raw = raw
+        return obj
+
+
+def loads_preserving_number_tokens(text):
+    """json.loads keeping numeric source tokens (K1b plumbing
+    for the install route and stored-manifest re-check)."""
+    return json.loads(text, parse_int=_RawInt, parse_float=_RawFloat)
 
 
 def _now() -> str:
@@ -713,13 +757,15 @@ _BOOL_WORDS = frozenset({
 })
 
 
-def _refuse(label: str):
+def _refuse(label: str, source: str = "exact-label"):
     raise PluginError(
         400, f"{label} must not contain credential values; "
-             "credentials belong in the Hub secret vault")
+             "credentials belong in the Hub secret vault",
+        source=source)
 
 
-def _pct_decode(text: str, label: str = "manifest") -> str:
+def _pct_decode(text: str, label: str = "manifest",
+                source: str = "exact-label") -> str:
     """Percent-decode to stable, bounded (N11): <=8 rounds and
     cumulative decoded bytes <=8x input +1024; over bound refuses,
     never silently truncates."""
@@ -736,10 +782,10 @@ def _pct_decode(text: str, label: str = "manifest") -> str:
             return cur
         spent += len(nxt.encode())
         if spent > budget:
-            _refuse(label)
+            _refuse(label, source)
         cur = nxt
     if re.search(r"%[0-9a-fA-F]{2}", cur) and unquote(cur) != cur:
-        _refuse(label)
+        _refuse(label, source)
     return cur
 
 
@@ -812,16 +858,33 @@ def _token_shape(value: str) -> bool:
 
 
 def _numeric_reject(value, raw=None) -> bool:
-    text = raw if raw is not None else str(value)
-    if sum(c.isdigit() for c in text) >= 4:
-        return True
+    """K1/K1a/K1b: raw source-token digit count (exponent part
+    included) or by-value total >=4 rejects; any failure is a
+    fail-closed reject, never a 500. Ints go through
+    Decimal(value) directly: str(huge_int) past the digit limit
+    raises ValueError and must not escape."""
     try:
-        d = Decimal(str(value))
-    except (InvalidOperation, ValueError):
-        return True
-    if not d.is_finite():
-        return True
-    try:
+        if raw is not None and sum(
+                c.isdigit() for c in raw) >= 4:
+            return True
+        if isinstance(value, bool):
+            return False
+        if isinstance(value, int):
+            d = Decimal(value)
+        elif isinstance(value, float):
+            if not math.isfinite(value):
+                return True
+            # Float-only path (K1b): str(123.0)='123.0' raw
+            # digit count 4 rejects, same as the source token;
+            # str(12.3)='12.3' count 3 passes (known limit).
+            if raw is None and sum(
+                    c.isdigit() for c in str(value)) >= 4:
+                return True
+            d = Decimal(str(value))
+        else:
+            d = Decimal(str(value))
+        if not d.is_finite():
+            return True
         _sign, digits, exp = d.as_tuple()
         digs = list(digits)
         while digs and digs[-1] == 0:
@@ -890,7 +953,8 @@ def _bound_reject(norm: str, value, context: str) -> bool:
     if isinstance(value, bool) or value is None:
         return False
     if isinstance(value, (int, float)):
-        return _numeric_reject(value)
+        return _numeric_reject(
+            value, raw=getattr(value, "raw", None))
     if not isinstance(value, str):
         return False
     if norm == "auth" or norm.endswith("auth") \
@@ -911,9 +975,11 @@ def _judge_pair(name: str, value, context: str, label: str) -> None:
 
 
 def _strong_scan(text: str, label: str, mode: str, depth: int) -> None:
+    if _is_placeholder(text.strip()):
+        return  # whole-string placeholder is a reference (N5)
     folded = _fold(text)
     variants = [folded]
-    decoded = _pct_decode(folded, label)
+    decoded = _pct_decode(folded, label, "strong-form")
     if decoded != folded:
         variants.append(decoded)
     escaped = folded
@@ -929,19 +995,19 @@ def _strong_scan(text: str, label: str, mode: str, depth: int) -> None:
     for variant in variants:
         sk = _SK_IDENT if mode == "identifier" else _SK_PROSE
         if sk.search(variant) or _JWT.search(variant):
-            _refuse(label)
+            _refuse(label, "strong-form")
         if any(p.search(variant) for p in _PREFIX_PATTERNS):
-            _refuse(label)
+            _refuse(label, "strong-form")
         if _strong_value_shape(variant, mode):
-            _refuse(label)
+            _refuse(label, "strong-form")
         if "://" in variant:
             for m in _USERINFO.finditer(variant):
                 low = m.group(0).lower()
                 if not (low.startswith("ssh://")
                         and ":" not in low[6:-1]):
-                    _refuse(label)
+                    _refuse(label, "strong-form")
         if "@" in variant and _USERINFO_REL.search(variant):
-            _refuse(label)
+            _refuse(label, "strong-form")
         for m in re.finditer(
                 r"(?<![\w/@.-])([A-Za-z0-9._-]{1,64}):"
                 r"([^\s/@:]{4,})@[A-Za-z0-9.-]+\.[A-Za-z]{2,}",
@@ -949,36 +1015,36 @@ def _strong_scan(text: str, label: str, mode: str, depth: int) -> None:
             if m.group(1).lower() in ("mailto", "tel", "sms"):
                 continue
             if not _is_placeholder(m.group(2)):
-                _refuse(label)
+                _refuse(label, "strong-form")
         for m in _AUTH_SCHEME.finditer(variant):
             header_ctx, value = m.group(1), m.group(3)
             if _is_placeholder(value):
                 continue
             if header_ctx or mode == "strong" or _token_shape(value):
-                _refuse(label)
+                _refuse(label, "strong-form")
         for m in re.finditer(r"(?i)\bsshpass\s+-p\s*([^\s\"']+)",
                              variant):
             if not _is_placeholder(m.group(1)):
-                _refuse(label)
+                _refuse(label, "strong-form")
         for m in re.finditer(
                 r"(?i)\b(password|passwd|secret|token|"
                 r"api[-_ ]?key)\s+is\s+([^\s\"',;]+)", variant):
             if not _is_placeholder(m.group(2)) and (
                     mode == "strong" or _token_shape(m.group(2))):
-                _refuse(label)
+                _refuse(label, "strong-form")
         for m in _HEADER.finditer(variant):
             value = m.group(2)
             if value.lower() in ("bearer", "basic"):
                 rest = variant[m.end():].strip().split()
                 value = rest[0] if rest else ""
             if value and not _is_placeholder(value):
-                _refuse(label)
+                _refuse(label, "strong-form")
     if depth < 3:
         candidates = _decoded_candidates(folded)
         if len(candidates) > 64 or sum(
                 len(c.encode()) for c in candidates) > \
                 8 * len(folded.encode()) + 1024:
-            _refuse(label)
+            _refuse(label, "strong-form")
         for cand in candidates:
             if cand != folded:
                 _scan_text(cand, label, "strong", depth + 1)
@@ -1057,7 +1123,7 @@ def _binding_scan(text: str, label: str, mode: str) -> None:
             _judge_pair(name, value, prose_ctx, label)
         # prose phrase: up to 3 tokens before is/was/:=/:/=
         for m in re.finditer(
-                r"(?i)(?:\b(?:is|was)\b|\s(?::=|:|=))\s*[\"']?"
+                r"(?i)(?:\b(?:is|was)\b|\s*(?::=|:|=))\s*[\"']?"
                 r"([^\s\"',;]+)", variant):
             before = _NAME_TOKEN.findall(variant[:m.start()])
             value = _clean_value(m.group(1))
@@ -1096,11 +1162,11 @@ def _header_string_scan(text: str, label: str) -> None:
         if len(parts) == 2 and parts[0].lower() in _AUTH_SCHEMES:
             value = parts[1].strip()
         if not _is_placeholder(_clean_value(value)):
-            _refuse(label)
+            _refuse(label, "strong-form")
         return
     m = re.match(r"(?i)(bearer|basic|digest)\s+(.+)$", t)
     if m and not _is_placeholder(_clean_value(m.group(2))):
-        _refuse(label)
+        _refuse(label, "strong-form")
 
 
 def _scan_text(text: str, label: str, mode: str = "strong",
@@ -1137,18 +1203,24 @@ def _scan_args(args: list, label: str) -> None:
             continue
         # A flag/assignment element whose inline value is empty
         # (trailing =, := or :) pairs with the next element,
-        # exactly like the bare flag form.
+        # exactly like the bare flag form. The flag name is
+        # percent-decoded before matching (N2 label
+        # normalization): --api%2dkey pairs like --api-key.
+        decoded_arg = _pct_decode(arg, label)
         flag = re.fullmatch(
-            r"-{1,2}(_*[A-Za-z][A-Za-z0-9_.-]*)(?::=|:|=)?", arg)
+            r"-{1,2}(_*[A-Za-z][A-Za-z0-9_.-]*)(?::=|:|=)?",
+            decoded_arg)
         if flag is None:
             bare = re.fullmatch(
-                r"(_*[A-Za-z][A-Za-z0-9_.-]*)(?::=|:|=)", arg)
+                r"(_*[A-Za-z][A-Za-z0-9_.-]*)(?::=|:|=)",
+                decoded_arg)
             if bare is not None and nxt is not None:
                 _judge_pair(bare.group(1), nxt, "strong", label)
         if flag:
             name = flag.group(1)
             lname = name.lower()
-            if nxt is None or re.match(r"-{1,2}[A-Za-z]", nxt):
+            if nxt is None or re.match(
+                    r"-{1,2}[A-Za-z]", _pct_decode(nxt, label)):
                 continue
             if lname in ("user", "proxy-user", "u"):
                 if ":" in nxt and not _is_placeholder(
@@ -1164,19 +1236,22 @@ def _scan_args(args: list, label: str) -> None:
             continue
         if arg.lower() in ("bearer", "basic", "digest") and nxt:
             if not _is_placeholder(nxt):
-                _refuse(label)
+                _refuse(label, "strong-form")
         if arg.lower() in ("authorization:", "x-api-key:") and nxt:
             value = nxt
             following = args[i + 2] if i + 2 < len(args) else None
             if value.lower() in _AUTH_SCHEMES and following:
                 value = following
             if not _is_placeholder(value):
-                _refuse(label)
+                _refuse(label, "strong-form")
     joins = []
     for i in range(len(args) - 1):
+        if _is_placeholder(args[i]) or _is_placeholder(args[i + 1]):
+            continue
         joins.append(args[i] + args[i + 1])
         joins.append(args[i] + " " + args[i + 1])
-    if len(args) > 2:
+    if len(args) > 2 and not any(
+            _is_placeholder(a) for a in args):
         joins.append("".join(args))
         joins.append(" ".join(args))
     for joined in joins:
@@ -1276,6 +1351,11 @@ def _url_params_scan(value: str, field: str) -> None:
                                        pair.split("=", 1)[1]
                                        if "=" in pair else
                                        pair.split(":", 1)[1])
+                    if "%" in name:
+                        # Percent-encoded exact label judges as
+                        # (ii) before the param-name format gate.
+                        _judge_pair(name, unquote(val), "query",
+                                    f"manifest.{field}")
                     if not _PARAM_NAME.match(name):
                         raise PluginError(
                             400, f"manifest.{field} url param invalid")
@@ -1296,6 +1376,9 @@ def _url_params_scan(value: str, field: str) -> None:
                 name, val = pair.split(":", 1)
             else:
                 continue
+            if "%" in name:
+                _judge_pair(name, unquote(val), "query",
+                            f"manifest.{field}")
             if not _PARAM_NAME.match(name):
                 raise PluginError(
                     400, f"manifest.{field} url param invalid")
@@ -1344,6 +1427,8 @@ def _web_url(value: str, field: str, *, https_only: bool = False,
             port = parsed.port
         except ValueError:
             raise PluginError(400, f"manifest.{field} url port invalid")
+        if port is not None and not 1 <= port <= 65535:
+            raise PluginError(400, f"manifest.{field} url port invalid")
         _url_params_scan(value, field)
         host = parsed.hostname.lower()
         netloc = f"[{host}]" if ":" in host else host
@@ -1362,7 +1447,7 @@ def _web_url(value: str, field: str, *, https_only: bool = False,
 
 def _safe_rel_path(value, field: str, cap: int = 300) -> str:
     p = _text(value, field, cap)
-    decoded = _pct_decode(p, f"manifest.{field}")
+    decoded = _pct_decode(p, f"manifest.{field}", "format")
     for candidate in (p, decoded):
         if not _path_format_ok(candidate):
             raise PluginError(
@@ -1514,19 +1599,51 @@ def _strong_form_name(name: str) -> bool:
     return False
 
 
+def _raw_token_extra(manifest) -> int:
+    """Bytes the canonical dumps undercounts when a numeric
+    source token is longer than its parsed value (12.30, a
+    past-digit-limit integer sentinel); counted toward 64K."""
+    extra = 0
+    stack = [manifest]
+    while stack:
+        obj = stack.pop()
+        if isinstance(obj, dict):
+            stack.extend(obj.values())
+        elif isinstance(obj, list):
+            stack.extend(obj)
+        elif isinstance(obj, (_RawInt, _RawFloat)):
+            extra += max(0, len(obj.raw) - len(repr(
+                int(obj) if isinstance(obj, _RawInt)
+                else float(obj))))
+    return extra
+
+
 def validate_manifest(manifest) -> dict:
     """校验并归一 manifest; 返回 {manifest, risk, warnings, sha256}。
 
     五步管线: 原始层 -> 逐字段格式 -> 白名单规范化 -> 结构复扫
     -> sha 只基于规范化结果, 原始串永不落库。
     """
+    if isinstance(manifest, (str, bytes, bytearray)):
+        # Raw JSON text entry (K1b): numeric source tokens are
+        # preserved for the exact-label numeric judgment.
+        text = bytes(manifest) if isinstance(
+            manifest, (bytes, bytearray)) else manifest
+        if len(text.encode() if isinstance(text, str)
+               else text) > MAX_MANIFEST_BYTES:
+            raise PluginError(400, "manifest too large")
+        try:
+            manifest = loads_preserving_number_tokens(text)
+        except (ValueError, RecursionError):
+            raise PluginError(400, "manifest must be JSON-shaped")
     if not isinstance(manifest, dict):
         raise PluginError(400, "manifest must be an object")
     try:
         raw = json.dumps(manifest, ensure_ascii=False, sort_keys=True)
     except (TypeError, ValueError, RecursionError):
         raise PluginError(400, "manifest must be JSON-shaped")
-    if len(raw.encode()) > MAX_MANIFEST_BYTES:
+    if len(raw.encode()) + _raw_token_extra(manifest) \
+            > MAX_MANIFEST_BYTES:
         raise PluginError(400, "manifest too large")
     _raw_scan(manifest)
     warnings = []
@@ -1591,7 +1708,7 @@ def validate_manifest(manifest) -> dict:
                 400, "mcpServers entry invalid (slug name, "
                      "e.g. demo-plugin)")
         env = _field(srv, "env", [], list,
-                     f"mcpServers.{srv_name}.env")
+                     "mcpServers.*.env")
         if len(env) > 50 or not all(
                 isinstance(e, str) and _ENV_NAME.match(e)
                 for e in env):
@@ -1599,29 +1716,29 @@ def validate_manifest(manifest) -> dict:
                 400, "mcpServers env: names only, never values")
         if ("command" in srv) == ("url" in srv):
             raise PluginError(
-                400, f"mcpServers.{srv_name} needs exactly one of "
+                400, "mcpServers entry needs exactly one of "
                      "command or url")
         if "command" in srv:
             has_command = True
             command = _text(
-                srv["command"], f"mcpServers.{srv_name}.command", 300)
+                srv["command"], "mcpServers.*.command", 300)
             if not _command_ok(command):
                 raise PluginError(
-                    400, f"mcpServers.{srv_name}.command must be a "
+                    400, "mcpServers command must be a "
                          "single executable token")
             args = _field(srv, "args", [], list,
-                          f"mcpServers.{srv_name}.args")
+                          "mcpServers.*.args")
             if len(args) > 100 or not all(
                     isinstance(a, str) and len(a) <= 300
                     and not any(ord(c) < 0x20 or ord(c) == 0x7f
                                 for c in a) for a in args):
                 raise PluginError(
-                    400, f"mcpServers.{srv_name}.args invalid")
+                    400, "mcpServers args invalid")
             entry = {"command": command, "args": list(args)}
         else:
-            url = _text(srv["url"], f"mcpServers.{srv_name}.url", 500)
+            url = _text(srv["url"], "mcpServers.*.url", 500)
             entry = {"url": _web_url(
-                url, f"mcpServers.{srv_name}.url",
+                url, "mcpServers.*.url",
                 https_only=True, allow_bare=False)}
         if env:
             entry["env"] = list(env)
@@ -1772,7 +1889,8 @@ def _view(row) -> dict:
     if isinstance(raw, (bytes, bytearray)):
         raw = bytes(raw).decode("utf-8", "ignore")
     try:
-        parsed = json.loads(raw) if isinstance(raw, str) else raw
+        parsed = (loads_preserving_number_tokens(raw)
+                  if isinstance(raw, str) else raw)
         d["manifest"] = validate_manifest(parsed)["manifest"]
     except Exception:
         d["manifest"] = {}
@@ -1789,12 +1907,16 @@ def _view(row) -> dict:
         d[col] = ""
         corrupt = True
 
-    if not (len(d.get("plugin_id", "")) <= 64
-            and _SLUG.match(d.get("plugin_id", ""))):
-        clear("plugin_id")
-    if not (len(d.get("name", "")) <= 64
-            and _SLUG.match(d.get("name", ""))):
-        clear("name")
+    # Slug shape alone is not enough: a strong-form string can
+    # be slug-shaped (sk-...), so identifier columns also pass
+    # the strong-form residual check or clear + corrupt.
+    for col in ("plugin_id", "name"):
+        if not (len(d.get(col, "")) <= 64
+                and _SLUG.match(d.get(col, ""))) \
+                or _strong_form_name(d.get(col, "")):
+            clear(col)
+    if d.get("tenant_id") and _strong_form_name(d["tenant_id"]):
+        clear("tenant_id")
     try:
         _semver_key(d.get("version", ""))
     except PluginError:
@@ -1810,8 +1932,17 @@ def _view(row) -> dict:
         except PluginError:
             clear("risk_ack_version")
     for col in ("installed_at", "updated_at"):
-        if col in d and not _TIMESTAMP.match(d[col]):
-            clear(col)
+        if col in d:
+            stamp = d[col]
+            ok_stamp = bool(_TIMESTAMP.match(stamp))
+            if ok_stamp:
+                try:
+                    datetime.fromisoformat(
+                        stamp.replace("Z", "+00:00"))
+                except ValueError:
+                    ok_stamp = False
+            if not ok_stamp:
+                clear(col)
     if d.get("risk") not in ("low", "high"):
         d["risk"] = "high"
         corrupt = True
@@ -1843,8 +1974,8 @@ def install(tenant_id: str, manifest, *, acknowledge_risk: bool = False,
                 _semver_key(m["version"])
                 < _semver_key(old["version"])):
             raise PluginError(
-                409, f"downgrade {old['version']} -> {m['version']} "
-                     "refused; pass allow_downgrade=true to force")
+                409, "downgrade refused; "
+                     "pass allow_downgrade=true to force")
         same_package = old is not None and (
             old["manifest_sha256"] == checked["sha256"])
         ack = bool(acknowledge_risk) or (

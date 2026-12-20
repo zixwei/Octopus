@@ -51,7 +51,12 @@
   (`tenant_key`/`darkness`/`harness`) 绑普通值放行, 精确标签
   的变形 (复数/leet/近义) 不扩张判定。已知限制: 描述性名绑
   弱值、闭集外变形绑弱值、数值绑值总位数 <4、bool/null 绑值
-  均放行记录; 其值若强形仍由 (iii) 拒绝。语义名判定与
+  均放行记录; 其值若强形仍由 (iii) 拒绝。每次拒绝带来源标记
+  `[source=format|exact-label|strong-form]` (对应 (i)/(ii)/(iii)),
+  错误信息永不回显被拒值或原键。数值绑值按源 token 计数
+  (含指数部数字): 安装入口保留 JSON 数字原文, `12.30`、
+  `123.0`、`1e-999` 在精确标签下拒绝; 只有 float 值可得时
+  `12.30` 已丢尾零 (变为 12.3) 放行, 记已知限制。语义名判定与
   语义快照已退役删除, 不再以词表扩张追兄弟变体。
 - URL 字段 (`homepage`/`repository`/`author.url`/interface 的
   website/privacy/terms) 只许 http/https (repository 另许
@@ -81,3 +86,23 @@ update-check) 租户内任意钥匙可调, 含已注册 Active 的 agent
 | `POST /plugins/{id}/disable` | 写, 管理员钥匙; 停用 |
 | `DELETE /plugins/{id}` | 写, 管理员钥匙; 卸载记录 |
 | `POST /plugins/{id}/update-check` | 只读, agent 钥匙可调; body `{latest_version}`, advisory 提示, 不改状态, 不自动更新 (市场在第三期) |
+
+## M-GATE4 根层管线不变量说明 (G1-G5)
+
+- G1 五步顺序: 原始层 (格式/剥离/warnings 均在此步, 原始串
+  永不落库) -> 逐字段格式白名单 -> 白名单规范化 -> 结构
+  复扫 -> sha 只基于规范化结果落库。读路径 `_view` 只复检
+  存量列与 manifest 并降级坏行, 不是第六个写步。
+- G2 B-PH 两条机制: `_PLACEHOLDER_TOKEN` 是提取层完整占位
+  形捕获, `_is_placeholder` 是值文法判定; 原始层与复扫双路
+  都判绑定, 占位后紧跟 token 字符退回通用捕获照拒。
+- G3 B-ARGS 归类: user/pass/header 为特殊判 flag, args 与
+  hooks 同施 `_scan_args` (hooks 先 shlex 切分), 裸赋值元
+  无 flag 时仅尾分隔形与下一元成对; 此为判定面补齐, 不新增
+  拒绝源。
+- G4 B-WARN/B-CMD: warnings 不落库、不进 sha, 强形字段名
+  只计数优先于普通名回显; command 过 UNC 格式门后仍过
+  identifier 强形残余检。
+- G5 diff 范围: 改动限提取/warnings/command/args 成对及
+  百分号标签、`_view` 强形列修复; 未新增词表, 精确标签
+  闭集仍 2098 形。
