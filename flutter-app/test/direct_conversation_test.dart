@@ -16,8 +16,8 @@ TaskItem task({
       participantAgentIds: parts,
     );
 
-TaskMessage msg(String from, String to) =>
-    TaskMessage(messageId: '$from>$to', senderAgentId: from, recipientAgentId: to);
+TaskMessage msg(String from, String to, [String event = 'task.body']) =>
+    TaskMessage(messageId: '$from>$to', senderAgentId: from, recipientAgentId: to, eventType: event);
 
 void main() {
   group('isDirectConversationTask participants', () {
@@ -44,6 +44,10 @@ void main() {
       expect(isDirectConversationTask(task(creator: ' muse'), 'muse'), isFalse);
       expect(isDirectConversationTask(task(creator: ''), 'muse'), isFalse);
     });
+    test('empty or agent-less participants not direct', () {
+      expect(isDirectConversationTask(task(parts: []), 'muse'), isFalse);
+      expect(isDirectConversationTask(task(parts: ['console']), 'muse'), isFalse);
+    });
     test('empty agentId and mismatched assignee rejected', () {
       expect(isDirectConversationTask(task(parts: ['console', 'muse']), ''), isFalse);
       expect(isDirectConversationTask(task(agentId: 'wuse', parts: ['console', 'wuse']), 'muse'), isFalse);
@@ -59,12 +63,15 @@ void main() {
       final msgs = [
         msg('guse', 'muse'),
         msg('muse', 'guse'),
-        msg('console', 'console'),
+        msg('console', 'console', 'system.envelope'),
         msg('muse', ''),
         msg('', 'muse'),
         msg('system', 'muse'),
       ];
       expect(directConversationMessages(msgs, 'muse'), isEmpty);
+    });
+    test('legacy console self task.body kept', () {
+      expect(directConversationMessages([msg('console', 'console')], 'muse').length, 1);
     });
     test('order and duplicates preserved', () {
       final msgs = [msg('muse', 'console'), msg('console', 'muse'), msg('muse', 'console')];

@@ -45,3 +45,25 @@ def test_with_participants_copies(monkeypatch):
     out = main._with_participants(task)
     assert out["participant_agent_ids"] == ["console", "muse"]
     assert "participant_agent_ids" not in task
+
+
+def test_message_third_party_with_console_creator(monkeypatch):
+    monkeypatch.setattr(main.bus, "list_for_task", lambda tid: [
+        {"sender_agent_id": "console", "recipient_agent_id": "muse"},
+        {"sender_agent_id": "muse", "recipient_agent_id": "wuse"},
+    ])
+    assert main._participant_agent_ids(_task()) == [
+        "console", "muse", "wuse"]
+
+
+def test_batch_one_query_shape(monkeypatch, tmp_path):
+    from app import config, storage
+    db_path = tmp_path / "parts.db"
+    monkeypatch.setattr(config, "DATABASE_PATH", str(db_path))
+    storage.init_db()
+    # batch path must not call per-task list_for_task
+    def boom(tid):
+        raise AssertionError("per-task query")
+    monkeypatch.setattr(main.bus, "list_for_task", boom)
+    out = main._with_participants_batch([_task()])
+    assert out[0]["participant_agent_ids"] == ["console", "muse"]

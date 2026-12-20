@@ -95,7 +95,9 @@ bool isDirectConversationTask(TaskItem t, String agentId) {
   if (agentId.isEmpty || t.agentId != agentId) return false;
   final List<String>? parts = t.participantAgentIds;
   if (parts != null) {
-    return parts.every((String id) => id == 'console' || id == agentId);
+    return parts.isNotEmpty &&
+        parts.contains(agentId) &&
+        parts.every((String id) => id == 'console' || id == agentId);
   }
   final String? creator = t.createdByAgentId;
   return creator == null || creator == 'console' || creator == agentId;
@@ -109,7 +111,8 @@ bool isDirectMessage(TaskMessage m, String agentId) {
   final String to = m.recipientAgentId;
   return (from == 'console' && to == agentId) ||
       (from == agentId && to == 'console') ||
-      (from == agentId && to == agentId);
+      (from == agentId && to == agentId) ||
+      (from == 'console' && to == 'console' && m.eventType == 'task.body');
 }
 
 List<TaskMessage> directConversationMessages(
@@ -2621,6 +2624,12 @@ class _ConversationPaneState extends ConsumerState<_ConversationPane> {
       // 拉回声对账撤本地气泡, 待回复提示随即接上 (#204)。
       unawaited(_loadMessages(forceScroll: true));
     } on ApiException catch (e) {
+      if (e.statusCode == 409 && !local.dispatchNewTask) {
+        local.dispatchNewTask = true;
+        local.taskId = null;
+        await _deliver(local);
+        return;
+      }
       _markLocalFailed(local, e.message);
     } catch (_) {
       _markLocalFailed(local, tr('发送失败, 请重试'));

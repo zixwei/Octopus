@@ -2643,6 +2643,30 @@ def _with_participants(task: dict) -> dict:
     out["participant_agent_ids"] = _participant_agent_ids(task)
     return out
 
+
+def _with_participants_batch(tasks: list) -> list:
+    """One grouped DISTINCT query for the whole page, not per task."""
+    if not tasks:
+        return tasks
+    ids = [t["task_id"] for t in tasks]
+    marks = ",".join("?" * len(ids))
+    parties = {tid: set() for tid in ids}
+    with db.connect() as conn:
+        rows = conn.execute(
+            f"SELECT DISTINCT task_id, sender_agent_id, recipient_agent_id"
+            f" FROM messages WHERE task_id IN ({marks})", ids).fetchall()
+    for row in rows:
+        parties[row[0]].add(row[1])
+        parties[row[0]].add(row[2])
+    out = []
+    for t in tasks:
+        item = dict(t)
+        ids_set = parties.get(t["task_id"], set()) | {
+            t.get("agent_id"), t.get("created_by_agent_id")}
+        item["participant_agent_ids"] = sorted(i for i in ids_set if i)
+        out.append(item)
+    return out
+
 @app.get("/tasks")
 def list_tasks(
     group_id: str | None = None,
@@ -2664,7 +2688,7 @@ def list_tasks(
         participant_agent_id=auth.get("agent_id"),
         project_id=clean_pid, limit=limit,
     )
-    return [_with_participants(t) for t in tasks]
+    return _with_participants_batch(tasks)
 
 
 def _get_task_for_tenant(task_id: str, tenant_id: str) -> dict:
@@ -3848,6 +3872,17 @@ def send_message(task_id: str, body: MessageIn, auth=Depends(require_task_auth))
     body.idempotency_key = mcp_policy.clean_surrogates(
         body.idempotency_key)
     body.approval_id = mcp_policy.clean_surrogates(body.approval_id)
+    # 1:1 guard: a console send into a task whose participant set is not
+    # within {console, task.agent_id} would leak to third parties (409,
+    # client creates a fresh direct task instead).
+    if body.sender_agent_id == "console":
+        parties = set(_participant_agent_ids(task))
+        if not parties <= {"console", task["agent_id"]}:
+            raise HTTPException(
+                status_code=409,
+                detail="task has third-party participants; "
+                       "not a direct conversation",
+            )
     consumed_approval = None
     try:
         result = bus.send(
