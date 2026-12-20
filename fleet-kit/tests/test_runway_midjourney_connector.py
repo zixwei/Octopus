@@ -1104,6 +1104,7 @@ _LABEL_SUFFIX_EXEMPT = frozenset(
     "pattern format docs charset".split())
 
 
+@functools.lru_cache(maxsize=4096)
 def _components(identifier):
     """Identifier componentisation (B-LBL-R48): glue runs
     fold, camel peaks and digit suffixes split."""
@@ -1152,6 +1153,18 @@ def _label_match(comps, labels):
     B-LBL-R52); components after it must be numeric
     instance suffixes or value-carrier suffixes, and a
     descriptive suffix (count/type/...) exempts."""
+    cache_key = (tuple(comps), frozenset(labels))
+    if cache_key in _LABEL_MATCH_CACHE:
+        return _LABEL_MATCH_CACHE[cache_key]
+    result = _label_match_uncached(comps, labels)
+    _LABEL_MATCH_CACHE[cache_key] = result
+    return result
+
+
+_LABEL_MATCH_CACHE = {}
+
+
+def _label_match_uncached(comps, labels):
     if "".join(comps) in labels:
         return True
     stemmed = [_comp_stems(c) for c in comps]
@@ -1531,30 +1544,36 @@ def _binding_ids(text):
 def _views(text):
     """Normalisation views for STR+LBL: NFKC (fullwidth
     separators), percent, HTML entity, zero-width/format
-    strip, second-layer \\u/\\U -- two rounds of combos."""
+    strip, second-layer \\u/\\U, full _normalize
+    (escape decode + confusable fold, B-ESC-R52) -- two
+    rounds of combos. Each transform is gated on the
+    characters it can change, so plain ASCII prose
+    stays a single view (B-PERF-R52)."""
     seen = {text}
     frontier = [text]
     for _ in range(2):
         nxt = []
         for view in frontier:
-            cands = [
-                unicodedata.normalize("NFKC", view),
-                html.unescape(view),
-                "".join(c for c in view
-                        if unicodedata.category(c) != "Cf"),
-                _second_layer(view),
-                # B-ESC-R52: prose pipeline shares the
-                # parsed pipeline's normalisation order:
-                # escape decode (every spelling) and
-                # confusable fold, so label lookalikes
-                # and \x26/\u{26}/octal separators scan
-                # as the characters a consumer reads.
-                _normalize(view),
-                _decode_escapes(view),
-            ]
-            pct = _percent_view(view)
-            if pct is not None:
-                cands.append(pct)
+            cands = []
+            non_ascii = not view.isascii()
+            if non_ascii:
+                cands.append(
+                    unicodedata.normalize("NFKC", view))
+                cands.append("".join(
+                    c for c in view
+                    if unicodedata.category(c) != "Cf"))
+                cands.append(_normalize(view))
+            if "&" in view:
+                cands.append(html.unescape(view))
+            if "\\" in view:
+                cands.append(_second_layer(view))
+                cands.append(_decode_escapes(view))
+                if not non_ascii:
+                    cands.append(_normalize(view))
+            if "%" in view:
+                pct = _percent_view(view)
+                if pct is not None:
+                    cands.append(pct)
             for cand in cands:
                 if cand not in seen:
                     seen.add(cand)
