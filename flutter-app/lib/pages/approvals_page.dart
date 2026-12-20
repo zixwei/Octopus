@@ -45,6 +45,11 @@ class _ApprovalsPageState extends ConsumerState<ApprovalsPage> {
   List<Agent> _pendingMembers = [];
   // P0 操作卡 (fleet.action_card) 走同一个审批流; 这里只用来补卡片详情。
   FleetBoard _fleet = FleetBoard.empty;
+  // P1: fleet 拉取代次 + settled/陈旧标记。拉取失败不得宣称
+  // 「全部处理完了」(任务待审未知), 旧响应后到不得覆盖新结果。
+  int _fleetGeneration = 0;
+  bool _fleetLoadedOnce = false;
+  bool _fleetStale = false;
   bool _loading = true;
   String? _error;
   // 点「权限」导航默认进待批准 (用户 2026-12-19 定); 页面每次进入
@@ -260,12 +265,17 @@ class _ApprovalsPageState extends ConsumerState<ApprovalsPage> {
       _pendingCount == 0 &&
       _ownerReviewTasks.isEmpty &&
       _membersState == _MembersState.loaded &&
+      _fleetLoadedOnce &&
+      !_fleetStale &&
       !_approvalsStale &&
       !_membersStale;
 
   String? get _subtitle {
     if (_loading || _error != null) return null;
     if (_allDoneClaimable) return tr('全部处理完了');
+    if (_fleetStale) {
+      return tr('任务验收待审没拉到, 可能还有待处理事项');
+    }
     switch (_membersState) {
       case _MembersState.loading:
         return _pendingCount == 0
@@ -294,12 +304,19 @@ class _ApprovalsPageState extends ConsumerState<ApprovalsPage> {
   static const String _actionCardOperation = 'fleet.action_card';
 
   Future<void> _loadFleet() async {
+    final int generation = ++_fleetGeneration;
     try {
       final FleetBoard board = await ref.read(apiClientProvider).getFleetBoard();
-      if (!mounted) return;
-      setState(() => _fleet = board);
+      if (!mounted || generation != _fleetGeneration) return;
+      setState(() {
+        _fleet = board;
+        _fleetLoadedOnce = true;
+        _fleetStale = false;
+      });
     } catch (_) {
-      // 卡片详情拿不到时仍按普通审批显示。
+      if (!mounted || generation != _fleetGeneration) return;
+      // P1: 失败标陈旧, 保留已渲染分组, 阻断 all-done 宣称。
+      setState(() => _fleetStale = true);
     }
   }
 
@@ -422,34 +439,51 @@ class _ApprovalsPageState extends ConsumerState<ApprovalsPage> {
       final Map<String, dynamic> result =
           await client.approveAllRoutineApprovals();
       if (!mounted) return;
-      final int ok = result['approved'] is num
-          ? (result['approved'] as num).toInt()
-          : pending.length;
-      final int remaining = result['remaining_pending'] is num
-          ? (result['remaining_pending'] as num).toInt()
-          : _individualReviewCount;
-      final Set<String> doneIds =
-          pending.map((Approval a) => a.approvalId).toSet();
-      setState(() {
-        _approvals = _approvals
-            .map((Approval a) => doneIds.contains(a.approvalId)
-                ? Approval(
-                    approvalId: a.approvalId,
-                    tenantId: a.tenantId,
-                    operation: a.operation,
-                    target: a.target,
-                    status: 'granted',
-                    requestedBy: a.requestedBy,
-                    decidedBy: a.decidedBy,
-                    reason: a.reason,
-                    used: a.used,
-                    createdAt: a.createdAt,
-                    decidedAt: a.decidedAt,
-                  )
-                : a)
-            .toList();
-        _bulkDone = _bulkTotal;
-      });
+      // P2: degraded 响应 (数字缺失/非数字/超快照/负数) 按结果
+      // 未知处理: 不报伪造数字, 不乐观标记, 靠刷新核对。乐观
+      // 标记仅当 ok 恰等于快照数 (批的正是眼前这批)。
+      final Object? okRaw = result['approved'];
+      final Object? remainingRaw = result['remaining_pending'];
+      final bool degraded = okRaw is! num ||
+          remainingRaw is! num ||
+          okRaw < 0 ||
+          remainingRaw < 0 ||
+          okRaw > pending.length;
+      if (degraded) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+                tr('Hub 响应太慢, 结果未知。正在刷新核对, 还在待处理再点一次')),
+          ),
+        );
+        return;
+      }
+      final int ok = okRaw.toInt();
+      final int remaining = remainingRaw.toInt();
+      if (ok == pending.length) {
+        final Set<String> doneIds =
+            pending.map((Approval a) => a.approvalId).toSet();
+        setState(() {
+          _approvals = _approvals
+              .map((Approval a) => doneIds.contains(a.approvalId)
+                  ? Approval(
+                      approvalId: a.approvalId,
+                      tenantId: a.tenantId,
+                      operation: a.operation,
+                      target: a.target,
+                      status: 'granted',
+                      requestedBy: a.requestedBy,
+                      decidedBy: a.decidedBy,
+                      reason: a.reason,
+                      used: a.used,
+                      createdAt: a.createdAt,
+                      decidedAt: a.decidedAt,
+                    )
+                  : a)
+              .toList();
+          _bulkDone = _bulkTotal;
+        });
+      }
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(remaining > 0
@@ -559,7 +593,11 @@ class _ApprovalsPageState extends ConsumerState<ApprovalsPage> {
 
   Future<void> _acceptAllOwnerReview() async {
     if (_bulkReviewing) return;
-    final List<FleetTask> tasks = _ownerReviewTasks;
+    // P4: 批量查在途集, 单卡验收进行中的卡不进批量 (防双入口
+    // 并发重复提交; 后端 in_review 守卫是第二道)。
+    final List<FleetTask> tasks = _ownerReviewTasks
+        .where((FleetTask t) => !_reviewingTaskIds.contains(t.taskId))
+        .toList();
     if (tasks.isEmpty) return;
     final List<String> lines = <String>[
       for (final FleetTask t in tasks.take(20))
@@ -589,7 +627,10 @@ class _ApprovalsPageState extends ConsumerState<ApprovalsPage> {
       ),
     );
     if (ok != true || !mounted) return;
-    setState(() => _bulkReviewing = true);
+    setState(() {
+      _bulkReviewing = true;
+      _reviewingTaskIds.addAll(tasks.map((FleetTask t) => t.taskId));
+    });
     int done = 0;
     final List<String> failed = <String>[];
     for (final FleetTask task in tasks) {
@@ -604,7 +645,11 @@ class _ApprovalsPageState extends ConsumerState<ApprovalsPage> {
       }
     }
     if (!mounted) return;
-    setState(() => _bulkReviewing = false);
+    setState(() {
+      _bulkReviewing = false;
+      _reviewingTaskIds
+          .removeAll(tasks.map((FleetTask t) => t.taskId));
+    });
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
         content: Text(failed.isNotEmpty
@@ -618,7 +663,9 @@ class _ApprovalsPageState extends ConsumerState<ApprovalsPage> {
 
   Widget _buildFleetReviewCard(ThemeData theme) {
     final List<FleetTask> tasks = _inReviewTasks;
-    final int mine = _ownerReviewTasks.length;
+    final int mine = _ownerReviewTasks
+        .where((FleetTask t) => !_reviewingTaskIds.contains(t.taskId))
+        .length;
     return Card(
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(AppRadius.md),
@@ -1131,6 +1178,11 @@ class _ApprovalsPageState extends ConsumerState<ApprovalsPage> {
                 _inReviewTasks.isNotEmpty) ...[
               const SizedBox(height: AppSpacing.sm),
               _buildFleetReviewCard(theme),
+            ],
+            if (_fleetStale) ...[
+              const SizedBox(height: AppSpacing.xs),
+              Text(tr('任务验收待审没拉到, 可能还有待处理事项'),
+                  style: theme.textTheme.bodySmall),
             ],
             if (_grantsStale) ...[
               const SizedBox(height: AppSpacing.xs),

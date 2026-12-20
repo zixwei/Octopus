@@ -11,6 +11,7 @@ import 'package:octopus/core/auth_store.dart';
 import 'package:octopus/core/errors.dart';
 import 'package:octopus/core/models.dart';
 import 'package:octopus/pages/approvals_page.dart';
+import 'package:octopus/pages/tasks_page.dart';
 
 Approval _pending() => Approval(
       approvalId: 'ap-1',
@@ -111,6 +112,10 @@ class _ScriptedClient extends ApiClient {
   ApiException? bulkError;
   FleetBoard fleetBoard = FleetBoard.empty;
   final List<String> reviewedTaskIds = <String>[];
+  Map<String, dynamic>? bulkResult;
+  bool fleetFails = false;
+  final Set<String> reviewFailIds = <String>{};
+  Completer<void>? reviewGate;
 
   @override
   Future<List<Approval>> listApprovals({String? status, int limit = 200, int offset = 0}) {
@@ -178,6 +183,7 @@ class _ScriptedClient extends ApiClient {
   Future<Map<String, dynamic>> approveAllRoutineApprovals() async {
     bulkCalls++;
     if (bulkError != null) throw bulkError!;
+    if (bulkResult != null) return bulkResult!;
     return <String, dynamic>{
       'approved': bulkApproved,
       'remaining_pending': bulkRemaining,
@@ -185,12 +191,21 @@ class _ScriptedClient extends ApiClient {
   }
 
   @override
-  Future<FleetBoard> getFleetBoard() async => fleetBoard;
+  Future<FleetBoard> getFleetBoard() async {
+    if (fleetFails) throw ApiException.network();
+    return fleetBoard;
+  }
+
+  @override
+  Future<List<TaskItem>> listTasks({String? groupId}) async =>
+      <TaskItem>[];
 
   @override
   Future<Map<String, dynamic>> reviewFleetTask(
       String taskId, bool accept) async {
     reviewedTaskIds.add(taskId);
+    if (reviewGate != null) await reviewGate!.future;
+    if (reviewFailIds.contains(taskId)) throw ApiException.network();
     fleetBoard = FleetBoard(
       tasks: fleetBoard.tasks
           .where((FleetTask t) => t.taskId != taskId)
@@ -857,5 +872,245 @@ void main() {
     await tester.pump(const Duration(milliseconds: 300));
     expect(client.reviewedTaskIds, <String>['cw-mine']);
     expect(find.textContaining('已验收 1 张'), findsOneWidget);
+  });
+
+  // M3/M4/P3: ownerCanReview 谓词变体矩阵 (与 _can_close 同口径)。
+  test('ownerCanReview 谓词矩阵: user/双空收, 其余不收', () {
+    FleetTask t({String? d, String? r, String? h, String status = 'in_review'}) =>
+        FleetTask(
+            taskId: 'x',
+            status: status,
+            dispatcher: d,
+            reviewer: r,
+            holder: h);
+    // 收: user 作派单/验收 (大小写/空白归一), 旧卡双空。
+    expect(t(d: 'user', h: 'xuse').ownerCanReview, isTrue);
+    expect(t(r: 'user', h: 'xuse').ownerCanReview, isTrue);
+    expect(t(d: ' User ', r: 'wuse', h: 'xuse').ownerCanReview, isTrue);
+    expect(t(h: 'xuse').ownerCanReview, isTrue);
+    expect(t(d: '', r: '  ', h: 'xuse').ownerCanReview, isTrue);
+    expect(t(d: null, r: null, h: null).ownerCanReview, isTrue);
+    // M3: holder 是主人三形不收 (自验), 双空也一样。
+    expect(t(r: 'user', h: 'user').ownerCanReview, isFalse);
+    expect(t(r: 'user', h: 'owner').ownerCanReview, isFalse);
+    expect(t(h: '主人').ownerCanReview, isFalse);
+    // P3: owner/主人作验收人后端 role='user' 不等, 不收。
+    expect(t(r: 'owner', h: 'xuse').ownerCanReview, isFalse);
+    expect(t(d: '主人', h: 'xuse').ownerCanReview, isFalse);
+    // 第三方角色族: 别人验收/lead/admin/agent: 前缀都不收。
+    expect(t(d: 'wuse', r: 'antigravity', h: 'xuse').ownerCanReview,
+        isFalse);
+    expect(t(r: 'lead', h: 'xuse').ownerCanReview, isFalse);
+    expect(t(r: 'admin', h: 'xuse').ownerCanReview, isFalse);
+    expect(t(r: 'agent:user', h: 'xuse').ownerCanReview, isFalse);
+    expect(t(r: 'sweeper', h: 'xuse').ownerCanReview, isFalse);
+    // 非待审不收。
+    expect(t(r: 'user', h: 'xuse', status: 'done').ownerCanReview, isFalse);
+  });
+
+  Future<void> pumpInbox(WidgetTester tester, _ScriptedClient client,
+      List<Approval> approvals) async {
+    await tester.pumpWidget(_wrap(client));
+    await tester.pump();
+    client.approvalCalls.single.complete(approvals);
+    await tester.pump();
+    client.agentCalls.single.complete(<Agent>[]);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 100));
+  }
+
+  FleetTask mine(String id, String title) => FleetTask(
+      taskId: id,
+      title: title,
+      status: 'in_review',
+      dispatcher: 'wuse',
+      reviewer: 'user',
+      holder: 'xuse');
+
+  // M5: >20 折叠计数。
+  testWidgets('一键验收确认框: 超20折叠', (WidgetTester tester) async {
+    tester.view.physicalSize = const Size(1400, 3000);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final _ScriptedClient client = _ScriptedClient();
+    client.fleetBoard = FleetBoard(tasks: <FleetTask>[
+      for (int i = 0; i < 21; i++) mine('cw-$i', '卡$i'),
+    ]);
+    await pumpInbox(tester, client, <Approval>[]);
+    await tester.tap(find.text('一键验收 (21)'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    final Finder dialog = find.byType(AlertDialog);
+    expect(
+        find.descendant(of: dialog, matching: find.textContaining('…另有 1 张')),
+        findsOneWidget);
+    expect(
+        find.descendant(of: dialog, matching: find.textContaining('卡19')),
+        findsOneWidget);
+    expect(
+        find.descendant(of: dialog, matching: find.textContaining('卡20')),
+        findsNothing);
+  });
+
+  // M6: 批量验收部分失败报卡号不中断。
+  testWidgets('一键验收: 部分失败报卡号, 其余照验',
+      (WidgetTester tester) async {
+    final _ScriptedClient client = _ScriptedClient();
+    client.fleetBoard = FleetBoard(tasks: <FleetTask>[
+      mine('cw-ok', '好的卡'),
+      mine('cw-bad', '坏的卡'),
+    ]);
+    client.reviewFailIds.add('cw-bad');
+    await pumpInbox(tester, client, <Approval>[]);
+    await tester.tap(find.text('一键验收 (2)'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.tap(find.text('全部验收通过'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(client.reviewedTaskIds, <String>['cw-ok', 'cw-bad']);
+    expect(find.textContaining('已验收 1 张, 失败 1 张: cw-bad'),
+        findsOneWidget);
+  });
+
+  // M7: tasks_page 批量只收主人卡 + 他人卡按钮收窄。
+  testWidgets('任务页一键验收: 只收主人卡, 他人卡无按钮',
+      (WidgetTester tester) async {
+    tester.view.physicalSize = const Size(1400, 3000);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final _ScriptedClient client = _ScriptedClient();
+    client.fleetBoard = FleetBoard(tasks: <FleetTask>[
+      mine('cw-mine', '主人验收的卡'),
+      const FleetTask(
+          taskId: 'cw-theirs',
+          title: '别人验收的卡',
+          status: 'in_review',
+          dispatcher: 'wuse',
+          reviewer: 'antigravity',
+          holder: 'xuse'),
+    ]);
+    await tester.pumpWidget(ProviderScope(
+      overrides: <Override>[apiClientProvider.overrideWithValue(client)],
+      child: const MaterialApp(home: Scaffold(body: TasksPage())),
+    ));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 200));
+    expect(find.text('一键验收 (1)'), findsOneWidget);
+    expect(find.text('验收通过'), findsOneWidget);
+    expect(find.text('等 antigravity 验收'), findsOneWidget);
+    await tester.tap(find.text('一键验收 (1)'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.tap(find.text('全部验收通过'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(client.reviewedTaskIds, <String>['cw-mine']);
+  });
+
+  // M8: 批量超时不回退逐条。
+  testWidgets('一键批准: 超时不回退, 结果未知', (WidgetTester tester) async {
+    final _ScriptedClient client = _ScriptedClient();
+    client.bulkError = ApiException.timeout();
+    await pumpInbox(tester, client,
+        <Approval>[_ap('ap-1', 'pending'), _ap('ap-2', 'pending')]);
+    await tester.tap(find.text('一键批准 (2)'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(client.bulkCalls, 1);
+    expect(client.approveCalls, 0);
+    expect(find.textContaining('结果未知'), findsOneWidget);
+    if (client.approvalCalls.length > 1 &&
+        !client.approvalCalls[1].isCompleted) {
+      client.approvalCalls[1]
+          .complete(<Approval>[_ap('ap-1', 'pending'), _ap('ap-2', 'pending')]);
+    }
+    for (final Completer<List<Agent>> c in client.agentCalls) {
+      if (!c.isCompleted) c.complete(<Agent>[]);
+    }
+    await tester.pump();
+  });
+
+  // P1: fleet 拉取失败标陈旧, 不宣称全部处理完。
+  testWidgets('fleet 拉取失败: 不宣称全部处理完', (WidgetTester tester) async {
+    final _ScriptedClient client = _ScriptedClient();
+    client.fleetFails = true;
+    await pumpInbox(tester, client, <Approval>[]);
+    expect(find.text('全部处理完了'), findsNothing);
+    expect(find.textContaining('任务验收待审没拉到'), findsWidgets);
+  });
+
+  // P2: degraded 批量响应不报伪造数字不乐观标记。
+  testWidgets('一键批准: degraded 响应结果未知', (WidgetTester tester) async {
+    final _ScriptedClient client = _ScriptedClient();
+    client.bulkResult = <String, dynamic>{'approved': 'two'};
+    await pumpInbox(tester, client,
+        <Approval>[_ap('ap-1', 'pending'), _ap('ap-2', 'pending')]);
+    await tester.tap(find.text('一键批准 (2)'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.textContaining('结果未知'), findsOneWidget);
+    expect(find.textContaining('已批准'), findsNothing);
+    // 未乐观标记: 两行仍待处理。
+    expect(find.text('批准'), findsNWidgets(2));
+    if (client.approvalCalls.length > 1 &&
+        !client.approvalCalls[1].isCompleted) {
+      client.approvalCalls[1]
+          .complete(<Approval>[_ap('ap-1', 'pending'), _ap('ap-2', 'pending')]);
+    }
+    for (final Completer<List<Agent>> c in client.agentCalls) {
+      if (!c.isCompleted) c.complete(<Agent>[]);
+    }
+    await tester.pump();
+  });
+
+  // P2: ok 小于快照数不乐观标记 (不知批了哪几行)。
+  testWidgets('一键批准: ok 小于快照不乐观标记', (WidgetTester tester) async {
+    final _ScriptedClient client = _ScriptedClient();
+    client.bulkApproved = 1;
+    client.bulkRemaining = 1;
+    await pumpInbox(tester, client,
+        <Approval>[_ap('ap-1', 'pending'), _ap('ap-2', 'pending')]);
+    await tester.tap(find.text('一键批准 (2)'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.textContaining('已批准 1 项'), findsOneWidget);
+    expect(find.text('批准'), findsNWidgets(2));
+    if (client.approvalCalls.length > 1 &&
+        !client.approvalCalls[1].isCompleted) {
+      client.approvalCalls[1]
+          .complete(<Approval>[_ap('ap-1', 'granted'), _ap('ap-2', 'pending')]);
+    }
+    for (final Completer<List<Agent>> c in client.agentCalls) {
+      if (!c.isCompleted) c.complete(<Agent>[]);
+    }
+    await tester.pump();
+  });
+
+  // P4: 单卡验收在途时批量跳过该卡, 行按钮禁用。
+  testWidgets('一键验收: 在途单卡不进批量', (WidgetTester tester) async {
+    final _ScriptedClient client = _ScriptedClient();
+    client.fleetBoard = FleetBoard(tasks: <FleetTask>[
+      mine('cw-a', '甲卡'),
+      mine('cw-b', '乙卡'),
+    ]);
+    client.reviewGate = Completer<void>();
+    await pumpInbox(tester, client, <Approval>[]);
+    // 单卡验收甲 (挂起在途)。
+    await tester.tap(find.text('验收通过').first);
+    await tester.pump();
+    expect(client.reviewedTaskIds, <String>['cw-a']);
+    // 批量只剩乙。
+    expect(find.text('一键验收 (1)'), findsOneWidget);
+    await tester.tap(find.text('一键验收 (1)'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.tap(find.text('全部验收通过'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(client.reviewedTaskIds, <String>['cw-a', 'cw-b']);
+    client.reviewGate!.complete();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
   });
 }

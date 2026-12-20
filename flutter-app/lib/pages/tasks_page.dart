@@ -36,6 +36,8 @@ class _TasksPageState extends ConsumerState<TasksPage> {
   // P0 舰队: 心跳表 / 租约 / 待审 (GET /fleet/board); 拉取失败不挡任务列表。
   FleetBoard _fleet = FleetBoard.empty;
   bool _bulkReviewing = false;
+  // P4: 单卡验收 in-flight 集, 与批量互斥查在途, 防双入口并发。
+  final Set<String> _reviewingTaskIds = <String>{};
   bool _loading = true;
   String? _errorMessage;
 
@@ -269,6 +271,8 @@ class _TasksPageState extends ConsumerState<TasksPage> {
   }
 
   Future<void> _reviewFleetTask(FleetTask task, bool accept) async {
+    if (_bulkReviewing || _reviewingTaskIds.contains(task.taskId)) return;
+    setState(() => _reviewingTaskIds.add(task.taskId));
     try {
       await ref.read(apiClientProvider).reviewFleetTask(task.taskId, accept);
       await _loadTasks(showSpinner: false);
@@ -276,6 +280,10 @@ class _TasksPageState extends ConsumerState<TasksPage> {
       if (mounted) {
         ScaffoldMessenger.of(context)
             .showSnackBar(SnackBar(content: Text(trf('验收操作失败: {0}', <Object?>[e]))));
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _reviewingTaskIds.remove(task.taskId));
       }
     }
   }
@@ -285,7 +293,8 @@ class _TasksPageState extends ConsumerState<TasksPage> {
   Future<void> _acceptAllOwnerReview() async {
     if (_bulkReviewing) return;
     final List<FleetTask> tasks = _fleet.inReviewTasks
-        .where((FleetTask t) => t.ownerCanReview)
+        .where((FleetTask t) =>
+            t.ownerCanReview && !_reviewingTaskIds.contains(t.taskId))
         .toList();
     if (tasks.isEmpty) return;
     final List<String> lines = <String>[
@@ -316,7 +325,10 @@ class _TasksPageState extends ConsumerState<TasksPage> {
       ),
     );
     if (ok != true || !mounted) return;
-    setState(() => _bulkReviewing = true);
+    setState(() {
+      _bulkReviewing = true;
+      _reviewingTaskIds.addAll(tasks.map((FleetTask t) => t.taskId));
+    });
     int done = 0;
     final List<String> failed = <String>[];
     for (final FleetTask task in tasks) {
@@ -329,7 +341,11 @@ class _TasksPageState extends ConsumerState<TasksPage> {
       }
     }
     if (!mounted) return;
-    setState(() => _bulkReviewing = false);
+    setState(() {
+      _bulkReviewing = false;
+      _reviewingTaskIds
+          .removeAll(tasks.map((FleetTask t) => t.taskId));
+    });
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
         content: Text(failed.isNotEmpty
@@ -719,7 +735,12 @@ class _TasksPageState extends ConsumerState<TasksPage> {
                     ])),
             ),
         ]),
-        for (final FleetTask t in inReview) _FleetTaskRow(task: t, onReview: _reviewFleetTask),
+        for (final FleetTask t in inReview)
+          _FleetTaskRow(
+            task: t,
+            onReview: _reviewFleetTask,
+            reviewing: _bulkReviewing || _reviewingTaskIds.contains(t.taskId),
+          ),
       ],
       if (pendingHandoff.isNotEmpty) ...<Widget>[
         _FleetSectionLabel(trf('待接手 ({0})', <Object?>[pendingHandoff.length])),
@@ -810,10 +831,13 @@ class _FleetSectionLabel extends StatelessWidget {
 
 /// P0 舰队任务一行: 状态、持有人与当前尝试、租约到期。只读。
 class _FleetTaskRow extends StatelessWidget {
-  const _FleetTaskRow({required this.task, this.onReview});
+  const _FleetTaskRow({required this.task, this.onReview, this.reviewing = false});
 
   final FleetTask task;
   final void Function(FleetTask, bool)? onReview;
+
+  /// P4: 验收在途 (单卡或批量) 时行按钮禁用。
+  final bool reviewing;
 
   @override
   Widget build(BuildContext context) {
@@ -860,9 +884,13 @@ class _FleetTaskRow extends StatelessWidget {
                 onReview != null &&
                 task.ownerCanReview)
               Row(children: [
-                FilledButton(onPressed: () => onReview!(task, true), child: Text(tr('验收通过'))),
+                FilledButton(
+                    onPressed: reviewing ? null : () => onReview!(task, true),
+                    child: Text(tr('验收通过'))),
                 const SizedBox(width: AppSpacing.sm),
-                OutlinedButton(onPressed: () => onReview!(task, false), child: Text(tr('退回'))),
+                OutlinedButton(
+                    onPressed: reviewing ? null : () => onReview!(task, false),
+                    child: Text(tr('退回'))),
               ])
             else if (task.status == 'in_review')
               Text(

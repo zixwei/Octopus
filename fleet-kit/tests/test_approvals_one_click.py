@@ -97,14 +97,26 @@ def test_approve_all_routine_only(hub):
     # Per-row decided events: granted set exactly, plus the earlier
     # single deny. Idempotent second run grants zero, emits nothing.
     events = _decided_events()
-    granted_events = {e["payload"]["approval_id"] for e in events
-                      if e["payload"]["decision"] == "granted"}
-    # admit_agent in the fixture leaves its own granted routine row;
-    # ours are exactly these three, kept rows emit no granted event.
-    assert {a["approval_id"], b["approval_id"],
-            c["approval_id"]} <= granted_events
-    for kept in (keep_card, keep_budget, keep_wf, keep_variant, done):
+    # M9: event multiset == decided multiset exactly (no subset):
+    # granted events are our three plus the fixture admit row, denied
+    # events are exactly the earlier single deny; kept rows emit none.
+    from collections import Counter
+    granted_events = Counter(
+        e["payload"]["approval_id"] for e in events
+        if e["payload"]["decision"] == "granted")
+    denied_events = Counter(
+        e["payload"]["approval_id"] for e in events
+        if e["payload"]["decision"] == "denied")
+    fixture_granted = set(granted_events) - {
+        a["approval_id"], b["approval_id"], c["approval_id"]}
+    assert granted_events == Counter(
+        [a["approval_id"], b["approval_id"], c["approval_id"]]
+        + list(fixture_granted))
+    assert all(n == 1 for n in granted_events.values())
+    assert denied_events == Counter([done["approval_id"]])
+    for kept in (keep_card, keep_budget, keep_wf, keep_variant):
         assert kept["approval_id"] not in granted_events
+        assert kept["approval_id"] not in denied_events
     r2 = hub.post("/approvals/approve-all-routine", headers=ADMIN)
     assert r2.json() == {"approved": 0, "remaining_pending": 4}
     assert len(_decided_events()) == len(events)
@@ -161,8 +173,83 @@ def test_approve_all_event_set_under_concurrent_swap(hub):
             for row in svc.list_approvals(tenant_id=TENANT)
             if row["target"] in ("mA", "mB", "mC")}
     assert rows == {"mA": "denied", "mB": "granted", "mC": "granted"}
-    granted_events = {e["payload"]["approval_id"]
+    # M9: granted-event multiset == actually-granted multiset for the
+    # rows this test created (fixture admit row aside), each once.
+    from collections import Counter
+    granted_events = Counter(
+        e["payload"]["approval_id"] for e in _decided_events()
+        if e["payload"]["decision"] == "granted")
+    ours = Counter({k: v for k, v in granted_events.items()
+                    if k in ("appr-b-swap", c["approval_id"],
+                             a["approval_id"])})
+    assert ours == Counter(["appr-b-swap", c["approval_id"]])
+
+
+def _grant_all_audits():
+    with storage.connect() as conn:
+        rows = conn.execute(
+            "SELECT detail FROM audit_log WHERE actor=? "
+            "AND action='approval.grant_all_routine' ORDER BY seq",
+            (TENANT,)).fetchall()
+    return [json.loads(r["detail"]) for r in rows]
+
+
+def test_approve_all_routine_summary_audit(hub):
+    # M1: summary audit binds the granted id set by hash, full set
+    # at <=1000, truncated flag + empty set above, nothing on empty.
+    import hashlib
+    assert _grant_all_audits() == []
+    r0 = hub.post("/approvals/approve-all-routine", headers=ADMIN)
+    assert r0.json()["approved"] == 0
+    assert _grant_all_audits() == []  # empty batch writes no audit
+
+    a = svc.request_approval(TENANT, "rest.send_task", "muse", "wuse")
+    b = svc.request_approval(TENANT, "mcp.group_send", "room", "muse")
+    r = hub.post("/approvals/approve-all-routine", headers=ADMIN)
+    assert r.json() == {"approved": 2, "remaining_pending": 0}
+    audits = _grant_all_audits()
+    assert len(audits) == 1
+    ids = sorted([a["approval_id"], b["approval_id"]])
+    assert audits[0]["approval_ids"] == ids
+    assert audits[0]["approval_ids_truncated"] is False
+    assert audits[0]["approval_ids_sha256"] == hashlib.sha256(
+        "\n".join(ids).encode()).hexdigest()
+    assert audits[0]["approved"] == 2
+    assert audits[0]["operations"] == {
+        "rest.send_task": 1, "mcp.group_send": 1}
+    assert audits[0]["remaining_pending"] == 0
+
+    # >1000: full set withheld, truncated flag set, hash still binds.
+    big = [svc.request_approval(TENANT, "rest.send_task", f"t{i}", "wuse")
+           for i in range(1001)]
+    r2 = hub.post("/approvals/approve-all-routine", headers=ADMIN)
+    assert r2.json()["approved"] == 1001
+    audits = _grant_all_audits()
+    assert len(audits) == 2
+    big_ids = sorted(x["approval_id"] for x in big)
+    assert audits[1]["approval_ids"] == []
+    assert audits[1]["approval_ids_truncated"] is True
+    assert audits[1]["approval_ids_sha256"] == hashlib.sha256(
+        "\n".join(big_ids).encode()).hexdigest()
+
+
+def test_approve_all_routine_blacklist_row_stays_pending(hub, monkeypatch):
+    # M2/P5: a blacklisted operation row stays pending even if it is
+    # (hypothetically) added to the routine set -- removing the
+    # is_blacklisted filter in approve_all_routine turns this red.
+    bad = svc.request_approval(TENANT, "rest.password_reset", "muse",
+                               "wuse")
+    ok = svc.request_approval(TENANT, "rest.send_task", "muse", "wuse")
+    monkeypatch.setattr(
+        svc, "ALWAYS_ALLOW_OPERATIONS",
+        frozenset(set(svc.ALWAYS_ALLOW_OPERATIONS)
+                  | {"rest.password_reset"}))
+    r = hub.post("/approvals/approve-all-routine", headers=ADMIN)
+    assert r.status_code == 200, r.text
+    assert r.json() == {"approved": 1, "remaining_pending": 1}
+    assert svc.get_approval(bad["approval_id"])["status"] == "pending"
+    assert svc.get_approval(ok["approval_id"])["status"] == "granted"
+    granted_events = [e["payload"]["approval_id"]
                       for e in _decided_events()
-                      if e["payload"]["decision"] == "granted"}
-    assert {"appr-b-swap", c["approval_id"]} <= granted_events
-    assert a["approval_id"] not in granted_events
+                      if e["payload"]["decision"] == "granted"]
+    assert bad["approval_id"] not in granted_events
