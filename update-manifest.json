@@ -1,7 +1,7 @@
 {
-  "notes": "0.1.86: connector batches 1-6 (comms, CRM, cloud, data, AI media, social), group collaboration modes + shared context, encrypted sync library, MCP three-tier approval, per-account data isolation + proxy pool, score ledger + auto-reconnect, Skillpedia stars/risk + one-click install, six-field task cards, context fingerprint sync, shared-memory write confirmation + undo, merged navigation, review three-stage flow, hub performance (batch/cache/receipts), one-tap approvals + sidebar badges, bubble avatars, cloud vault sync fix, secret-vault expiry countdown, drag-resizable panes. In-program upgrade available.",
-  "version": "0.1.86",
-  "windows_sha256": "1ac9d086af02c274fab2460da728860d57827449be0f26b6d251438f44d9d473",
+  "notes": "0.1.87: approvals pagination/counts lag fix, group member task access fix. In-program upgrade available.",
+  "version": "0.1.87",
+  "windows_sha256": "e5432d83799b6eeb4b3fc5b9665dce09b3ff7fc22c676083bcacbbfe3c49786f",
   "windows_size_mb": 43.5,
-  "windows_url": "https://github.com/zixwei/Octopus/releases/download/v0.1.86/octopus-setup-0.1.86.exe"
+  "windows_url": "https://github.com/zixwei/Octopus/releases/download/v0.1.87/octopus-setup-0.1.87.exe"
 }
