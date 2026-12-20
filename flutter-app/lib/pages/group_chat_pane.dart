@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 
@@ -8,6 +9,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../core/api_client.dart';
 import '../core/errors.dart';
+import '../core/load_coalescer.dart';
 import '../core/models.dart';
 import '../core/vendor_logos.dart';
 import '../theme/app_theme.dart';
@@ -769,6 +771,9 @@ class _GroupChatPaneState extends ConsumerState<GroupChatPane> {
   // 乐观发送 (#pbluyv): 本地气泡先上屏; 投递串行排队保序, 渲染不等。
   final List<GroupLocalSend> _localSends = <GroupLocalSend>[];
   Future<void> _sendChain = Future<void>.value();
+  // timeline 在途合并: SSE/回声重复触发只标 dirty 补跑一次,
+  // 慢读不叠发占连接池 (聊天转圈根修)。
+  final LoadCoalescer _loadCoalescer = LoadCoalescer();
 
   GroupChat get _chat => widget.chat;
 
@@ -829,11 +834,20 @@ class _GroupChatPaneState extends ConsumerState<GroupChatPane> {
     });
   }
 
-  Future<void> _load() async {
+  Future<void> _load() => _loadCoalescer.run(_loadOnce);
+
+  Future<void> _loadOnce(int generation) async {
+    final String chatId = _chat.chatId;
     try {
       final List<GroupTimelineEntry> entries =
-          await ref.read(apiClientProvider).getGroupTimeline(_chat.chatId);
-      if (!mounted) return;
+          await ref.read(apiClientProvider).getGroupTimeline(chatId);
+      // 期间有更新请求或已切群: 本次快照已旧, 丢弃等补跑,
+      // 不覆盖新数据。
+      if (!mounted ||
+          _chat.chatId != chatId ||
+          !_loadCoalescer.isCurrent(generation)) {
+        return;
+      }
       setState(() {
         _entries = entries;
         _loading = false;
@@ -846,7 +860,11 @@ class _GroupChatPaneState extends ConsumerState<GroupChatPane> {
       });
       _scrollToBottom();
     } catch (e) {
-      if (!mounted) return;
+      if (!mounted ||
+          _chat.chatId != chatId ||
+          !_loadCoalescer.isCurrent(generation)) {
+        return;
+      }
       setState(() {
         _loading = false;
         _error = _errorText(e, tr('加载群消息失败, 请重试'));
@@ -959,7 +977,9 @@ class _GroupChatPaneState extends ConsumerState<GroupChatPane> {
             context,
             trf('未投递: {0}', <Object?>[skipped.map((GroupDelivery d) => '${_nameOf(d.agentId)} (${d.reason ?? tr('不可投')})').join(listSeparator)]));
       }
-      await _load();
+      // 回声拉取不进发送链: 链只串行 POST, 下一条立即发,
+      // 不等 timeline 回来 (慢链路下曾排队数秒一直转圈)。
+      unawaited(_load());
     } on ApiException catch (e) {
       // 失败回滚为失败气泡 (不消失、不双显): 错误写在气泡上, 点重试
       // 复用同 client key; 若其实已落 Hub, 回声对账会收走它。

@@ -16,6 +16,7 @@ import '../core/connectable_agents.dart';
 import '../core/errors.dart';
 import '../core/event_stream.dart';
 import '../core/event_stream_fallback.dart';
+import '../core/load_coalescer.dart';
 import '../core/models.dart';
 import '../core/quota_display.dart';
 import '../core/subscription_status.dart';
@@ -2371,6 +2372,10 @@ class _ConversationPaneState extends ConsumerState<_ConversationPane> {
   // 乐观发送 (#udc1vb): 本地气泡先上屏; 投递串行排队保序, 渲染不等。
   final List<LocalSend> _localSends = <LocalSend>[];
   Future<void> _sendChain = Future<void>.value();
+  // 消息在途合并 (与群聊同口径): 重复触发只标 dirty 补跑一次,
+  // 旧响应晚到丢弃, 慢读不叠发占连接池。
+  final LoadCoalescer _loadCoalescer = LoadCoalescer();
+  bool _pendingForceScroll = false;
   bool _uploading = false;
   String? _uploadStatus;
   // 派发记录默认折叠 (#n02bww): 不占会话区, 点标题展开。
@@ -2461,7 +2466,18 @@ class _ConversationPaneState extends ConsumerState<_ConversationPane> {
     });
   }
 
-  Future<void> _loadMessages({bool forceScroll = false}) async {
+  Future<void> _loadMessages({bool forceScroll = false}) {
+    _pendingForceScroll = _pendingForceScroll || forceScroll;
+    return _loadCoalescer.run((int generation) {
+      final bool pendingForceScroll = _pendingForceScroll;
+      _pendingForceScroll = false;
+      return _loadMessagesOnce(generation,
+          forceScroll: pendingForceScroll);
+    });
+  }
+
+  Future<void> _loadMessagesOnce(int generation,
+      {bool forceScroll = false}) async {
     final TaskItem? task = _current;
     if (task == null) {
       if (mounted) setState(() => _messages = <TaskMessage>[]);
@@ -2479,7 +2495,14 @@ class _ConversationPaneState extends ConsumerState<_ConversationPane> {
         ..addAll(direct);
       msgs.sort((TaskMessage a, TaskMessage b) =>
           (a.createdAt ?? DateTime(0)).compareTo(b.createdAt ?? DateTime(0)));
+      // 期间有更新请求 (含切任务): 本次快照已旧, 丢弃等补跑;
+      // 滚底意图交还给补跑那次, 不丢。
       if (!mounted) return;
+      if (_current?.taskId != task.taskId ||
+          !_loadCoalescer.isCurrent(generation)) {
+        _pendingForceScroll = _pendingForceScroll || forceScroll;
+        return;
+      }
       final bool shouldScroll = forceScroll ||
           !_hasInitialScroll ||
           (msgs.length > prevCount && wasNearBottom);
@@ -2498,6 +2521,10 @@ class _ConversationPaneState extends ConsumerState<_ConversationPane> {
       }
     } catch (e) {
       if (!mounted) return;
+      if (!_loadCoalescer.isCurrent(generation)) {
+        _pendingForceScroll = _pendingForceScroll || forceScroll;
+        return;
+      }
       setState(() =>
           _error = e is ApiException ? e.message : tr('加载消息失败, 请重试'));
     }
