@@ -207,3 +207,157 @@ def test_console_send_recipient_third_party_409(tmp_path, monkeypatch):
     assert r.status_code == 409, r.text
     msgs = c.get(f"/tasks/{tid}/messages", headers=admin).json()
     assert "leak" not in [m.get("payload", {}).get("text") for m in msgs]
+
+
+def _guard_setup(tmp_path, monkeypatch, db_name, tag, agents):
+    import json as _json
+    from conftest import admit_agent
+    from fastapi.testclient import TestClient
+    from app import config, storage
+    from app.identity.keyhash import hash_key_map
+    from app.messaging import now_iso
+
+    db_path = tmp_path / db_name
+    monkeypatch.setenv("AI_FLEET_DB", f"sqlite:///{db_path}")
+    monkeypatch.setenv("AI_FLEET_TENANT_API_KEYS",
+                       _json.dumps(hash_key_map({"key-a": "tenant-a"})))
+    monkeypatch.setenv("AI_FLEET_TENANT_SEND_AS",
+                       _json.dumps({"tenant-a": ["console"]}))
+    monkeypatch.setattr(config, "DATABASE_PATH", str(db_path))
+    storage.init_db()
+    from app.main import app
+    c = TestClient(app)
+    admin = {"X-API-Key": "key-a"}
+    storage.insert_agent("console", "tenant-a", "CONSOLE",
+                         "http://console", [], "Pending", now_iso())
+    admit_agent(c, "key-a", "console", account_ref=f"{tag}-console")
+    for agent_id in agents:
+        r = c.post("/agents", json={"agent_id": agent_id,
+                                    "name": agent_id.upper(),
+                                    "endpoint": f"http://{agent_id}"},
+                   headers=admin)
+        assert r.status_code == 200, r.text
+        admit_agent(c, "key-a", agent_id, account_ref=f"{tag}-{agent_id}")
+    return c, admin, storage
+
+
+def test_console_send_empty_creator_and_legacy_rows_200(tmp_path, monkeypatch):
+    # B-FB-R5: '' creator + '' sender/recipient legacy rows are falsy
+    # parties, not third parties; pure pair console send stays 200.
+    c, admin, storage = _guard_setup(
+        tmp_path, monkeypatch, "guard3.db", "guard3", ("muse",))
+    r = c.post("/tasks", json={"agent_id": "muse", "title": "chat"},
+               headers=admin)
+    assert r.status_code == 200, r.text
+    tid = r.json()["task_id"]
+    with storage.connect() as conn:
+        conn.execute(
+            "UPDATE tasks SET created_by_agent_id = '' WHERE task_id = ?",
+            (tid,))
+        for i, (sender, recipient) in enumerate(
+                (("", "muse"), ("console", ""), ("", ""))):
+            conn.execute(
+                "INSERT INTO messages (idempotency_key, message_id,"
+                " event_id, task_id, tenant_id, sender_agent_id,"
+                " recipient_agent_id, event_type, payload, created_at)"
+                " VALUES (?, ?, ?, ?, 'tenant-a', ?, ?, 'reply', '{}',"
+                " '2026-12-20T00:00:00Z')",
+                (f"legacy-{i}", f"legacy-msg-{i}", f"legacy-ev-{i}", tid,
+                 sender, recipient))
+        conn.commit()
+    r = c.post(f"/tasks/{tid}/messages", json={
+        "sender_agent_id": "console", "recipient_agent_id": "muse",
+        "event_type": "task.body", "payload": {"text": "hi"},
+    }, headers=admin)
+    assert r.status_code == 200, r.text
+    msgs = c.get(f"/tasks/{tid}/messages", headers=admin).json()
+    assert "hi" in [m.get("payload", {}).get("text") for m in msgs]
+
+
+def test_concurrent_third_party_join_serialized_by_guard(
+        tmp_path, monkeypatch):
+    # B-TEST-R2 race regression: a third party joining while the guard
+    # transaction is in flight must not interleave. BEGIN IMMEDIATE
+    # serializes the join after the guarded console send commits; a
+    # join that lands first makes the guarded send 409-equivalent
+    # (ThirdPartyParticipantError) with no console message stored.
+    import threading
+
+    import pytest
+    from app import config, storage
+    from app.messaging import build_envelope
+
+    db_path = tmp_path / "guard4.db"
+    monkeypatch.setattr(config, "DATABASE_PATH", str(db_path))
+    storage.init_db()
+    with storage.connect() as conn:
+        conn.execute(
+            "INSERT INTO tasks (task_id, tenant_id, agent_id, title,"
+            " status, created_by_agent_id, created_at, updated_at)"
+            " VALUES ('t-race', 'tenant-a', 'muse', 'chat', 'submitted',"
+            " NULL, '2026-12-20T00:00:00Z', '2026-12-20T00:00:00Z')")
+        conn.commit()
+
+    entered = threading.Event()
+    release = threading.Event()
+    real_insert_row = storage._insert_message_row
+
+    def pausing_insert_row(conn, envelope):
+        if envelope["sender_agent_id"] == "console":
+            entered.set()
+            assert release.wait(timeout=30)
+        return real_insert_row(conn, envelope)
+
+    monkeypatch.setattr(storage, "_insert_message_row", pausing_insert_row)
+    results = {}
+
+    def guarded_send():
+        try:
+            storage.insert_message(build_envelope(
+                tenant_id="tenant-a", sender_agent_id="console",
+                recipient_agent_id="muse", task_id="t-race",
+                event_type="task.body", payload={"text": "secret"}),
+                direct_guard_agent_id="muse")
+            results["console"] = "stored"
+        except storage.ThirdPartyParticipantError:
+            results["console"] = "409"
+
+    def third_party_join():
+        storage.insert_message(build_envelope(
+            tenant_id="tenant-a", sender_agent_id="guse",
+            recipient_agent_id="muse", task_id="t-race",
+            event_type="reply", payload={"text": "joined"}))
+        results["guse"] = "stored"
+
+    a = threading.Thread(target=guarded_send)
+    a.start()
+    assert entered.wait(timeout=30), "guarded send never reached insert"
+    b = threading.Thread(target=third_party_join)
+    b.start()
+    b.join(timeout=2)
+    try:
+        # Join must still be blocked behind the guard transaction's
+        # write lock; if it completed here, it interleaved into the
+        # guard window.
+        assert b.is_alive(), "third-party join interleaved into guard txn"
+        assert "guse" not in results
+    finally:
+        release.set()
+    a.join(timeout=30)
+    b.join(timeout=30)
+    assert not a.is_alive() and not b.is_alive()
+    assert results == {"console": "stored", "guse": "stored"}
+
+    # Join landed: a later guarded console send is refused, not stored.
+    with pytest.raises(storage.ThirdPartyParticipantError):
+        storage.insert_message(build_envelope(
+            tenant_id="tenant-a", sender_agent_id="console",
+            recipient_agent_id="muse", task_id="t-race",
+            event_type="task.body", payload={"text": "after-join"}),
+            direct_guard_agent_id="muse")
+    with storage.connect() as conn:
+        texts = [row[0] for row in conn.execute(
+            "SELECT payload FROM messages WHERE task_id = 't-race'"
+            " AND sender_agent_id = 'console'").fetchall()]
+    assert any("secret" in t for t in texts)
+    assert not any("after-join" in t for t in texts)
