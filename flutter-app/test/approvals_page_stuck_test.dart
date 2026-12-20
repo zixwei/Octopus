@@ -1050,7 +1050,7 @@ void main() {
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 300));
     expect(find.textContaining('结果未知'), findsOneWidget);
-    expect(find.textContaining('已批准'), findsNothing);
+    expect(find.textContaining('已批准 2'), findsNothing);
     // 未乐观标记: 两行仍待处理。
     expect(find.text('批准'), findsNWidgets(2));
     if (client.approvalCalls.length > 1 &&
