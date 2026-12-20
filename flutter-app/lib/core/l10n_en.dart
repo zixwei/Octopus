@@ -964,6 +964,8 @@ const Map<String, String> kEnglishStrings = <String, String>{
   '另有 {0} 项须逐项审看, 不在一键批准内': '{0} more need individual review, not in approve-all',
   '始终允许列表没拉到, 可能不是最新': 'Always-allow list failed to load, may be stale',
   '任务验收待审没拉到, 可能还有待处理事项': 'Tasks awaiting acceptance failed to load, there may be more to process',
+  '任务验收待审加载中…': 'Loading tasks awaiting acceptance…',
+  '任务验收待审加载中, 还不能确认全部处理完': 'Loading tasks awaiting acceptance, cannot confirm everything is done yet',
   '以下申请人+动作以后自动放行, 不限目标与内容, 不再逐项批准。撤销后恢复审批。': 'These requester+action pairs auto-approve from now on, for any target or payload. Revoke to restore per-item approval.',
   '已设为始终允许: {0} 的 {1}': 'Always allow set: {1} by {0}',
   '设置始终允许失败': 'Failed to set always allow',

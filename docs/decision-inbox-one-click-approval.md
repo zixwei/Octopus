@@ -58,8 +58,10 @@
 
 ### 二档: 主人待验收任务 (一键验收)
 
-- 只收主人能验收的 in_review 卡: dispatcher/reviewer 是 user/owner,
-  或旧卡两者皆空; 主人是执行者 (holder) 的不收 (不能自验)。
+- 只收主人能验收的 in_review 卡: dispatcher/reviewer == user
+  (owner/主人作验收人不收, 后端只认 user), 或旧卡双空
+  (dispatcher/reviewer 均为 null 或空串, 空白串不算双空);
+  主人是执行者 (holder 三形 user/owner/主人) 的更严不收 (不能自验)。
 - 点击先弹确认清单 (标题逐条列, 超 20 条折叠计数), 确认后逐卡
   走原 review 端点, 后端守卫不变 (未决项/结论过期/六字段不全仍拒),
   失败逐条报卡号, 不中断整批。

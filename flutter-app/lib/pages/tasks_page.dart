@@ -35,6 +35,10 @@ class _TasksPageState extends ConsumerState<TasksPage> {
   final Set<String> _selected = <String>{};
   // P0 舰队: 心跳表 / 租约 / 待审 (GET /fleet/board); 拉取失败不挡任务列表。
   FleetBoard _fleet = FleetBoard.empty;
+  // B-P1-R2 肢3: 与 approvals 页同形代次守卫 + stale 标记, 慢旧
+  // GET 后到不得覆盖新板复活已验收卡。
+  int _fleetGeneration = 0;
+  bool _fleetStale = false;
   bool _bulkReviewing = false;
   // P4: 单卡验收 in-flight 集, 与批量互斥查在途, 防双入口并发。
   final Set<String> _reviewingTaskIds = <String>{};
@@ -134,15 +138,21 @@ class _TasksPageState extends ConsumerState<TasksPage> {
     }
   }
 
-  /// 任务板单独拉: 失败只保留旧数据, 不挡任务列表 (Hub 未升级时为空板)。
+  /// 任务板单独拉: 失败保留旧数据并标 stale (界面提示没拉到),
+  /// 不挡任务列表 (Hub 未升级 404 时为空板, 不标 stale)。
   Future<void> _loadFleet() async {
+    final int generation = ++_fleetGeneration;
     try {
       final FleetBoard board =
           await ref.read(apiClientProvider).getFleetBoard();
-      if (!mounted) return;
-      setState(() => _fleet = board);
+      if (!mounted || generation != _fleetGeneration) return;
+      setState(() {
+        _fleet = board;
+        _fleetStale = false;
+      });
     } catch (_) {
-      // 保持现有数据。
+      if (!mounted || generation != _fleetGeneration) return;
+      setState(() => _fleetStale = true);
     }
   }
 
@@ -680,6 +690,11 @@ class _TasksPageState extends ConsumerState<TasksPage> {
             ),
             const SizedBox(height: AppSpacing.md),
             _buildToolbar(),
+            if (_fleetStale) ...[
+              const SizedBox(height: AppSpacing.xs),
+              Text(tr('任务验收待审没拉到, 可能还有待处理事项'),
+                  style: Theme.of(context).textTheme.bodySmall),
+            ],
             const SizedBox(height: AppSpacing.md),
             Expanded(child: _buildBody()),
           ],
@@ -723,14 +738,19 @@ class _TasksPageState extends ConsumerState<TasksPage> {
             child: _FleetSectionLabel(
                 trf('待审 ({0})', <Object?>[inReview.length])),
           ),
-          if (inReview.any((FleetTask t) => t.ownerCanReview))
+          // B-P4-R2: 计数排除在途, 与批量集同口径; 批量集为空
+          // 隐藏按钮 (全在途点后无反应不再出现)。
+          if (inReview.any((FleetTask t) =>
+              t.ownerCanReview && !_reviewingTaskIds.contains(t.taskId)))
             FilledButton.tonal(
               onPressed: _bulkReviewing ? null : _acceptAllOwnerReview,
               child: Text(_bulkReviewing
                   ? tr('验收中…')
                   : trf('一键验收 ({0})', <Object?>[
                       inReview
-                          .where((FleetTask t) => t.ownerCanReview)
+                          .where((FleetTask t) =>
+                              t.ownerCanReview &&
+                              !_reviewingTaskIds.contains(t.taskId))
                           .length
                     ])),
             ),

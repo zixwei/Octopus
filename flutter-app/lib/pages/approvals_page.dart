@@ -276,6 +276,9 @@ class _ApprovalsPageState extends ConsumerState<ApprovalsPage> {
     if (_fleetStale) {
       return tr('任务验收待审没拉到, 可能还有待处理事项');
     }
+    if (!_fleetLoadedOnce && _pendingCount == 0) {
+      return tr('任务验收待审加载中, 还不能确认全部处理完');
+    }
     switch (_membersState) {
       case _MembersState.loading:
         return _pendingCount == 0
@@ -439,16 +442,22 @@ class _ApprovalsPageState extends ConsumerState<ApprovalsPage> {
       final Map<String, dynamic> result =
           await client.approveAllRoutineApprovals();
       if (!mounted) return;
-      // P2: degraded 响应 (数字缺失/非数字/超快照/负数) 按结果
-      // 未知处理: 不报伪造数字, 不乐观标记, 靠刷新核对。乐观
-      // 标记仅当 ok 恰等于快照数 (批的正是眼前这批)。
+      // P2/B-P2-R2: degraded 响应 (数字缺失/非数字/非整数/超快照/
+      // 负数) 按结果未知处理: 不 toInt 截断伪造数字, 不乐观标记
+      // (计数相等不证集合相等, 快照外新到项会被误标), 只靠刷新
+      // 对齐真实集合。
       final Object? okRaw = result['approved'];
       final Object? remainingRaw = result['remaining_pending'];
-      final bool degraded = okRaw is! num ||
-          remainingRaw is! num ||
-          okRaw < 0 ||
-          remainingRaw < 0 ||
-          okRaw > pending.length;
+      final num? okNum = okRaw is num ? okRaw : null;
+      final num? remainingNum =
+          remainingRaw is num ? remainingRaw : null;
+      bool isCount(num? v) =>
+          v != null && v.isFinite && v == v.truncate();
+      final bool degraded = !isCount(okNum) ||
+          !isCount(remainingNum) ||
+          okNum! < 0 ||
+          remainingNum! < 0 ||
+          okNum > pending.length;
       if (degraded) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
@@ -458,32 +467,8 @@ class _ApprovalsPageState extends ConsumerState<ApprovalsPage> {
         );
         return;
       }
-      final int ok = okRaw.toInt();
-      final int remaining = remainingRaw.toInt();
-      if (ok == pending.length) {
-        final Set<String> doneIds =
-            pending.map((Approval a) => a.approvalId).toSet();
-        setState(() {
-          _approvals = _approvals
-              .map((Approval a) => doneIds.contains(a.approvalId)
-                  ? Approval(
-                      approvalId: a.approvalId,
-                      tenantId: a.tenantId,
-                      operation: a.operation,
-                      target: a.target,
-                      status: 'granted',
-                      requestedBy: a.requestedBy,
-                      decidedBy: a.decidedBy,
-                      reason: a.reason,
-                      used: a.used,
-                      createdAt: a.createdAt,
-                      decidedAt: a.decidedAt,
-                    )
-                  : a)
-              .toList();
-          _bulkDone = _bulkTotal;
-        });
-      }
+      final int ok = okNum!.toInt();
+      final int remaining = remainingNum!.toInt();
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(remaining > 0
@@ -1251,6 +1236,20 @@ class _ApprovalsPageState extends ConsumerState<ApprovalsPage> {
           ),
         );
       }
+      // B-P1-R2 肢1: fleet 首拉未 settled 不得宣称暂无审批,
+      // 正文显示加载中; stale 时下方空态 hint 改没拉到。
+      if (_showPendingMembers && !_fleetLoadedOnce && !_fleetStale) {
+        return Center(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const CircularProgressIndicator(),
+              const SizedBox(height: AppSpacing.sm),
+              Text(tr('任务验收待审加载中…')),
+            ],
+          ),
+        );
+      }
       if (_showPendingMembers && _membersState == _MembersState.failed) {
         return Center(
           child: Column(
@@ -1270,9 +1269,11 @@ class _ApprovalsPageState extends ConsumerState<ApprovalsPage> {
         child: EmptyState(
           icon: Icons.verified_outlined,
           title: tr('暂无审批'),
-          hint: (_approvalsStale || _membersStale)
-              ? tr('列表可能不是最新, 刷新成功后自动更新')
-              : tr('需要你批准的事项会出现在这里'),
+          hint: _fleetStale
+              ? tr('任务验收待审没拉到, 可能还有待处理事项')
+              : (_approvalsStale || _membersStale)
+                  ? tr('列表可能不是最新, 刷新成功后自动更新')
+                  : tr('需要你批准的事项会出现在这里'),
         ),
       );
     }

@@ -7,6 +7,7 @@ import 'package:octopus/theme/app_theme.dart' show GlassPanel;
 import 'package:octopus/main.dart'
     show ConnectCodeNameDialog, SettingsPanel, UpdateService;
 import 'package:octopus/core/auth_store.dart';
+import 'package:octopus/core/errors.dart';
 import 'package:octopus/core/models.dart';
 import 'package:octopus/core/vendor_logos.dart';
 import 'package:octopus/pages/agents_page.dart';
@@ -1471,7 +1472,12 @@ void main() {
   });
 
   test('FleetBoard parses leases, labels and an old Hub without the route', () {
-    final FleetBoard empty = FleetBoard.fromJson(<String, dynamic>{});
+    // B-P1-R2: degraded 板 ({}) 抛 bad_format 走 stale, 不冒充空板;
+    // 老 Hub 404 归空板在 getFleetBoard, 不经 fromJson。
+    expect(() => FleetBoard.fromJson(<String, dynamic>{}),
+        throwsA(isA<ApiException>()));
+    final FleetBoard empty = FleetBoard.fromJson(
+        <String, dynamic>{'tasks': <dynamic>[]});
     expect(empty.tasks, isEmpty);
     expect(fleetHeartbeatLabel('lost'), '失联');
     expect(fleetTaskStatusLabel('in_review'), '待审');
