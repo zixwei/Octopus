@@ -491,6 +491,14 @@ def startup():
     if problems:
         raise RuntimeError("invalid key configuration: " + "; ".join(problems))
     db.init_db()
+    # Internal-messaging approval backlog void (owner 2026-12-19:
+    # internal communication never needs approval). Rows requested
+    # before the exemption are stale; deny them in bulk so the
+    # approvals page does not carry thousands of dead items.
+    _voided = approvals_service.void_pending_internal_messaging()
+    if _voided:
+        logger.info("voided %d stale internal-messaging approvals",
+                    _voided)
     # P2: persistent job queue worker (adapter auto-wake etc.);
     # recovers expired leases from before a restart/release.
     from app import job_runner as _job_runner
