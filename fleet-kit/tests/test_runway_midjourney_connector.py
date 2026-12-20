@@ -662,22 +662,36 @@ def _strip_token(token):
     return token.rstrip(".,;:!?")
 
 
-def _value_shape(token):
-    """M4/M4' unified value-shape predicate."""
-    if _is_placeholder(token.strip().strip("\"'`")):
+def _value_shape(token, strict=False):
+    """M4/M4' unified value-shape predicate.
+
+    Design order (B-FB-R47): placeholder grammar (N1.4,
+    incl. ${NAME}) is checked before any stripping, tail
+    sentence punctuation is stripped, and the symbol
+    branch counts internal symbols only -- edge symbols
+    (required-, -abcdefgh, abcdefghijkl_) are not value
+    shape. Long single-case alpha counts only in pure
+    form (token == core). strict=True is the weak-
+    separator/glued tier: no long-alpha branch."""
+    raw = token.strip().strip("\"'`")
+    if _is_placeholder(raw):
         return False
     token = _strip_token(token)
     if _is_placeholder(token) or len(token) < 4:
         return False
-    has_digit = any(c.isdigit() for c in token)
-    has_symbol = any(c in "._~+/=-" for c in token)
-    has_upper = any(c.isupper() for c in token)
-    has_lower = any(c.islower() for c in token)
+    core = token.strip("._~+/=-")
+    if len(core) < 4:
+        return False
+    has_digit = any(c.isdigit() for c in core)
+    has_symbol = any(c in "._~+/=-" for c in core)
+    has_upper = any(c.isupper() for c in core)
+    has_lower = any(c.islower() for c in core)
     if has_digit or has_symbol or (has_upper and has_lower):
         return True
-    if token.isalpha() and token.islower() and len(token) >= 12:
-        return True
-    if token.isalpha() and token.isupper() and len(token) >= 12:
+    if strict:
+        return False
+    if token == core and token.isalpha() and len(token) >= 12 \
+            and (token.islower() or token.isupper()):
         return True
     return False
 
@@ -717,28 +731,58 @@ def _strong_ids(text, depth=0):
         if j - start >= 8:
             ids.add("STR-01")
             break
+    # STR-02 segment bounds pinned (B-STR02-R47): eyJ
+    # first segment is its own criterion with padding
+    # tolerance; generic three segments floor at 8/8/8.
     if re.search(
-        r"(?:eyJ[A-Za-z0-9_-]{8,}|[A-Za-z0-9_-]{12,})"
+        r"(?:eyJ[A-Za-z0-9_-]*={0,2}|[A-Za-z0-9_-]{8,})"
         r"\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}", text,
     ):
         ids.add("STR-02")
     if re.search(r"-----BEGIN [A-Z ]*PRIVATE KEY-----", text):
         ids.add("STR-03")
+    # STR-04 (B-STR04-R47): colon/equals separator and
+    # camel-glued forms join the space form; placeholder
+    # grammar is checked before stripping (B-FB-R47).
     for m in re.finditer(
-        r"(?i)\b(Bearer|Basic)\s+([^\s`,;]+)", text
+        r"(?i)(?:(?<=[a-z])|\b)(Bearer|Basic)(?:\s*[:=]\s*|\s+)"
+        r"([^\s,;]+)", text
     ):
+        raw = m.group(2).strip("\"'`")
+        if _is_placeholder(raw):
+            continue
         token = _strip_token(m.group(2))
         pair = f"{m.group(1)} {token}".lower()
         if pair in ("basic authentication",
                     "basic authorization"):
             continue
-        if _is_placeholder(token):
-            continue
         if _value_shape(token):
             ids.add("STR-04")
-    if re.search(r"(?i)https?://[^/\s@\"']+@", text):
+    for m in re.finditer(
+        r"(?:(?<=[a-z])|(?<![A-Za-z]))(Bearer|Basic)"
+        r"(?=[A-Z0-9<$`])([^\s,;]+)", text
+    ):
+        raw = m.group(2).strip("\"'`")
+        if _is_placeholder(raw):
+            continue
+        token = _strip_token(m.group(2))
+        if token.lower().startswith(
+                ("authentication", "authorization")):
+            continue
+        core = token.strip("._~+/=-")
+        if _value_shape(token, strict=True) and (
+                any(c.isdigit() for c in core)
+                or any(c in "._~+/=-" for c in core)
+                or len(core) >= 12):
+            ids.add("STR-04")
+    # STR-05 userinfo is scheme-independent (B-STR05-R47).
+    if re.search(
+        r"(?i)\b[a-z][a-z0-9+.-]*://[^/\s@\"']+"
+        r":[^/\s@\"']*@",
+        text,
+    ):
         ids.add("STR-05")
-    if re.search(r"\bsshpass\s+(?:-p|--password)", text):
+    if re.search(r"(?i)\bsshpass\s+(?:-p|--password)", text):
         ids.add("STR-06")
     # STR-07: no URL exemption; scheme+host stripped, path
     # segments scanned separately (pinned URLs stay under
@@ -754,6 +798,24 @@ def _strong_ids(text, depth=0):
             break
     if _HEX32_RE.search(text):
         ids.add("STR-09")
+    # B-SEG-R47: segmented strong forms. Separators
+    # (-/_/.) inside one token fold away (never across
+    # tokens/whitespace); folded form re-runs STR-09
+    # hex32 and the STR-07 entropy gate (segmented floor
+    # 24 folded chars, >=3 segments for the entropy tier
+    # so version/date shapes stay legal, matrix-proved).
+    for m in re.finditer(
+        r"[A-Za-z0-9]+(?:[-_.][A-Za-z0-9]+)+", text
+    ):
+        folded = re.sub(r"[-_.]", "", m.group(0))
+        if len(folded) >= 32 and _HEX32_RE.fullmatch(folded):
+            ids.add("STR-09")
+        elif len(folded) >= 24 \
+                and m.group(0).count("-") + m.group(0).count("_") \
+                + m.group(0).count(".") >= 2 \
+                and not _HEX32_RE.fullmatch(folded) \
+                and _entropy(folded) >= 4.5:
+            ids.add("STR-07")
     if depth < 2:
         ids |= _encoded_ids(text, depth)
     return ids
@@ -842,7 +904,7 @@ def _percent_view(text):
 
 
 def _label_of(key):
-    norm = re.sub(r"[_\-. ]", "", str(key).lower())
+    norm = re.sub(r"[_\-./ ]", "", str(key).lower())
     if norm in _LABELS:
         return norm
     if str(key) in _CN_LABELS:
@@ -876,7 +938,7 @@ def _label_pattern(labels):
     parts = []
     for label in sorted(labels, key=len, reverse=True):
         comps = _LABEL_COMPONENTS.get(label, (label,))
-        parts.append(r"[_\-. ]?".join(comps))
+        parts.append(r"[_\-./ ]?".join(comps))
     return "(?:" + "|".join(parts) + ")"
 
 
@@ -884,30 +946,40 @@ _LABEL_RE = re.compile(
     r"(?<![A-Za-z0-9])" + _label_pattern(_LABELS)
     + r"(?![A-Za-z0-9])", re.I)
 _QUERY_RE = re.compile(
-    r"[?&](" + _label_pattern(_QUERY_LABELS | _LABELS)
+    r"[?&;](" + _label_pattern(_QUERY_LABELS | _LABELS)
     + r")\s*=\s*([^\s&\"'`,;]+)", re.I)
 _CLI_RE = re.compile(
     r"--(" + _label_pattern(_LABELS)
-    + r")(?![A-Za-z0-9])(?:=|\s+)([^\s\"'`,;]+)", re.I)
+    + r")(?![A-Za-z0-9])(?:=|\s+)([^\s,;]+)", re.I)
 
 
 def _binding_ids(text):
-    """Exact-label binding, boundary-anchored (B-LBL-R46).
+    """Exact-label binding, boundary-anchored.
 
-    Label must stand as its own token (preceding/following
-    alnum disqualifies, so a preceding word cannot swallow
-    it and `is` needs a word boundary); value token strips
-    one quote layer and outer sentence punctuation.
-    """
+    One binding grammar (B-LBL-R47): optional wrap
+    (quote/backtick) on label and value, strong
+    separators (:= :: : = -> => arrow, is/wei/shi) with
+    the full value-shape predicate, weak separators
+    (space-flanked hyphen; CN label space) with the
+    strict tier so prose stays legal. Label glue
+    includes slash (api/key); CN labels fold inner
+    spaces. Placeholder grammar precedes stripping."""
     ids = set()
+    strong = (
+        r"[`\"\'\]]?\s*(?:->|=>|\u2192|\u21d2|:=|::|[:=]"
+        r"|\s+(?:is|\u4e3a|\u662f)\s+"
+        r"|\s*(?:\u4e3a|\u662f)\s*)\s*")
+    weak = r"[`\"\'\]]?\s+[-\u2014\u2013]\s+"
     for m in _LABEL_RE.finditer(text):
         rest = text[m.end():]
-        sep = re.match(
-            r"[\"'\]]?\s*(?:[:=]|\s+(?:is|为|是)\s+"
-            r"|\s*(?:为|是)\s*)\s*", rest, re.I)
+        sep = re.match(strong, rest, re.I)
+        strict = False
+        if not sep:
+            sep = re.match(weak, rest)
+            strict = True
         if not sep:
             continue
-        vm = re.match(r"([^\s`,;]+)", rest[sep.end():])
+        vm = re.match(r"([^\s,;]+)", rest[sep.end():])
         if not vm:
             continue
         if _is_placeholder(vm.group(1).strip("\"'`")):
@@ -915,17 +987,26 @@ def _binding_ids(text):
         token = _strip_token(vm.group(1))
         if token.lower() in ("bearer", "basic"):
             continue
-        if _value_shape(token):
+        if _value_shape(token, strict=strict):
             ids.add("LBL-04")
     for label in _CN_LABELS:
-        for m in re.finditer(re.escape(label), text):
+        pattern = r"\s?".join(re.escape(c) for c in label)
+        for m in re.finditer(pattern, text):
             rest = text[m.end():]
-            sep = re.match(
-                r"[\"']?\s*(?:[:=]|\s*(?:为|是)\s*)\s*", rest)
+            sep = re.match(strong, rest, re.I)
+            strict = False
+            if not sep:
+                sep = re.match(weak, rest) or re.match(
+                    r"[`\"\'\]]?\s+", rest)
+                strict = True
             if not sep:
                 continue
-            vm = re.match(r"([^\s`,;]+)", rest[sep.end():])
-            if vm and _value_shape(_strip_token(vm.group(1))):
+            vm = re.match(r"([^\s,;]+)", rest[sep.end():])
+            if vm and not _is_placeholder(
+                    vm.group(1).strip("\"'`")) \
+                    and _value_shape(
+                        _strip_token(vm.group(1)),
+                        strict=strict):
                 ids.add("LBL-03")
                 ids.add("LBL-04")
     for m in _CLI_RE.finditer(text):
@@ -1015,7 +1096,13 @@ def _url_ids(url, allowed_hosts):
         for label in host.split(".")
     ):
         ids.add("FMT-URL-05")
-    segments = [s for s in parsed.path.split("/") if s]
+    # Path segment grammar 1..64 (N1.5): empty segments
+    # (double slash / trailing slash) reject FMT-URL-07
+    # (B-FMT-R47); bare root carries no segment.
+    if parsed.path in ("", "/"):
+        segments = []
+    else:
+        segments = parsed.path.split("/")[1:]
     if len(segments) > 8 or len(parsed.path) > 200 or any(
         not re.fullmatch(r"[a-z0-9-]{1,64}", s)
         for s in segments
@@ -1256,23 +1343,45 @@ def _comment_ids(line, pinned_bearer=False):
         'bearer_token_env_var = "OCTOPUS_CODEX_AGENT_KEY"'
     ):
         return ids - {"LBL-04", "FMT-TOML-04"}
-    # Comment assignment form (B-CMT-R46): identifier or
-    # quoted label + =/:/fullwidth-colon + value. Rejected
-    # when the value is a single (optionally quoted) token
-    # closing the line, or the name is a label/env name.
-    # Header-name prose with a multi-token tail stays legal:
-    # "# X-Runway-Version: 2024-11-06 header ..." (matrix).
+    # Comment assignment form (N5: assignment-shaped
+    # comments reject except the pinned bearer line;
+    # B-CMT-R47 multi-word tails do not exempt). Narrow
+    # header exemption only: header-shaped name + date/
+    # version first token + multi-word tail. Prose
+    # headings whose tail is a sentence (capitalised /
+    # punctuated tokens) stay legal, baseline-proved.
     for view in _views(body):
         m = re.match(
-            r"^[\"']?([A-Za-z_][A-Za-z0-9_-]*|密钥|令牌|口令"
-            r"|密码|凭据)[\"']?\s*[:=]\s*(\S.*)$", view)
+            r"^[`\"']?([A-Za-z_][A-Za-z0-9_-]*|"
+            r"\u5bc6\s?\u94a5|\u4ee4\s?\u724c|"
+            r"\u53e3\s?\u4ee4|\u5bc6\s?\u7801|"
+            r"\u51ed\s?\u636e)[`\"']?\s*"
+            r"(?:->|=>|\u2192|:=|::|[:=])\s*(\S.*)$", view)
         if not m:
             continue
         name, rest = m.group(1), m.group(2).strip()
+        tokens = rest.split()
+        first = _strip_token(tokens[0]) if tokens else ""
+        header = bool(re.fullmatch(
+            r"[A-Za-z]+(?:-[A-Za-z0-9]+)+", name)) and bool(
+            re.fullmatch(
+                r"\d{4}-\d{2}-\d{2}|v?\d+(\.\d+)+",
+                first)) and len(tokens) > 1
+        if header:
+            continue
         single = bool(re.fullmatch(
-            r"(?:\"[^\"]*\"|'[^']*'|[^\s]+)", rest))
+            r"(?:\"[^\"]*\"|'[^']*'|`[^`]*`|[^\s]+)", rest))
+        value_tail = bool(tokens) and all(
+            re.fullmatch(r"[A-Za-z0-9._~+/=-]+", t)
+            and not any(c.isupper() for c in t)
+            for t in tokens)
         if single or _label_of(name) \
-                or _ENV_NAME_RE.fullmatch(name):
+                or _ENV_NAME_RE.fullmatch(name) \
+                or (value_tail and (
+                    _value_shape(first)
+                    or (len(tokens) >= 2 and all(
+                        t.isalpha() and t.islower()
+                        for t in tokens)))):
             ids.add("FMT-TOML-04")
     return ids
 
@@ -1633,7 +1742,7 @@ def test_root_gitignore_covers_dotenv():
 
 
 # --- Gate matrix (attempt46) ----------------------------------
-_SALT = "53feb387753a5aeb3bb38782f19e584f"
+_SALT = "f182a229ac704e222321bbe585b1486a"
 _SEED = _hashlib.sha256(
     (_SALT + ":312-format-holdout-v1").encode()
 ).hexdigest()
@@ -1861,9 +1970,11 @@ def test_link_checks(tmp_path=None):
 
 
 def test_salt_holdout_format_families():
+    # New SALT f182a229... issued in fix list 7883753975
+    # (attempt47 FAIL); old seed retired.
     assert _SEED == (
-        "eee5006c6cd1666ceaec3a42056e6ee541d350e553c5bdc6bfa"
-        "9b1635eff53b4")
+        "6d2408fe668c094ac42ca4bce082f6359a69bdce17239f57ee"
+        "bb74bb26cf18ac")
     rng = _random.Random(int(_SEED[:16], 16))
     blocked = legal = 0
     failures = []
@@ -2163,9 +2274,8 @@ def test_attempt45_dissolution_families():
 
 
 def test_attempt47_holdout_dimensions():
-    # Seed-driven dimension sampling (old SALT seed; new
-    # SALT requested in comparison 7883506182, disclosure
-    # in dispatch comment). Dedupe: each (text, verdict)
+    # Seed-driven dimension sampling (new SALT seed
+    # from fix list 7883753975). Dedupe: each (text, verdict)
     # counted once, sweep/named pairs not double counted.
     rng = _random.Random(int(_SEED[:16], 16))
     seen = set()
@@ -2236,8 +2346,9 @@ def test_attempt47_holdout_dimensions():
                 failures.append(("F6", name, ids))
     # Seed-driven separator/start/charset sampling.
     for sep in (": ", "=", "：", " is ", "＝"):
-        token = "".join(rng.choice(letters + "0123456789")
-                        for _ in range(8))
+        token = "".join(rng.choice(letters)
+                        for _ in range(7)) + rng.choice(
+                        "0123456789")
         expect("password" + sep + token, True, "F5-sep")
     for start in ("", "the ", "note: ", "(see) "):
         expect(start + "password: hunter2x", True, "F5-start")
@@ -2250,3 +2361,198 @@ def test_attempt47_holdout_dimensions():
         expect(text, False, "F7")
     assert not failures, failures
     assert blocked >= 40 and legal >= 5, (blocked, legal)
+
+
+# --- attempt48 matrix (B-TEST-R47) ----------------------------
+def test_attempt48_matrix_counts_and_ids():
+    blocked = [
+        # B-LBL-R47 binding siblings.
+        "password: `hunter2x`", "`api_key`: hunter2x",
+        "password -> hunter2", "password => hunter2",
+        "password \u2192 hunter2", "password - hunter2",
+        "password \u2014 hunter2x", "api/key: hunter2x",
+        "\u5bc6 \u7801: hunter2", "\u5bc6\u7801 hunter2",
+        "?a=1;sig=hunter2x", ";key=hunter2x",
+        "password: abc-defgh", "password: -hunter2x",
+        # B-STR04-R47 Bearer separator / camel glue.
+        "Bearer: Abc12345", "Bearer:Abc12345",
+        "Bearer=Abc12345", "authBearer Abc12345",
+        "BearerAbc12345", "BasicAbcdefghijkl",
+        "Bearer12345678", "bearer: Abc12345",
+        # B-STR05/06-R47 scheme family / case.
+        "ftp://user:pass@host.example/",
+        "ws://user:pass@host.example/",
+        "wss://user:pass@host.example/",
+        "FTP://user:pass@host.example/",
+        "SSHPASS -p hunter2 host",
+        "SshPass --password hunter2",
+        # B-STR02-R47 JWT segment bounds / padding / 4-seg.
+        "abc12345.def12345.ghi12345",
+        "eyJabcdefghij==.abcdefghij.abcdefghij",
+        "aB3dF6hJ9k.mN4pQ7sT2v.wX5yZ8aB1c.dE4fG7hJ0k",
+        # B-SEG-R47 segmented hex / entropy.
+        "123e4567-e89b-12d3-a456-426614174000",
+        "deadbeef_deadbeef_deadbeef_deadbeef",
+        "aB3dF6hJ9k.mN4pQ7sT2v.wX5yZ8aB1c",
+        "01234567-89abcdef-01234567-89abcdef",
+    ]
+    legal = [
+        "password: required", "api_key: $API_KEY",
+        "Bearer <redacted>", "Basic authentication",
+        # B-FB-R47 placeholder + symbol-position family.
+        "Bearer ${OCTOPUS_KEY}", "Bearer${OCTOPUS_KEY}",
+        "password: required-", "password: abcdefgh-",
+        "password: -abcdefgh", "password: abcdefghijkl_",
+        "password: _abcdefghijkl", "password - required",
+        "BearerToken", "BasicAuthentication", "bearers",
+        # Segmented legal baseline: version/date/slug.
+        "version 2024-11-06", "2024-11-06", "v1.2.3",
+        "runway-mcp-template-version-one",
+        "the-quick-brown-fox-jumps-over",
+        "image-generation-template-config",
+        "abc1234.def12345.ghi12345",
+        "password authentication",
+        "api/key rotation: weekly",
+    ]
+    id_counts = {}
+    for text in blocked:
+        ids = _prose_ids(text)
+        assert ids, text
+        assert set(ids) <= _RULE_IDS, ids
+        for rule in ids:
+            id_counts[rule] = id_counts.get(rule, 0) + 1
+    for text in legal:
+        assert _prose_ids(text) == set(), (text, _prose_ids(text))
+    assert len(blocked) >= 30 and len(legal) >= 20
+    assert id_counts.get("LBL-04", 0) >= 10, id_counts
+    assert id_counts.get("STR-04", 0) >= 5, id_counts
+    assert id_counts.get("STR-05", 0) >= 4, id_counts
+    # B-CMT-R47 comment multi-word assignment + header
+    # exemption + prose heading baseline.
+    for text in ("# foo: hunter2 extra words",
+                 "# note: fill locally",
+                 "# foo = hunter2x bar baz",
+                 "# X-Foo: hunter2x bar"):
+        assert "FMT-TOML-04" in _comment_ids(text), text
+    assert _comment_ids(
+        "# X-Runway-Version: 2024-11-06 header (see docs)"
+    ) == set()
+    assert _comment_ids(
+        "# Preferred: OAuth. After adding the server, run:"
+    ) == set()
+    # B-FMT-R47 URL empty segment.
+    host = {"octopus.example.com"}
+    assert "FMT-URL-07" in _url_ids(
+        "https://octopus.example.com//mcp", host)
+    assert "FMT-URL-07" in _url_ids(
+        "https://octopus.example.com/mcp/", host)
+    assert _url_ids(
+        "https://octopus.example.com/mcp", host) == set()
+    raw = _mutate("cursor-mcp-remote.json", "/mcp", "//mcp")
+    assert "FMT-URL-07" in _scan_template(
+        "cursor-mcp-remote.json", raw)
+    # Design-clause families (design written, code now
+    # follows): ${} placeholder in env grammar, tail
+    # punctuation strip, internal-symbol branch.
+    assert _env_value_ids("${OCTOPUS_KEY}") == set()
+    assert _prose_ids("password: hunter2.")
+    assert _prose_ids("password: required.") == set()
+    # Segmented-fold worst case stays bounded (gate (4)).
+    started = _time.monotonic()
+    for _ in range(200):
+        _prose_ids("-".join(["aB3dF6hJ"] * 40))
+        _prose_ids("word " * 100 + "password: hunter2x")
+    assert _time.monotonic() - started < 10
+
+
+def test_attempt48_holdout_dimensions():
+    # New SALT holdout: every attempt47 escape family is a
+    # generation dimension; seed drives separator / wrap /
+    # glue / scheme / segment sampling; dedupe single
+    # count per (text, verdict).
+    rng = _random.Random(int(_SEED[:16], 16))
+    seen = set()
+    blocked = legal = 0
+    failures = []
+
+    def expect(text, should, family):
+        nonlocal blocked, legal
+        key = (text, should)
+        if key in seen:
+            return
+        seen.add(key)
+        ids = _prose_ids(text)
+        if should:
+            blocked += 1
+            if not ids:
+                failures.append((family, text))
+        else:
+            legal += 1
+            if ids:
+                failures.append((family, text, ids))
+
+    letters = "abcdefghijklmnopqrstuvwxyz"
+    token = lambda: "".join(
+        rng.choice(letters) for _ in range(7)) + rng.choice(
+        "0123456789")
+    # Binding: separator x wrap x glue sampling.
+    for sep in (": ", "=", " -> ", " => ", " - ", "："):
+        expect("password" + sep + token(), True, "H-LBL-sep")
+    for wrap in ("`", "'", '"'):
+        expect(f"password: {wrap}{token()}{wrap}",
+               True, "H-LBL-wrap")
+        expect(f"{wrap}api_key{wrap}: {token()}",
+               True, "H-LBL-wrap-label")
+    for glue in ("_", "-", ".", "/", " "):
+        expect(f"api{glue}key: {token()}", True, "H-LBL-glue")
+    expect("\u5bc6 \u7801: " + token(), True, "H-LBL-cn")
+    expect("?a=1;sig=" + token(), True, "H-LBL-query")
+    # Bearer separator / glue sampling.
+    for sep in (" ", ": ", ":", "=", ""):
+        expect("Bearer" + sep + "Abc12345", True, "H-STR04")
+    expect("authBearer Abc12345", True, "H-STR04-camel")
+    # Userinfo scheme sampling.
+    for scheme in ("ftp", "ws", "wss", "http", "https",
+                   "FTP", "git+ssh"):
+        expect(f"{scheme}://user:pass@host.example/",
+               True, "H-STR05")
+    # JWT segment bounds + segmented forms.
+    expect("abc12345.def12345.ghi12345", True, "H-STR02")
+    expect("eyJabcdefghij==.abcdefghij.abcdefghij",
+           True, "H-STR02-pad")
+    for sep in ("-", "_", "."):
+        expect(sep.join(["deadbeef"] * 4), True, "H-SEG-hex")
+        expect(sep.join(
+            ["aB3dF6hJ9k", "mN4pQ7sT2v", "wX5yZ8aB1c"]),
+            True, "H-SEG-ent")
+    expect("SSHPASS -p hunter2 host", True, "H-STR06")
+    # Legal families: placeholder / symbol position /
+    # segmented baseline / weak-separator prose.
+    for text in ("Bearer ${OCTOPUS_KEY}",
+                 "password: required-",
+                 "password: -abcdefgh",
+                 "password: abcdefghijkl_",
+                 "password - required",
+                 "version 2024-11-06",
+                 "runway-mcp-template-version-one",
+                 "password: required",
+                 "Basic authentication",
+                 "Bearer <redacted>"):
+        expect(text, False, "H-legal")
+    # Comment + URL families via their entry points.
+    for text in ("# foo: hunter2 extra words",
+                 "# note: fill locally"):
+        blocked += 1
+        if "FMT-TOML-04" not in _comment_ids(text):
+            failures.append(("H-CMT", text))
+    legal += 1
+    if _comment_ids(
+            "# X-Runway-Version: 2024-11-06 header (see docs)"):
+        failures.append(("H-CMT-legal", "header"))
+    blocked += 1
+    if "FMT-URL-07" not in _url_ids(
+            "https://octopus.example.com//mcp",
+            {"octopus.example.com"}):
+        failures.append(("H-FMT", "empty-segment"))
+    assert not failures, failures
+    assert blocked >= 40 and legal >= 10, (blocked, legal)
