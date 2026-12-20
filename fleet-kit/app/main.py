@@ -3887,8 +3887,6 @@ def send_message(task_id: str, body: MessageIn, auth=Depends(require_task_auth))
     # 1:1 guard: a console send into a task whose participant set is not
     # within {console, task.agent_id} would leak to third parties (409,
     # client creates a fresh direct task instead).
-    if body.sender_agent_id == "console":
-        _assert_direct_console_send(task, recipient_id)
     consumed_approval = None
     try:
         result = bus.send(

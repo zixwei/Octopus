@@ -4945,6 +4945,7 @@ def insert_message(envelope, direct_guard_agent_id=None):
                 " WHERE task_id = ?", (envelope["task_id"],)).fetchone()
             if trow:
                 parties.add(trow[0]); parties.add(trow[1])
+            parties = {i for i in parties if i}
             if not parties <= {"console", direct_guard_agent_id}:
                 conn.rollback()
                 raise ThirdPartyParticipantError(

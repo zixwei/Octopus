@@ -159,3 +159,51 @@ def test_console_send_endpoint_409_shared_and_200_pure(tmp_path, monkeypatch):
     rows = boot.json().get("tasks") or []
     row = next((x for x in rows if x.get("task_id") == tid), None)
     assert row is not None and "guse" in row["participant_agent_ids"]
+
+
+def test_console_send_recipient_third_party_409(tmp_path, monkeypatch):
+    import json as _json
+    from conftest import admit_agent
+    from fastapi.testclient import TestClient
+    from app import config, storage
+    from app.identity.keyhash import hash_key_map
+    from app.messaging import now_iso
+
+    db_path = tmp_path / "guard2.db"
+    monkeypatch.setenv("AI_FLEET_DB", f"sqlite:///{db_path}")
+    monkeypatch.setenv("AI_FLEET_TENANT_API_KEYS",
+                       _json.dumps(hash_key_map({"key-a": "tenant-a"})))
+    monkeypatch.setenv("AI_FLEET_TENANT_SEND_AS",
+                       _json.dumps({"tenant-a": ["console"]}))
+    monkeypatch.setattr(config, "DATABASE_PATH", str(db_path))
+    storage.init_db()
+    from app.main import app
+    c = TestClient(app)
+    admin = {"X-API-Key": "key-a"}
+    storage.insert_agent("console", "tenant-a", "CONSOLE",
+                         "http://console", [], "Pending", now_iso())
+    admit_agent(c, "key-a", "console", account_ref="guard2-console")
+    for agent_id in ("muse", "wuse"):
+        r = c.post("/agents", json={"agent_id": agent_id,
+                                    "name": agent_id.upper(),
+                                    "endpoint": f"http://{agent_id}"},
+                   headers=admin)
+        assert r.status_code == 200, r.text
+        admit_agent(c, "key-a", agent_id, account_ref=f"guard2-{agent_id}")
+    r = c.post("/tasks", json={"agent_id": "muse", "title": "chat"},
+               headers=admin)
+    tid = r.json()["task_id"]
+    # NULL creator pure pair: 200 (B-FB-R5)
+    r = c.post(f"/tasks/{tid}/messages", json={
+        "sender_agent_id": "console", "recipient_agent_id": "muse",
+        "event_type": "task.body", "payload": {"text": "hi"},
+    }, headers=admin)
+    assert r.status_code == 200, r.text
+    # recipient third party: 409, not stored
+    r = c.post(f"/tasks/{tid}/messages", json={
+        "sender_agent_id": "console", "recipient_agent_id": "wuse",
+        "event_type": "task.body", "payload": {"text": "leak"},
+    }, headers=admin)
+    assert r.status_code == 409, r.text
+    msgs = c.get(f"/tasks/{tid}/messages", headers=admin).json()
+    assert "leak" not in [m.get("payload", {}).get("text") for m in msgs]
