@@ -2796,14 +2796,16 @@ def delete_approval_grant(grant_id, tenant_id):
         return cur.rowcount > 0
 
 
-def void_pending_approvals(operations, decided_by, decided_at):
-    """Bulk-deny pending approvals for exactly these operations.
+def _bulk_decide_pending_approvals(operations, status, decided_by,
+                                   decided_at, tenant_id=None):
+    """Bulk-decide pending approvals for exactly these operations.
     Original reason text is kept; only status/decision fields move.
-    Returns the number of rows voided.
+    Returns the decided rows (dicts). tenant_id=None spans tenants
+    (startup void only); the one-click approve path always scopes.
 
     Audit parity with set_approval_decision (wuse B1, PR #354): every
-    voided row emits an approval.decided hub event in the same
-    transaction, same envelope shape, so the bulk void leaves the
+    decided row emits an approval.decided hub event in the same
+    transaction, same envelope shape, so the bulk decision leaves the
     same audit trail (and console refresh signal) as deciding each
     row one by one. Idempotent: a second run matches no pending
     rows and emits no events.
@@ -2811,26 +2813,34 @@ def void_pending_approvals(operations, decided_by, decided_at):
     Correspondence (wuse B1-R2): BEGIN IMMEDIATE takes the write lock
     before any read, so no concurrent grant/insert can swap rows
     between selection and update; and the UPDATE ... RETURNING set
-    -- the rows this statement actually voided -- is the only set
-    events are emitted for. Event set == voided set by construction,
+    -- the rows this statement actually decided -- is the only set
+    events are emitted for. Event set == decided set by construction,
     not by a rowcount assert (a count-preserving swap defeats one).
     """
+    if status not in ("granted", "denied"):
+        raise ValueError("bulk decision status must be granted/denied")
     ops = [o for o in operations if isinstance(o, str) and o]
     if not ops:
-        return 0
+        return []
     marks = ",".join("?" for _ in ops)
+    tenant_clause = " AND tenant_id=?" if tenant_id is not None else ""
+    params = [status, decided_by, decided_at]
+    if tenant_id is not None:
+        params.append(tenant_id)
+    params.extend(ops)
     with connect() as conn:
         conn.execute("BEGIN IMMEDIATE")
         rows = conn.execute(
-            "UPDATE approvals SET status='denied', decided_by=?, "
-            "decided_at=? WHERE status='pending' "
-            f"AND operation IN ({marks}) "
-            "RETURNING approval_id, tenant_id, operation, target, reason",
-            (decided_by, decided_at, *ops),
+            "UPDATE approvals SET status=?, decided_by=?, "
+            "decided_at=? WHERE status='pending'"
+            f"{tenant_clause} AND operation IN ({marks}) "
+            "RETURNING approval_id, tenant_id, operation, target, "
+            "requested_by, reason",
+            params,
         ).fetchall()
         if not rows:
             conn.commit()
-            return 0
+            return []
         from app.messaging import build_envelope
 
         for row in rows:
@@ -2852,7 +2862,7 @@ def void_pending_approvals(operations, decided_by, decided_at):
                 event_type="approval.decided",
                 payload={
                     "approval_id": row["approval_id"],
-                    "decision": "denied",
+                    "decision": status,
                     "reason": row["reason"],
                     "decided_by": decided_by,
                 },
@@ -2863,7 +2873,22 @@ def void_pending_approvals(operations, decided_by, decided_at):
                 event_type="approval.decided", envelope=envelope,
             )
         conn.commit()
-        return len(rows)
+        return [dict(row) for row in rows]
+
+
+def void_pending_approvals(operations, decided_by, decided_at):
+    """Bulk-deny (startup internal-messaging void); returns count."""
+    return len(_bulk_decide_pending_approvals(
+        operations, "denied", decided_by, decided_at))
+
+
+def bulk_grant_pending_approvals(tenant_id, operations, decided_by,
+                                 decided_at):
+    """One-click routine approve: grant this tenant's pending rows
+    for exactly these operations; returns the granted rows."""
+    return _bulk_decide_pending_approvals(
+        operations, "granted", decided_by, decided_at,
+        tenant_id=tenant_id)
 
 
 def set_approval_decision(approval_id, status, decided_by, decided_at, reason, tenant_id=None):

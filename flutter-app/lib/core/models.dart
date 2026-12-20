@@ -2593,6 +2593,20 @@ class FleetTask {
   final String goal;
   final String blocker;
 
+  /// 主人本人能验收这张待审卡: dispatcher/reviewer 是 user/owner,
+  /// 或旧卡两者皆空 (Board._can_close 同口径); 主人是执行者时不能
+  /// 自验。验收人是别人的卡不进一键验收, 界面明示等谁。
+  bool get ownerCanReview {
+    if (status != 'in_review') return false;
+    String norm(String? v) => (v ?? '').trim().toLowerCase();
+    const Set<String> ownerRoles = <String>{'user', 'owner', '主人'};
+    if (ownerRoles.contains(norm(holder))) return false;
+    final String d = norm(dispatcher);
+    final String r = norm(reviewer);
+    if (d.isEmpty && r.isEmpty) return true;
+    return ownerRoles.contains(d) || ownerRoles.contains(r);
+  }
+
   factory FleetTask.fromJson(Map<String, dynamic> json) {
     final Map<String, dynamic> snapshot = asJsonMap(json['snapshot']);
     return FleetTask(

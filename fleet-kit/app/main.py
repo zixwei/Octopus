@@ -4144,6 +4144,49 @@ def _decide_approval_route(approval_id: str, body: ApprovalDecisionBody,
     return updated
 
 
+@app.post("/approvals/approve-all-routine")
+def approve_all_routine_approvals(auth=Depends(require_task_auth)):
+    """One-click approve of routine pending approvals (decision
+    inbox, docs/decision-inbox-one-click-approval.md). Tenant key
+    only -- never an agent, never the operator. One request grants
+    the whole routine backlog in one transaction (the client loop
+    it replaces crawled at 38/392 through the tunnel); action
+    cards, budget, workflow and blacklist rows stay pending for
+    individual review. Per-row approval.decided events are emitted
+    in the same transaction; one summary audit entry binds the
+    granted id set by hash."""
+    if auth.get("auth_kind") != "tenant":
+        raise HTTPException(status_code=403, detail="tenant_key_required")
+    tenant_id = auth["tenant_id"]
+    result = approvals_service.approve_all_routine(tenant_id, tenant_id)
+    rows = result["rows"]
+    if rows:
+        import hashlib
+        from collections import Counter
+        ids = sorted(r["approval_id"] for r in rows)
+        audit.record(
+            tenant_id,
+            "approval.grant_all_routine",
+            tenant_id,
+            {
+                "tenant_id": tenant_id,
+                "approved": len(rows),
+                "operations": dict(Counter(r["operation"] for r in rows)),
+                "approval_ids_sha256": hashlib.sha256(
+                    "\n".join(ids).encode()).hexdigest(),
+                # Full id set when it fits a sane audit entry; larger
+                # batches reconstruct from per-row approval.decided
+                # events, bound by the hash above.
+                "approval_ids": ids if len(ids) <= 1000 else [],
+                "approval_ids_truncated": len(ids) > 1000,
+                "remaining_pending": result["remaining_pending"],
+                "principal": audit.principal(auth),
+            },
+        )
+    return {"approved": result["approved"],
+            "remaining_pending": result["remaining_pending"]}
+
+
 @app.post("/approvals/{approval_id}/approve")
 def approve_approval(
     approval_id: str, body: ApprovalDecisionBody, auth=Depends(require_task_auth)

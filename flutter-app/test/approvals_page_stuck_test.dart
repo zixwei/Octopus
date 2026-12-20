@@ -105,6 +105,12 @@ class _ScriptedClient extends ApiClient {
   int denyCalls = 0;
   int alwaysAllowCalls = 0;
   int revokeCalls = 0;
+  int bulkCalls = 0;
+  int bulkApproved = 0;
+  int bulkRemaining = 0;
+  ApiException? bulkError;
+  FleetBoard fleetBoard = FleetBoard.empty;
+  final List<String> reviewedTaskIds = <String>[];
 
   @override
   Future<List<Approval>> listApprovals({String? status, int limit = 200, int offset = 0}) {
@@ -166,6 +172,31 @@ class _ScriptedClient extends ApiClient {
   Future<Approval> alwaysAllowApproval(String approvalId) {
     alwaysAllowCalls++;
     return onAlwaysAllow!(approvalId);
+  }
+
+  @override
+  Future<Map<String, dynamic>> approveAllRoutineApprovals() async {
+    bulkCalls++;
+    if (bulkError != null) throw bulkError!;
+    return <String, dynamic>{
+      'approved': bulkApproved,
+      'remaining_pending': bulkRemaining,
+    };
+  }
+
+  @override
+  Future<FleetBoard> getFleetBoard() async => fleetBoard;
+
+  @override
+  Future<Map<String, dynamic>> reviewFleetTask(
+      String taskId, bool accept) async {
+    reviewedTaskIds.add(taskId);
+    fleetBoard = FleetBoard(
+      tasks: fleetBoard.tasks
+          .where((FleetTask t) => t.taskId != taskId)
+          .toList(),
+    );
+    return <String, dynamic>{'task_id': taskId, 'status': 'done'};
   }
 
   @override
@@ -405,7 +436,7 @@ void main() {
   testWidgets('代次守卫: 旧 reload 后到不覆盖新结果',
       (WidgetTester tester) async {
     final _ScriptedClient client = _ScriptedClient();
-    client.onApprove = (String id) async => _ap(id, 'granted');
+    client.bulkApproved = 2;
     await tester.pumpWidget(_wrap(client));
     await tester.pump();
     client.approvalCalls.single
@@ -514,7 +545,7 @@ void main() {
 
   testWidgets('一键批准: 全部成功后按钮消失', (WidgetTester tester) async {
     final _ScriptedClient client = _ScriptedClient();
-    client.onApprove = (String id) async => _ap(id, 'granted');
+    client.bulkApproved = 2;
     await tester.pumpWidget(_wrap(client));
     await tester.pump();
     client.approvalCalls.single
@@ -527,7 +558,9 @@ void main() {
     await tester.tap(find.text('一键批准 (2)'));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 300));
-    expect(client.approveCalls, 2);
+    // 服务端一请求批量, 不再逐条 POST。
+    expect(client.bulkCalls, 1);
+    expect(client.approveCalls, 0);
     expect(find.text('批准'), findsNothing);
     expect(find.textContaining('已批准 2 项'), findsOneWidget);
     if (client.approvalCalls.length > 1 &&
@@ -541,8 +574,11 @@ void main() {
     await tester.pump();
   });
 
-  testWidgets('一键批准: 部分失败保留卡片并如实报', (WidgetTester tester) async {
+  testWidgets('一键批准: 老Hub404回退逐条, 部分失败保留卡片并如实报',
+      (WidgetTester tester) async {
     final _ScriptedClient client = _ScriptedClient();
+    client.bulkError =
+        const ApiException(statusCode: 404, message: 'not found');
     client.onApprove = (String id) async {
       if (id == 'ap-2') throw ApiException.network();
       return _ap(id, 'granted');
@@ -629,11 +665,8 @@ void main() {
   // B1 variant 1: routine + action card -> bulk counts 1, card untouched.
   testWidgets('一键批准 B1: 操作卡不进批量', (WidgetTester tester) async {
     final _ScriptedClient client = _ScriptedClient();
-    final List<String> approved = <String>[];
-    client.onApprove = (String id) async {
-      approved.add(id);
-      return _ap(id, 'granted');
-    };
+    client.bulkApproved = 1;
+    client.bulkRemaining = 1;
     await tester.pumpWidget(_wrap(client));
     await tester.pump();
     client.approvalCalls.single.complete(<Approval>[
@@ -649,7 +682,8 @@ void main() {
     await tester.tap(find.text('一键批准 (1)'));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 300));
-    expect(approved, <String>['ap-1']);
+    expect(client.bulkCalls, 1);
+    expect(client.approveCalls, 0);
     // Action card still pending with its own approve button.
     expect(find.text('批准'), findsOneWidget);
     expect(find.textContaining('一键批准 ('), findsNothing);
@@ -687,7 +721,7 @@ void main() {
   // B1 variant 3: legit baseline, 3 routine ops all bulk-approved.
   testWidgets('一键批准 B1: 三例行全批', (WidgetTester tester) async {
     final _ScriptedClient client = _ScriptedClient();
-    client.onApprove = (String id) async => _ap(id, 'granted');
+    client.bulkApproved = 3;
     await tester.pumpWidget(_wrap(client));
     await tester.pump();
     client.approvalCalls.single.complete(<Approval>[
@@ -702,7 +736,8 @@ void main() {
     await tester.tap(find.text('一键批准 (3)'));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 300));
-    expect(client.approveCalls, 3);
+    expect(client.bulkCalls, 1);
+    expect(client.approveCalls, 0);
     expect(find.textContaining('已批准 3 项'), findsOneWidget);
     if (client.approvalCalls.length > 1 &&
         !client.approvalCalls[1].isCompleted) {
@@ -722,6 +757,8 @@ void main() {
   testWidgets('一键批准 B1: 部分失败不碰R-01', (WidgetTester tester) async {
     final _ScriptedClient client = _ScriptedClient();
     final List<String> approved = <String>[];
+    client.bulkError =
+        const ApiException(statusCode: 404, message: 'not found');
     client.onApprove = (String id) async {
       approved.add(id);
       if (id == 'ap-2') throw ApiException.network();
@@ -774,5 +811,51 @@ void main() {
     await tester.pump(const Duration(milliseconds: 100));
     expect(find.textContaining('一键批准 ('), findsNothing);
     expect(client.approveCalls, 0);
+  });
+
+  testWidgets('决策收件箱: 任务待审同屏, 一键验收只收主人卡',
+      (WidgetTester tester) async {
+    final _ScriptedClient client = _ScriptedClient();
+    client.fleetBoard = const FleetBoard(tasks: <FleetTask>[
+      FleetTask(
+        taskId: 'cw-mine',
+        title: '主人验收的卡',
+        status: 'in_review',
+        dispatcher: 'wuse',
+        reviewer: 'user',
+        holder: 'xuse',
+      ),
+      FleetTask(
+        taskId: 'cw-theirs',
+        title: '别人验收的卡',
+        status: 'in_review',
+        dispatcher: 'wuse',
+        reviewer: 'antigravity',
+        holder: 'xuse',
+      ),
+    ]);
+    await tester.pumpWidget(_wrap(client));
+    await tester.pump();
+    client.approvalCalls.single.complete(<Approval>[]);
+    await tester.pump();
+    client.agentCalls.single.complete(<Agent>[]);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(find.text('任务验收待审 (2)'), findsOneWidget);
+    expect(find.text('一键验收 (1)'), findsOneWidget);
+    expect(find.text('等 antigravity 验收'), findsOneWidget);
+    // 只有主人卡有验收按钮。
+    expect(find.text('验收通过'), findsOneWidget);
+
+    await tester.tap(find.text('一键验收 (1)'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.text('全部验收通过'), findsOneWidget);
+    expect(find.textContaining('主人验收的卡'), findsWidgets);
+    await tester.tap(find.text('全部验收通过'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(client.reviewedTaskIds, <String>['cw-mine']);
+    expect(find.textContaining('已验收 1 张'), findsOneWidget);
   });
 }
