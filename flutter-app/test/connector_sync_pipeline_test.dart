@@ -905,6 +905,22 @@ void main() {
       );
       expect(has(r, WriteActionKind.clearTombstone), isTrue);
       expect(has(r, WriteActionKind.deleteLocal), isFalse);
+      // fold 执行后 kind=real (服务端救回, vault 端到端测试钉):
+      // 次轮 pair 已知 real, 本机轮换走 A7 正常 Push, 不重复 Clear。
+      final rescued = adjudicate(
+        mk(
+          local: mkLocal(fp: 'fp-new', baseline: 'fp-cloud'),
+          cloud: mkCloud(fp: 'fp-cloud', stamp: 100),
+          pair: waterPair(99),
+        ),
+      );
+      expect(has(rescued, WriteActionKind.pushCredential), isTrue);
+      expect(
+        rescued.firstOfKind(WriteActionKind.pushCredential)!.pushSource,
+        PushSource.a7a8Recovery,
+      );
+      expect(has(rescued, WriteActionKind.clearTombstone), isFalse);
+      expect(has(rescued, WriteActionKind.deleteLocal), isFalse);
       // Push 失败登记 observed=null 后次轮仍未知: 清意图降级不判死, 重新显式保存救回。
       final next = adjudicate(
         mk(

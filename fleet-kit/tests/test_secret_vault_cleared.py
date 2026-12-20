@@ -436,3 +436,89 @@ def test_concurrent_fold_vs_tombstone_put(client):
             # strictly above the folded waterline.
             assert _fields(client, tomb)["tomb_stamp"] > \
                 cleared_fields["cleared_stamp"]
+
+
+def test_fence_rescue_delete_tombstone_converts_to_real(client):
+    # Cell 9 end-to-end (server half): legacy credential fenced by
+    # backfill, explicit re-save pushes credential stamp at/above
+    # the fence, pipeline ClearTombstone = DELETE tombstone with
+    # no tombstone row. Fold must convert fence -> real at the
+    # same stamp (eff unchanged), not 404 forever.
+    _plant(CRED, _cred_value())
+    _names(client)  # backfill fences the legacy credential
+    fence = _fields(client, CLEARED)
+    assert fence["cleared_kind"] == "migrationFence"
+    fence_stamp = fence["cleared_stamp"]
+    # Explicit re-save (A2 Push): credential updated_at >= fence.
+    assert _put(client, CRED, _cred_value()).status_code == 200
+    pair = _fields(client, CRED)
+    assert pair["cred_stamp"] >= fence_stamp
+    assert pair["cleared_kind"] == "migrationFence"
+    # ClearTombstone with tombstone absent: rescue fold succeeds.
+    r = client.delete(f"/secrets/{TOMB}", headers=TENANT)
+    assert r.status_code == 200, r.text
+    cleared = _fields(client, CLEARED)
+    assert cleared["cleared_stamp"] == fence_stamp
+    assert cleared["cleared_kind"] == "real"
+    pair = _fields(client, CRED)
+    assert pair["cleared_kind"] == "real"
+    assert pair["pair_known"] is True
+    # Converged: repeat Clear keeps the 404 contract, real stays.
+    assert client.delete(f"/secrets/{TOMB}",
+                         headers=TENANT).status_code == 404
+    assert _fields(client, CLEARED)["cleared_kind"] == "real"
+
+
+def test_fence_not_rescued_when_credential_older_than_fence(client):
+    # Fence stamp ahead of the credential: no rescue, DELETE keeps
+    # 404 and the fence is preserved (auto-sync stays fail-closed
+    # until an explicit re-save actually lands above the fence).
+    _put(client, CRED, _cred_value())
+    future = int(time.time() * 1000) + 10 ** 9
+    _put(client, CLEARED, {"cleared_stamp": future,
+                           "cleared_kind": "migrationFence"})
+    assert client.delete(f"/secrets/{TOMB}",
+                         headers=TENANT).status_code == 404
+    cleared = _fields(client, CLEARED)
+    assert cleared["cleared_stamp"] == future
+    assert cleared["cleared_kind"] == "migrationFence"
+    # PUT deleted=false with no asserted stamp also must not
+    # upgrade a fence the credential has not caught up to.
+    r = _put(client, TOMB, {"deleted": False})
+    assert r.status_code == 200, r.text
+    assert _fields(client, CLEARED)["cleared_kind"] == "migrationFence"
+
+
+def test_fence_rescue_put_deleted_false_and_real_never_regresses(client):
+    _put(client, CRED, _cred_value())
+    _put(client, CLEARED, {"cleared_stamp": 4242,
+                           "cleared_kind": "migrationFence",
+                           "label": "acct1"})
+    # Fold PUT (deleted=false, no incoming stamp) rescues too:
+    # credential stamp (now) >= fence stamp.
+    r = _put(client, TOMB, {"deleted": False})
+    assert r.status_code == 200, r.text
+    cleared = _fields(client, CLEARED)
+    assert cleared["cleared_stamp"] == 4242
+    assert cleared["cleared_kind"] == "real"
+    # Real never regresses to fence, even at a higher stamp.
+    r = _put(client, CLEARED, {"cleared_stamp": 9999,
+                               "cleared_kind": "migrationFence"})
+    assert r.status_code == 409, r.text
+    assert _fields(client, CLEARED)["cleared_kind"] == "real"
+
+
+def test_fence_with_tombstone_present_folds_to_real(client):
+    # L4: fence + tombstone coexist; DELETE hits the present
+    # tombstone and folds to real at the tombstone stamp.
+    _put(client, CRED, _cred_value())
+    _put(client, CLEARED, {"cleared_stamp": 4242,
+                           "cleared_kind": "migrationFence"})
+    _put(client, TOMB, {"deleted": True, "label": "acct1"})
+    tomb_stamp = _fields(client, TOMB)["tomb_stamp"]
+    assert tomb_stamp > 4242
+    r = client.delete(f"/secrets/{TOMB}", headers=TENANT)
+    assert r.status_code == 200, r.text
+    cleared = _fields(client, CLEARED)
+    assert cleared["cleared_stamp"] == tomb_stamp
+    assert cleared["cleared_kind"] == "real"

@@ -97,12 +97,12 @@ attempt7 PASS (review 6426650487 绑头 `9fdd2347`, CI exact-head 全绿), 无�
 
 ### C1 证据门槛硬化为流程闸 (合入检查项, 缺一 M1-1b 未落地)
 
-下列四件列为硬化 PR 合入检查项; **缺任一件, M1-1b 状态回退"未落地", 不得宣称消失格闭合** (本草稿阶段四件均未附, 状态明示: **M1-1b 未落地, 待硬化证据**)。
+下列四件列为硬化 PR 合入检查项; **缺任一件, M1-1b 状态回退"未落地", 不得宣称消失格闭合**。四件证据见 §7.7, 状态: **M1-1b 已落地** (与 §7.7 C1 PASS 行一致)。
 
-- [] C1-a 写层单调 + fold 原子性强制证据, 或版本 fence 证据 (二选一): (a) 写层/服务端拒绝 clearedStamp 减小/回 null/clearedKind real 回退 migrationFence 并记计数, fold 单次原子写 `{tombStamp: null, clearedStamp: max(旧, 被清戳), clearedKind: real}`, 旧版裸删现戳写在写层被 fold 化或拒绝; 或 (b) 低于 v1.4 客户端不得再写该详情的 fence 生效证据。
-- [] C1-b 详情墓碑对读证据: 一次详情读返回 (凭据存在性 + fp + 墓碑对), 水位同路可重读, 原子对读或 cleared->tomb->cleared 三明治校验。
-- [] C1-c grep 全仓唯一 null 写点证据: 使 tombStamp 变 null 的写只有 fold 一处 (命令草稿 §6.3)。
-- [] C1-d 上列三件齐后才可在对照中写"M1-1b 已落地"; 未齐时对照头与 PR 正文保留"M1-1b 未落地"字样。
+- [x] C1-a 写层单调 + fold 原子性强制证据, 或版本 fence 证据 (二选一): (a) 写层/服务端拒绝 clearedStamp 减小/回 null/clearedKind real 回退 migrationFence 并记计数, fold 单次原子写 `{tombStamp: null, clearedStamp: max(旧, 被清戳), clearedKind: real}`, 旧版裸删现戳写在写层被 fold 化或拒绝; 或 (b) 低于 v1.4 客户端不得再写该详情的 fence 生效证据。
+- [x] C1-b 详情墓碑对读证据: 一次详情读返回 (凭据存在性 + fp + 墓碑对), 水位同路可重读, 原子对读或 cleared->tomb->cleared 三明治校验。
+- [x] C1-c grep 全仓唯一 null 写点证据: 使 tombStamp 变 null 的写只有 fold 一处 (命令草稿 §6.3)。
+- [x] C1-d 上列三件齐后才可在对照中写"M1-1b 已落地"; 未齐时对照头与 PR 正文保留"M1-1b 未落地"字样。
 
 ### C2 A5 判定式加限定 (v1.4.1 一行 diff, 随硬化对照附上, wuse 读回核实, 不另开复核轮)
 
@@ -117,30 +117,30 @@ v1.4 原句 (7886978874 A5 墓碑核段首句) 与 v1.4.1 替换行:
 
 ### C3 矩阵补钉 (三项入硬化矩阵断言)
 
-- [] C3-i 显式保存介于他机写戳与清除之间格: observed=T2 (现戳在场登记) -> 清后 eff=T2, 不误杀, Push 恢复/强制推照常。断言实际名见 §7.7 C3(i)
-- [] C3-ii 格 11 压制分支补前提 `eff > credStamp`: 格 11 (现戳 null 水位 T2 real, cloud 空, 无意图) 断言须写明前提; cloud 空时 credStamp 不存在, 前提按"无凭据戳可胜水位"读, 与格 12 (cloud 非空 T2 > credStamp 压制 / credStamp >= eff 保留格 fold) 分开断言, 不得把格 11 写成无条件压制。断言实际名见 §7.7 C3(ii)
-- [] C3-iii A2 重跑路径钉死"重跑重采快照重登记 observed": (vii)/本机谓词否决后 A2 登记 observed=快照 eff 后重跑, 重跑轮重采全份快照并以新快照 eff 重登记口径裁决 (快照滞后显式保存自救路径), 受 M1-3 复核与 (iii) 例外格约束。断言实际名见 §7.7 C3(iii)
+- [x] C3-i 显式保存介于他机写戳与清除之间格: observed=T2 (现戳在场登记) -> 清后 eff=T2, 不误杀, Push 恢复/强制推照常。断言实际名见 §7.7 C3(i)
+- [x] C3-ii 格 11 压制分支补前提 `eff > credStamp`: 格 11 (现戳 null 水位 T2 real, cloud 空, 无意图) 断言须写明前提; cloud 空时 credStamp 不存在, 前提按"无凭据戳可胜水位"读, 与格 12 (cloud 非空 T2 > credStamp 压制 / credStamp >= eff 保留格 fold) 分开断言, 不得把格 11 写成无条件压制。断言实际名见 §7.7 C3(ii)
+- [x] C3-iii A2 重跑路径钉死"重跑重采快照重登记 observed": (vii)/本机谓词否决后 A2 登记 observed=快照 eff 后重跑, 重跑轮重采全份快照并以新快照 eff 重登记口径裁决 (快照滞后显式保存自救路径), 受 M1-3 复核与 (iii) 例外格约束。断言实际名见 §7.7 C3(iii)
 
 ### C4 backfill 落地断言
 
-- [] C4-a backfill CAS/串行化证据: 一次性服务端 backfill 与并发 fold 竞争时后到者读到对方结果再 fold/max, 水位只升不降。
-- [] C4-b "fence 不覆盖 real"实现核对: 现戳为空置 `(backfillStamp, migrationFence)`, 已 real 水位不被 fence 覆盖; backfillStamp 服务端同域生成且严格大于 backfill 前一切既有戳。
-- [] C4-c "非空戳记录 backfill 写值与 fold 重合"实现核对: 现戳非空置 `clearedStamp=现戳, clearedKind=real`, eff 不变, 与 fold 输出重合 (幂等)。
-- [] C4-d backfill 前 pending repush 一次性过期 + explicit 重存救回格 (格 9 救回格: observed=backfillStamp 后 Push 恢复, fold 后 kind=real) 计数可见。
+- [x] C4-a backfill CAS/串行化证据: 一次性服务端 backfill 与并发 fold 竞争时后到者读到对方结果再 fold/max, 水位只升不降。
+- [x] C4-b "fence 不覆盖 real"实现核对: 现戳为空置 `(backfillStamp, migrationFence)`, 已 real 水位不被 fence 覆盖; backfillStamp 服务端同域生成且严格大于 backfill 前一切既有戳。
+- [x] C4-c "非空戳记录 backfill 写值与 fold 重合"实现核对: 现戳非空置 `clearedStamp=现戳, clearedKind=real`, eff 不变, 与 fold 输出重合 (幂等)。
+- [x] C4-d backfill 前 pending repush 一次性过期 + explicit 重存救回格 (格 9 救回格: observed=backfillStamp 后 Push 恢复, fold 后 kind=real) 计数可见。
 
 ### 次要两项 (不阻断, 入硬化矩阵)
 
-- [] 格 9 A5 分支按 cloud 空/非空拆格断言: cloud 空未知格 (清意图+降级 tombstoneAmbiguous+计数, 零 Push, 不 DeleteLocal) 与 cloud 非空未知格 (同守卫, 不判未过期, 零 Push, 不 DeleteLocal, 不动云凭据) 分开断言。
-- [] 未知格特定覆盖注明: A5 段"过期处置 cloud 空时 DeleteLocal + 不展示"与 fence 未知格"不 DeleteLocal"冲突时, **以未知格为特定覆盖** (未知格不 DeleteLocal 优先), 硬化对照与代码注释均须注明此覆盖关系, 矩阵以拆格断言钉死。
+- [x] 格 9 A5 分支按 cloud 空/非空拆格断言: cloud 空未知格 (清意图+降级 tombstoneAmbiguous+计数, 零 Push, 不 DeleteLocal) 与 cloud 非空未知格 (同守卫, 不判未过期, 零 Push, 不 DeleteLocal, 不动云凭据) 分开断言。
+- [x] 未知格特定覆盖注明: A5 段"过期处置 cloud 空时 DeleteLocal + 不展示"与 fence 未知格"不 DeleteLocal"冲突时, **以未知格为特定覆盖** (未知格不 DeleteLocal 优先), 硬化对照与代码注释均须注明此覆盖关系, 矩阵以拆格断言钉死。
 
 ## 5. 门槛四件清单 (缺一按 B-TEST 阻断不进重审)
 
 | # | 门槛件 | 内容口径 | 证据填空位 |
 |---|---|---|---|
-| 1 | 上轮全变体自跑 | attempt1-6 全部变体 (P1-P10/A18/R3 P1-P5/R4 平局与交错/R5 C1 与等戳/R6 两族) + attempt7 R6-1/R6-2 在硬化头以新管线矩阵自跑, 含目录测试全套与合法基线误拦/合法重连存活计数 | |
-| 2 | 独立留出集 | 生成器种子预声明, 维度组合留出 (如 intent x explicit x 等戳三维交叉, 及 v1.4 格 1-12 兄弟组合) 不进开发矩阵, 只在对照报数; 留出集与开发矩阵同源抄表不算独立 | |
-| 3 | 删表/改表回归证明 | P4/P5 裁决代码删除清单 (`_flushPendingDeletes`/`repushIfReconnected`/门内平局比较/补推分支/legacyPush 墙钟路径) + I1 grep 证据 (§6); 无表可删处明示单管线声明 | |
-| 4 | 根层管线不变量 | I1-I16 逐条声明 + 矩阵断言对应 (单管线/纯函数/基线只进不退/不回滚/意图不丢不误杀/删除传播/意图唯一/平局单一/失败与真空分开/身份不串台/两轮收敛/性能界/陈旧意图过期/上下文不刷新/explicit 出处/Push 执行门, 含 v1.4 eff 口径与 C2 限定) | |
+| 1 | 上轮全变体自跑 | attempt1-6 全部变体 (P1-P10/A18/R3 P1-P5/R4 平局与交错/R5 C1 与等戳/R6 两族) + attempt7 R6-1/R6-2 在硬化头以新管线矩阵自跑, 含目录测试全套与合法基线误拦/合法重连存活计数 |§7.1 逐行 + exact-head CI |
+| 2 | 独立留出集 | 生成器种子预声明, 维度组合留出 (如 intent x explicit x 等戳三维交叉, 及 v1.4 格 1-12 兄弟组合) 不进开发矩阵, 只在对照报数; 留出集与开发矩阵同源抄表不算独立 |§7.4 seed35320 |
+| 3 | 删表/改表回归证明 | P4/P5 裁决代码删除清单 (`_flushPendingDeletes`/`repushIfReconnected`/门内平局比较/补推分支/legacyPush 墙钟路径) + I1 grep 证据 (§6); 无表可删处明示单管线声明 |§7.5 grep 原始输出 |
+| 4 | 根层管线不变量 | I1-I16 逐条声明 + 矩阵断言对应 (单管线/纯函数/基线只进不退/不回滚/意图不丢不误杀/删除传播/意图唯一/平局单一/失败与真空分开/身份不串台/两轮收敛/性能界/陈旧意图过期/上下文不刷新/explicit 出处/Push 执行门, 含 v1.4 eff 口径与 C2 限定) |§7.6 I1-I16 |
 
 真机: UNKNOWN。
 
@@ -267,7 +267,7 @@ grep -rn "effTombStamp\s*=" flutter-app/lib fleet-kit/app --include='*.dart' --i
 
 ### 7.4 E4 门槛四件(2) 独立留出集
 
-种子预声明: **35320**, 生成规则 LCG `state=(state*1103515245+12345)&0x7fffffff`, 取 `(state>>16)%n` (低位相关, 首跑计数为零已修正并披露), 对照评论先于本头推头声明, 结果后不改种子/不变量。维度全表: intent{none,delete,repushRecovery,repushExplicitSave} x explicit{none,save,disconnect} x stampRel{eff<observed,eff=observed,eff>observed,observedNull} x pair{knownEmpty,tomb,water,absent,fence} x cloud{present,empty} x cloudOk{true,false}, LCG 抽样 240 兄弟组合。独立性: 独立文件 `flutter-app/test/connector_sync_pipeline_holdout_test.dart`, 不 import 开发矩阵助手/期望表, 期望只由不变量 (cloudOk=false 零云写 / 未知对零 Push, 非 delete 意图不 DeleteLocal (C2 管 A5/A8, A3 delete 为用户意图) / eff>observed 零 Push) + 正向两例 (knownEmpty Push, explicitSave eff<=observed Push) + 等戳凭据胜推出; 组合为生成抽样, 非开发矩阵逐格命名组合抄表。逐例行: holdout seed35320 generated invariants (240 cases) :15; holdout positive: knownEmpty cloud empty local pushes :123; holdout positive: explicitSave repush eff<=observed pushes :137; holdout equal stamp credential wins, eff+1 suppresses :159。结果: 本头 CI 补证绑 exact head (父头无此文件, 不宣称父头 PASS)。
+种子预声明: **35320**, 生成规则 LCG `state=(state*1103515245+12345)&0x7fffffff`, 取 `(state>>16)%n` (低位相关, 首跑计数为零已修正并披露), 对照评论先于本头推头声明, 结果后不改种子/不变量。维度全表: intent{none,delete,repushRecovery,repushExplicitSave} x explicit{none,save,disconnect} x stampRel{eff<observed,eff=observed,eff>observed,observedNull} x pair{knownEmpty,tomb,water,absent,fence} x cloud{present,empty} x cloudOk{true,false}, LCG 抽样 240 兄弟组合。独立性: 独立文件 `flutter-app/test/connector_sync_pipeline_holdout_test.dart`, 不 import 开发矩阵助手/期望表, 期望只由不变量 (cloudOk=false 零云写 / 未知对零 Push, 非 delete 意图不 DeleteLocal (C2 管 A5/A8, A3 delete 为用户意图) / eff>observed 零 Push) + 正向两例 (knownEmpty Push, explicitSave eff<=observed Push) + 等戳凭据胜推出; 组合为生成抽样, 非开发矩阵逐格命名组合抄表。逐例行: holdout seed35320 generated invariants (240 cases) :15; holdout positive: knownEmpty cloud empty local pushes :126; holdout positive: explicitSave repush eff<=observed pushes :140; holdout equal stamp credential wins, eff+1 suppresses :162。结果: 本头 CI 补证绑 exact head (父头无此文件, 不宣称父头 PASS)。
 
 ### 7.5 E5 门槛四件(3) 删表/grep 原始输出 (本头实跑, 节选逐命中声明)
 
@@ -320,7 +320,7 @@ G5 删表: grep `_flushPendingDeletes|repushIfReconnected` flutter-app/lib 仅 t
 | C4-a backfill 串行 | test_backfill_fences_legacy_credential; test_concurrent_fold_vs_tombstone_put | test_secret_vault_cleared.py:251,390 | PASS 父头 |
 | C4-b fence 不覆盖 real | test_backfill_idempotent_and_fence_never_overwrites_real | test_secret_vault_cleared.py:292 | PASS 父头 |
 | C4-c 非空戳 fold 重合 | test_backfill_tombstone_real_cell_fold_idempotent | test_secret_vault_cleared.py:273 | PASS 父头 |
-| C4-d 无记录不触发/救回 | test_backfill_not_triggered_without_connector_records; 格9 legacy 救回 connector_sync_pipeline_test.dart:896 | test_secret_vault_cleared.py:322 | PASS 父头 |
+| C4-d 无记录不触发/救回 | test_backfill_not_triggered_without_connector_records; fence 救回端到端 test_fence_rescue_delete_tombstone_converts_to_real + 未救回/PUT fold/并存三格 (test_secret_vault_cleared.py 新增); 格9 次轮 A7 Push 不重复 Clear (connector_sync_pipeline_test.dart 格9) | test_secret_vault_cleared.py:322 + 新增救回四例 | PASS 本头 CI |
 
 ### 7.8 E12 六项行为变更设计条款行
 

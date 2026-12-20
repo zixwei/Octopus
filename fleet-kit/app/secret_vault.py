@@ -160,6 +160,7 @@ NON_SENSITIVE_FIELDS = frozenset({
     # (joined onto the credential detail server-side) so clients
     # can judge effTombStamp without reading any key material.
     "tomb_stamp", "cleared_stamp", "cleared_kind", "pair_known",
+    "cred_stamp",
 })
 _SENSITIVE_MARKERS = (
     "password", "passwd", "pwd", "secret", "token", "api_key",
@@ -876,7 +877,14 @@ def _fold_tombstone(tenant_id, suffix, incoming=None,
     row -- atomically, so no observable state has the tombstone
     gone but the waterline not yet raised. Identity fields are
     preserved across the fold. Returns a result dict, or None when
-    require_tomb and no tombstone row exists (nothing written)."""
+    require_tomb and no tombstone row exists (nothing written) --
+    except the migrationFence rescue (design v1.4 cell 9): with no
+    tombstone row, a fence waterline whose credential row exists
+    with updated_at at/above the fence stamp (explicit re-save
+    pushed after backfill) folds to {same stamp, real} in the same
+    transaction, eff unchanged, so auto-sync unblocks next round.
+    A credential older than the fence never upgrades it."""
+    cred_name = _connector_sibling(suffix, "credential")
     tomb_name = _connector_sibling(suffix, "tombstone")
     cleared_name = _connector_sibling(suffix, "cleared")
     keys = _master_keys()
@@ -888,10 +896,9 @@ def _fold_tombstone(tenant_id, suffix, incoming=None,
 
     def build(rows, meta):
         by_name = {row["name"]: row for row in rows}
+        cred_row = by_name.get(cred_name)
         tomb_row = by_name.get(tomb_name)
         cleared_row = by_name.get(cleared_name)
-        if require_tomb and tomb_row is None:
-            return {"result": None}
         tomb_data = None
         tomb_stamp = None
         if tomb_row is not None:
@@ -902,16 +909,25 @@ def _fold_tombstone(tenant_id, suffix, incoming=None,
         if cleared_row is not None:
             old_stamp, old_kind, cleared_data = _cleared_strict(
                 keys, tenant_id, cleared_row)
+        cred_stamp = (_iso_to_ms(cred_row["updated_at"])
+                      if cred_row is not None else None)
+        fence_rescue = (
+            old_kind == "migrationFence" and old_stamp is not None
+            and cred_stamp is not None and cred_stamp >= old_stamp)
+        if require_tomb and tomb_row is None and not fence_rescue:
+            return {"result": None}
         stamps = [s for s in (old_stamp, tomb_stamp, incoming_stamp)
                   if s is not None]
         cleared_stamp = max(stamps) if stamps else None
         # kind becomes real only when a real tombstone stamp (or a
-        # caller-asserted cleared stamp) is folded in, or was real
-        # already. Carrying a lone migrationFence stamp through a
-        # fold with no tombstone must not upgrade it to real: the
-        # fence only proves ambiguity, real proves a disconnect.
+        # caller-asserted cleared stamp) is folded in, was real
+        # already, or the fence rescue above proves the credential
+        # was re-saved at/above the fence stamp. Carrying a lone
+        # migrationFence stamp through a fold with an older (or no)
+        # credential must not upgrade it to real: the fence only
+        # proves ambiguity, real proves a disconnect/rescue.
         if tomb_stamp is not None or incoming_stamp is not None \
-                or old_kind == "real":
+                or old_kind == "real" or fence_rescue:
             cleared_kind = "real" if cleared_stamp is not None else None
         else:
             cleared_kind = old_kind
@@ -930,7 +946,7 @@ def _fold_tombstone(tenant_id, suffix, incoming=None,
         return plan
 
     result = db.transact_secrets(
-        tenant_id, [tomb_name, cleared_name], build)
+        tenant_id, [cred_name, tomb_name, cleared_name], build)
     if result is not None:
         _counter("fold", tenant_id, tomb_name)
     return result
@@ -1118,11 +1134,14 @@ def _put_connector_credential(tenant_id, name, suffix, value, agent_ids,
     return _metadata_after(tenant_id, name), result["created"]
 
 
-def _pair_fields(tenant_id, tomb_row, cleared_row, keys) -> dict:
+def _pair_fields(tenant_id, tomb_row, cleared_row, keys,
+                 cred_row=None) -> dict:
     """The pair as get_detail echoes it, from one snapshot read.
     pair_known is True iff a valid cleared record exists; a corrupt
     cleared record reads as unknown (fail closed) with a counter,
-    never as known-null."""
+    never as known-null. cred_stamp is the credential row's
+    updated_at in ms (server stamp clients compare against eff);
+    None when no credential row is in the snapshot."""
     tomb_stamp = None
     if tomb_row is not None:
         tomb_data, _ = _parse_stored_object(keys, tenant_id, tomb_row)
@@ -1140,7 +1159,9 @@ def _pair_fields(tenant_id, tomb_row, cleared_row, keys) -> dict:
     return {"tomb_stamp": tomb_stamp,
             "cleared_stamp": cleared_stamp,
             "cleared_kind": cleared_kind,
-            "pair_known": pair_known}
+            "pair_known": pair_known,
+            "cred_stamp": (_iso_to_ms(cred_row["updated_at"])
+                           if cred_row is not None else None)}
 
 
 def put_secret(tenant_id: str, name: str, value: str,
@@ -1211,7 +1232,8 @@ def get_detail(tenant_id: str, name: str) -> dict:
         kind, suffix = parsed
         names = [name,
                  _connector_sibling(suffix, "tombstone"),
-                 _connector_sibling(suffix, "cleared")]
+                 _connector_sibling(suffix, "cleared"),
+                 _connector_sibling(suffix, "credential")]
         rows = {r["name"]: r
                 for r in db.get_secrets_snapshot(tenant_id, names)}
         row = rows.get(name)
@@ -1219,7 +1241,8 @@ def get_detail(tenant_id: str, name: str) -> dict:
             raise VaultError("secret_not_found")
         keys = _master_keys()
         pair = _pair_fields(
-            tenant_id, rows.get(names[1]), rows.get(names[2]), keys)
+            tenant_id, rows.get(names[1]), rows.get(names[2]), keys,
+            cred_row=rows.get(names[3]))
     else:
         row = db.get_secret(tenant_id, name)
         if row is None:
