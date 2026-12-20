@@ -16,7 +16,7 @@ void main() {
     var state = 35320;
     int next(int n) {
       state = (state * 1103515245 + 12345) & 0x7fffffff;
-      return state % n;
+      return (state >> 16) % n; // high bits: low-bit LCG correlates dimensions
     }
 
     var checked = 0;
