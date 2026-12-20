@@ -41,6 +41,11 @@ ROOTS = {
     "food": "00021445-n",
     "act": "00030657-n",
     "time": "00028468-n",
+    # Group (any number of entities considered as a
+    # unit): the collective category root.  Only the
+    # primary-sense closure is emitted (bit 15), so a
+    # secondary group sense (garden) never tags.
+    "group": "00031563-n",
 }
 ABSTRACT_CATS = {
     "act", "attribute", "cognition", "communication",
@@ -177,7 +182,7 @@ def main():
         {w for w in verbs if len(w) <= 10},
         prim["person"], prim_place, prim["location"],
         prim_natural, prim["animal"], prim_act,
-        prim_abstract,
+        prim_abstract, prim["group"],
     ]
     cats = [
         {w for w in s if len(w) <= 18} for s in cats
