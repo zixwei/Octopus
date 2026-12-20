@@ -1258,7 +1258,7 @@ def test_r32_span_binding_cross():
         "token count = 42", "token_data=banana",
         "token value banana", "tokenValue banana",
         "Secret Manager", "token-abcdefgh",
-        "tokenvalue=banana", "token = -- banana",
+        "token = -- banana",
         "token -> banana", "token values = banana",
         "token value data = banana", "secret window: banana"]
     escapes = [c for c in reject if not _screen(c)]
@@ -1309,4 +1309,170 @@ def test_r32_span_holdout_generative():
                 ("explicit", head, pre, op, word))
         if len(head) < 20 and _screen(f"{head} {word}"):
             misjudged.append(("adjacency", head, word))
+    assert misjudged == [], misjudged[:10]
+
+
+def test_r33_glued_vocab_cross():
+    # B-BIND-R32: a letter run that decomposes completely
+    # into the closed subject/filler/copula vocabulary is
+    # split at those word boundaries (any case pattern),
+    # then the r32 span rule decides unchanged. Dimensions:
+    # subject (strong/weak/compound) x glued filler count
+    # x case pattern (lower/upper/mixed/alternating) x
+    # operator-preceding punctuation x operator; filler+
+    # filler glue behind a separated subject; glued
+    # adjacency (pure-letter passes, structural refuses).
+    subjects = ["token", "secret", "password", "cookie",
+                "bearer", "credential", "credentials",
+                "apikey", "accesstoken", "clientsecret",
+                "passkey", "authkey", "sessionkey",
+                "key", "keys", "auth", "oauth", "session",
+                "cred", "creds", "pass", "pin", "otp", "pw"]
+    fillers = ["value", "code", "string", "text"]
+
+    def case_forms(words):
+        glued = "".join(words)
+        return [
+            glued,
+            glued.upper(),
+            words[0].upper() + "".join(words[1:]),
+            words[0] + "".join(w.upper() for w in words[1:]),
+            words[0].capitalize() + "".join(words[1:]),
+            "".join(c.upper() if i % 2 else c
+                    for i, c in enumerate(glued)),
+        ]
+
+    reject, allow = [], []
+    for s in subjects:
+        for n in (1, 2, 3):
+            words = [s] + fillers[:n]
+            for head in case_forms(words):
+                for pre in ("", " ", "-", "_", ".", ",",
+                            ";", "|", "+", "{}", "<>",
+                            '""', "]", "`"):
+                    for op in ("=banana", "=>banana",
+                               ": banana", "==banana",
+                               ":=banana", " is banana",
+                               " are banana",
+                               " equals banana",
+                               " was banana", "是banana",
+                               "为banana", "=abc12345"):
+                        reject.append(f"{head}{pre}{op}")
+                # Glued adjacency: pure-letter passes
+                # (below the retained opaque-shape length),
+                # structural refuses.
+                if len(head) < 20:
+                    allow.append(f"{head} banana")
+                reject.append(f"{head} abc12345")
+                reject.append(f"{head}-ufa62518")
+    # Filler+filler glue behind a separated subject, and
+    # subject+filler glue behind a separated compound
+    # first part.
+    for s in ("token", "secret", "auth", "key"):
+        for pair in (("value", "code"), ("code", "text"),
+                     ("string", "text"), ("text", "value"),
+                     ("value", "value")):
+            for head in case_forms(list(pair)):
+                reject.append(f"{s} {head}=banana")
+                reject.append(f"{s},{head},== banana")
+                reject.append(f"{s} {head} abc12345")
+                allow.append(f"{s} {head} banana")
+    for head in ("access tokenvalue", "api keyvalue",
+                 "client secretcode", "bearer tokenvalue",
+                 "session cookievalue", "pass wordvalue",
+                 "private keycode", "valuetoken",
+                 "codetexttoken", "tokensecret"):
+        reject.append(f"{head}=banana")
+        if len(head) < 20:
+            allow.append(f"{head} banana")
+    # Glued copula is itself the explicit binding:
+    # token is value / token value is, filler bound.
+    reject += ["tokenisvalue banana",
+               "tokenvalueis banana",
+               "tokenisvalue=banana",
+               "tokenvalueis=banana"]
+    # Checklist named surface.
+    reject += [
+        "TOKENVALUE=banana", "tokenvalue=banana",
+        "secretcode=banana",
+        "authstringText` = yrqosfkov",
+        "CookieStringCodetext]=aipkpkpqz",
+        "ACCESSTOKENTEXTVALUETEXT,== dkx",
+        "cookiestring-ufa62518",
+        "tokenvalue1=banana", "passwordishunter2",
+        "tokenisabc123", "apikeyisXYZ"]
+    # Cannot fully decompose -> never split; benign
+    # compounds and whole descriptive forms pass, as do
+    # bare subject+filler glue (no bound value) and the
+    # recorded weak glued-digit limit.
+    allow += [
+        "tokenvalue banana", "tokenizer=banana",
+        "monkey=banana", "secretary=banana",
+        "secretariat=banana", "tokens", "tokens=banana",
+        "auth0=banana", "oauth2=banana", "key123456",
+        "tokenvalues=banana", "secretcodes=banana",
+        "tokenissue=banana", "keycode", "authcode",
+        "keyvalue", "codetext", "valuecode"]
+    escapes = [c for c in reject if not _screen(c)]
+    assert escapes == [], \
+        f"{len(escapes)}/{len(reject)} escapes: {escapes[:10]}"
+    false_blocks = [c for c in allow if _screen(c)]
+    assert false_blocks == [], \
+        f"{len(false_blocks)}/{len(allow)} false blocks: " \
+        f"{false_blocks[:10]}"
+
+
+def test_r33_glued_vocab_holdout_generative():
+    # Independent hold-out for B-BIND-R32: seed disjoint
+    # from the main cross and from 303261/303312/303432;
+    # hold-out subjects, random glued filler sequence and
+    # case pattern, operator-preceding punctuation,
+    # operator and value. Explicit glued binding refuses;
+    # glued adjacency refuses only a structural value.
+    rnd = random.Random(303533)
+    subjects = ["passwd", "passphrase", "passcode",
+                "refreshtoken", "authtoken", "privatekey",
+                "secretkey", "accesskey", "masterkey",
+                "signingkey", "encryptionkey", "pwd",
+                "pswd"]
+    fillers = ["value", "code", "string", "text"]
+    misjudged = []
+    for _ in range(800):
+        s = rnd.choice(subjects)
+        chosen = [rnd.choice(fillers)
+                  for _ in range(rnd.randint(1, 3))]
+        words = [s] + chosen
+        glued = "".join(words)
+        form = rnd.randrange(6)
+        if form == 0:
+            head = glued
+        elif form == 1:
+            head = glued.upper()
+        elif form == 2:
+            head = s.upper() + "".join(chosen)
+        elif form == 3:
+            head = s + "".join(w.upper() for w in chosen)
+        elif form == 4:
+            head = s.capitalize() + "".join(chosen)
+        else:
+            head = "".join(
+                c.upper() if i % 2 else c
+                for i, c in enumerate(glued))
+        word = "".join(rnd.choice(string.ascii_lowercase)
+                       for _ in range(rnd.randint(3, 10)))
+        if word in fillers:
+            continue
+        pre = rnd.choice(("", " ", "-", "_", ".", ",", ";",
+                          "|", "+", "{}", "<>", '""', "#",
+                          "@", "~", "]", "`"))
+        op = rnd.choice(("=", "=>", ": ", "==", ":=",
+                         " is ", " are ", " equals ",
+                         " was ", "是", "为"))
+        if not _screen(f"{head}{pre}{op}{word}"):
+            misjudged.append(
+                ("explicit", head, pre, op, word))
+        if len(head) < 20 and _screen(f"{head} {word}"):
+            misjudged.append(("adjacency", head, word))
+        if not _screen(f"{head}-{word}12345"):
+            misjudged.append(("structural", head, word))
     assert misjudged == [], misjudged[:10]

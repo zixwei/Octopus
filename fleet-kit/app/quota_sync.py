@@ -641,6 +641,55 @@ def _account_ref_format_ok(value):
 
 
 _COPULAS = ("is", "are", "equals", "was", "为", "是")
+# Closed vocabulary for glued case-run segmentation
+# (B-BIND-R32): subjects + filler + word copulas. A letter
+# run is split only when it decomposes completely into
+# vocabulary words; anything else stays one segment.
+_SEGMENT_VOCAB = frozenset(
+    _STRONG_SUBJECTS + _WEAK_SUBJECTS + tuple(_FILLER)
+    + tuple(word for word in _COPULAS if word.isascii()))
+_SEGMENT_VOCAB_MAX = max(len(word) for word in _SEGMENT_VOCAB)
+
+
+@lru_cache(maxsize=4096)
+def _vocab_split(low):
+    """Complete closed-vocabulary decomposition of a
+    lowercase ASCII letter run, or None. Each step takes
+    the longest vocabulary word that still lets the rest
+    decompose completely, so a whole compound subject
+    prefix wins (accesstokenvalue -> accesstoken|value,
+    passkeyvalue -> passkey|value). A run that is itself
+    a subject/filler/copula, starts with a benign
+    compound, contains a digit, or cannot decompose
+    completely (tokenizer, monkey, secretary, tokens)
+    is never split. Bounded word length keeps the scan
+    linear in the run length."""
+    if (not low.isascii() or not low.isalpha()
+            or low in _STRONG_SUBJECTS
+            or low in _WEAK_SUBJECTS
+            or low in _FILLER or low in _COPULAS
+            or low.startswith(_BENIGN_COMPOUNDS)):
+        return None
+    n = len(low)
+    feasible = [False] * (n + 1)
+    feasible[n] = True
+    choice = [0] * n
+    for i in range(n - 1, -1, -1):
+        for length in range(min(_SEGMENT_VOCAB_MAX, n - i),
+                            1, -1):
+            if (low[i:i + length] in _SEGMENT_VOCAB
+                    and feasible[i + length]):
+                feasible[i] = True
+                choice[i] = length
+                break
+    if not feasible[0] or choice[0] == n:
+        return None
+    pieces = []
+    i = 0
+    while i < n:
+        pieces.append(low[i:i + choice[i]])
+        i += choice[i]
+    return tuple(pieces)
 
 
 def _bound_token(raw):
@@ -678,16 +727,41 @@ def _segment_value(seg):
 
 def _spanned_segments(variant, camel):
     """Segments with original spans: (text, start, end).
-    camel=True also splits case boundaries (tokenValue ->
-    token|Value, APIKey -> API|Key) before filler skipping;
-    camel=False splits on separators only, so a mixed-case
-    value token stays whole for the value-shape judgment.
-    The raw span between two segments is variant[end:start]
-    of the neighbours -- separator originals are preserved,
-    never discarded (B-BIND-R31)."""
+    A letter run that decomposes completely into the
+    closed subject/filler/copula vocabulary is split at
+    those word boundaries whatever its case pattern
+    (TOKENVALUE -> TOKEN|VALUE, tokenvalue ->
+    token|value, codetext -> code|text; B-BIND-R32);
+    the pieces keep their original spans, so the span
+    rule below is unchanged. Otherwise camel=True splits
+    case boundaries (tokenValue -> token|Value, APIKey ->
+    API|Key) before filler skipping, with each piece
+    again offered to the vocabulary split
+    (authstringText -> auth|string|Text); camel=False
+    splits on separators only, so a mixed-case value
+    token stays whole for the value-shape judgment. The
+    raw span between two segments is variant[end:start]
+    of the neighbours -- separator originals are
+    preserved, never discarded (B-BIND-R31)."""
     segments = []
+
+    def append_piece(text, start):
+        pieces = _vocab_split(text.lower())
+        if pieces is None:
+            segments.append((text, start, start + len(text)))
+            return
+        offset = start
+        for piece in pieces:
+            segments.append(
+                (variant[offset:offset + len(piece)],
+                 offset, offset + len(piece)))
+            offset += len(piece)
+
     for m in re.finditer(r"[A-Za-z0-9]+", str(variant)):
         run, base = m.group(), m.start()
+        if _vocab_split(run.lower()) is not None:
+            append_piece(run, base)
+            continue
         if not camel:
             segments.append((run, base, m.end()))
             continue
@@ -702,7 +776,7 @@ def _spanned_segments(variant, camel):
                 starts.append(i)
         starts.append(len(run))
         for a, b in zip(starts, starts[1:]):
-            segments.append((run[a:b], base + a, base + b))
+            append_piece(run[a:b], base + a)
     return segments
 
 
@@ -764,9 +838,14 @@ def _segment_binding_hit(variant):
     however the rest reads (token count = 42,
     token_data=banana). Without an operator, adjacency
     refuses only a structural value shape (token value
-    banana passes). Glued strong subject + digit-bearing
-    remainder also binds (password123); a pure-letter glued
-    remainder passes (tokenvalue=banana, known limit)."""
+    banana passes). Glued subject+filler and filler+filler
+    case-runs are vocabulary-split first, so the same rule
+    decides them (TOKENVALUE=banana refuses, tokenvalue
+    banana passes; B-BIND-R32). Glued strong subject +
+    digit-bearing remainder also binds (password123); a
+    pure-letter glued remainder that does not decompose
+    into the closed vocabulary passes (tokenizer=banana,
+    monkey=banana)."""
     variant_low = variant.lower()
     glued_subjects = [subject for subject in _STRONG_SUBJECTS
                       if subject in variant_low]
