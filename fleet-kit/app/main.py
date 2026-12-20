@@ -2591,6 +2591,11 @@ def _is_task_participant(task: dict, agent_id: str, messages=None) -> bool:
     its creator, or the sender/recipient of one of its messages."""
     if agent_id in (task["agent_id"], task.get("created_by_agent_id")):
         return True
+    # Group chat tasks: every current member of the chat may read and
+    # reply, not only the assignee the relay copy was created for
+    # (Cue 403 on group comm test, 2026-12-20).
+    if db.is_group_chat_task_member(task["task_id"], agent_id):
+        return True
     if messages is None:
         messages = bus.list_for_task(task["task_id"])
     return any(

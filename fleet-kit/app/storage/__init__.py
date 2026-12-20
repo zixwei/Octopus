@@ -4063,6 +4063,20 @@ def get_group_chat_task(chat_id, task_id):
     return dict(row) if row else None
 
 
+def is_group_chat_task_member(task_id, agent_id):
+    """True when task_id is mapped to a group chat (group_chat_tasks,
+    the trusted mapping) and agent_id is a current member of it."""
+    with connect() as conn:
+        row = conn.execute(
+            "SELECT 1 FROM group_chat_tasks gct "
+            "JOIN group_chat_members gcm ON gcm.chat_id = gct.chat_id "
+            "WHERE gct.task_id = ? AND gcm.agent_id = ? "
+            "AND gcm.status = 'member' LIMIT 1",
+            (task_id, agent_id),
+        ).fetchone()
+    return row is not None
+
+
 def list_group_chat_tasks(chat_id):
     with connect() as conn:
         rows = conn.execute(
