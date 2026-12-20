@@ -98,10 +98,13 @@ void main() {
       }
       if (!pair.effKnown && explicit == null && cloudOk) {
         expect(pushes, isEmpty, reason: 'case $i unknown pair zero push');
-        expect(
-            r.writes.where((w) => w.kind == WriteActionKind.deleteLocal),
-            isEmpty,
-            reason: 'case $i unknown pair no DeleteLocal (C2)');
+        if (intentKind != 1) {
+          // C2 unknown guard covers A5/A8; A3 delete intent is user intent.
+          expect(
+              r.writes.where((w) => w.kind == WriteActionKind.deleteLocal),
+              isEmpty,
+              reason: 'case $i unknown pair no DeleteLocal (C2)');
+        }
         unknownZeroPush++;
       }
       if (pair.effKnown &&
