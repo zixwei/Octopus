@@ -1343,12 +1343,11 @@ class _MainShellState extends ConsumerState<MainShell> {
   /// 导航切换刷新角标: 本地 markRead/markUnread/归档/删除不发
   /// SSE 事件, 切页时对齐计数作兜底, 不挂旧数。
   void _selectNav(int index) {
+    // 切回保活页代际+1 静默重拉 (B-FRESH); 角标兜底 15s 节流。
     setState(() {
       if (index != _selectedIndex) _visitGenerations[index]++;
       _selectedIndex = index;
     });
-    // 高延迟优化: 切导航兜底刷新 15 秒节流, SSE/本地信号
-    // 已实时对齐角标, 连点导航不再每点叠一轮请求。
     if (_navBadgeThrottle.tryAcquire(DateTime.now())) {
       _refreshBadges();
       _refreshApprovals();
