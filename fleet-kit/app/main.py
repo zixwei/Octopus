@@ -2667,6 +2667,18 @@ def _with_participants_batch(tasks: list) -> list:
         out.append(item)
     return out
 
+
+def _assert_direct_console_send(task: dict, recipient_id: str) -> None:
+    """409 when a console send would land in a shared task."""
+    parties = set(_participant_agent_ids(task))
+    parties.add(recipient_id)
+    if not parties <= {"console", task["agent_id"]}:
+        raise HTTPException(
+            status_code=409,
+            detail="task has third-party participants; "
+                   "not a direct conversation",
+        )
+
 @app.get("/tasks")
 def list_tasks(
     group_id: str | None = None,
@@ -3876,13 +3888,7 @@ def send_message(task_id: str, body: MessageIn, auth=Depends(require_task_auth))
     # within {console, task.agent_id} would leak to third parties (409,
     # client creates a fresh direct task instead).
     if body.sender_agent_id == "console":
-        parties = set(_participant_agent_ids(task))
-        if not parties <= {"console", task["agent_id"]}:
-            raise HTTPException(
-                status_code=409,
-                detail="task has third-party participants; "
-                       "not a direct conversation",
-            )
+        _assert_direct_console_send(task, recipient_id)
     consumed_approval = None
     try:
         result = bus.send(

@@ -79,6 +79,27 @@ void main() {
     });
   });
 
+  group('malformed participant_agent_ids fail-closed', () {
+    for (final Object? bad in <Object?>[
+      'muse',
+      42,
+      <String, String>{'a': 'muse'},
+      <Object?>[<Object?>['muse']],
+      <Object?>['console', 42],
+    ]) {
+      test('malformed $bad not direct', () {
+        final TaskItem t = TaskItem.fromJson(<String, dynamic>{
+          'task_id': 't',
+          'agent_id': 'muse',
+          'status': 'submitted',
+          'created_by_agent_id': 'console',
+          'participant_agent_ids': bad,
+        });
+        expect(isDirectConversationTask(t, 'muse'), isFalse);
+      });
+    }
+  });
+
   group('hasThirdPartyMessage send recheck', () {
     test('pure pair passes', () {
       expect(hasThirdPartyMessage([msg('console', 'muse'), msg('muse', 'console')], 'muse'), isFalse);

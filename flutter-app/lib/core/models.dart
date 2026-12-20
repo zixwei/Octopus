@@ -1463,11 +1463,13 @@ class TaskItem {
       projectId: readString(json, 'project_id'),
       relayedFromTaskId: readString(json, 'relayed_from_task_id'),
       createdByAgentId: readString(json, 'created_by_agent_id'),
-      participantAgentIds: json['participant_agent_ids'] is List
-          ? (json['participant_agent_ids'] as List)
-              .whereType<String>()
-              .toList()
-          : null,
+      participantAgentIds: !json.containsKey('participant_agent_ids')
+          ? null
+          : (json['participant_agent_ids'] is List &&
+                  (json['participant_agent_ids'] as List)
+                      .every((dynamic e) => e is String)
+              ? (json['participant_agent_ids'] as List).cast<String>()
+              : <String>[]),
       attemptCount: readInt(json, 'attempt_count') ?? 0,
       failureReason: readString(json, 'failure_reason'),
       traceId: readString(json, 'trace_id'),

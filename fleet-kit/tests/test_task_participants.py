@@ -67,3 +67,34 @@ def test_batch_one_query_shape(monkeypatch, tmp_path):
     monkeypatch.setattr(main.bus, "list_for_task", boom)
     out = main._with_participants_batch([_task()])
     assert out[0]["participant_agent_ids"] == ["console", "muse"]
+
+
+def test_console_send_guard_409_third_party(monkeypatch):
+    import pytest
+    from fastapi import HTTPException
+    monkeypatch.setattr(main.bus, "list_for_task", lambda tid: [
+        {"sender_agent_id": "guse", "recipient_agent_id": "muse"},
+    ])
+    with pytest.raises(HTTPException) as exc:
+        main._assert_direct_console_send(
+            _task(created_by_agent_id="guse"), "muse")
+    assert exc.value.status_code == 409
+
+
+def test_console_send_guard_409_third_party_recipient(monkeypatch):
+    import pytest
+    from fastapi import HTTPException
+    monkeypatch.setattr(main.bus, "list_for_task", lambda tid: [
+        {"sender_agent_id": "console", "recipient_agent_id": "muse"},
+    ])
+    with pytest.raises(HTTPException) as exc:
+        main._assert_direct_console_send(_task(), "wuse")
+    assert exc.value.status_code == 409
+
+
+def test_console_send_guard_pure_pair_ok(monkeypatch):
+    monkeypatch.setattr(main.bus, "list_for_task", lambda tid: [
+        {"sender_agent_id": "console", "recipient_agent_id": "muse"},
+        {"sender_agent_id": "muse", "recipient_agent_id": "console"},
+    ])
+    main._assert_direct_console_send(_task(), "muse")
