@@ -589,7 +589,7 @@ _CN_LABELS = ("密钥", "令牌", "口令", "密码", "凭据")
 # Vendor prefix closed set (old _VENDOR_KEY_RE table,同源钉死;
 #增删须改设计). Longest-first consumption, no backtracking.
 _PREFIXES = (
-    "github_pat_", "sk-ant-", "sk-proj-", "xoxb-", "xoxa-",
+    "github_pat_", "sk-ant-", "xoxb-", "xoxa-",
     "xoxp-", "xoxr-", "xoxs-", "ghp_", "gho_", "ghu_",
     "ghs_", "ghr_", "sk-",
 )
@@ -628,17 +628,45 @@ def _is_placeholder(value):
         return True
     if re.fullmatch(r"\$\{[A-Z_][A-Z0-9_]{0,63}\}", value):
         return True
-    if (len(value) <= 120 and value.startswith("<")
+    if (1 < len(value) <= 120 and value.startswith("<")
             and value.endswith(">") and "<" not in value[1:-1]
             and ">" not in value[1:-1]
-            and "\n" not in value):
+            and value[1:-1].strip()
+            and not any(ord(c) < 0x20 or ord(c) == 0x7f
+                        for c in value)):
         return True
     return False
 
 
+def _placeholder_inner_ids(text):
+    """Placeholder is not an exemption: inner text passes
+    STR + label binding + brand (B-LBL-R46)."""
+    ids = set()
+    for m in re.finditer(r"<([^<>]{1,120})>", str(text)):
+        inner = m.group(1)
+        if inner.strip() in ("redacted", "key"):
+            continue
+        ids |= _strong_ids(inner)
+        ids |= _binding_ids(inner)
+        if _brand_component(inner):
+            ids.add("LBL-05")
+    return ids
+
+
+def _strip_token(token):
+    token = token.strip()
+    token = token.strip("\"'`")
+    token = token.lstrip("([{<")
+    token = token.rstrip(")]}>.,;:!?")
+    token = token.strip("\"'`")
+    return token.rstrip(".,;:!?")
+
+
 def _value_shape(token):
     """M4/M4' unified value-shape predicate."""
-    token = token.rstrip(".,;")
+    if _is_placeholder(token.strip().strip("\"'`")):
+        return False
+    token = _strip_token(token)
     if _is_placeholder(token) or len(token) < 4:
         return False
     has_digit = any(c.isdigit() for c in token)
@@ -697,9 +725,9 @@ def _strong_ids(text, depth=0):
     if re.search(r"-----BEGIN [A-Z ]*PRIVATE KEY-----", text):
         ids.add("STR-03")
     for m in re.finditer(
-        r"\b(Bearer|Basic)[ \t]+([^\s\"'`,;]+)", text
+        r"(?i)\b(Bearer|Basic)\s+([^\s`,;]+)", text
     ):
-        token = m.group(2).rstrip(".,;")
+        token = _strip_token(m.group(2))
         pair = f"{m.group(1)} {token}".lower()
         if pair in ("basic authentication",
                     "basic authorization"):
@@ -708,11 +736,16 @@ def _strong_ids(text, depth=0):
             continue
         if _value_shape(token):
             ids.add("STR-04")
-    if re.search(r"https?://[^/\s@\"']+@", text):
+    if re.search(r"(?i)https?://[^/\s@\"']+@", text):
         ids.add("STR-05")
     if re.search(r"\bsshpass\s+(?:-p|--password)", text):
         ids.add("STR-06")
-    for m in re.finditer(r"[A-Za-z0-9+/=_-]{32,}", re.sub(r"https?://\S+", " ", text)):
+    # STR-07: no URL exemption; scheme+host stripped, path
+    # segments scanned separately (pinned URLs stay under
+    # the entropy gate, segment-wise; B-STR07-R46).
+    entropy_view = re.sub(
+        r"(?i)https?://[^/\s]+", " ", text).replace("/", " ")
+    for m in re.finditer(r"[A-Za-z0-9+/=_-]{32,}", entropy_view):
         token = m.group(0)
         if _HEX32_RE.fullmatch(token):
             continue  # STR-09 below, entropy never fires
@@ -727,11 +760,26 @@ def _strong_ids(text, depth=0):
 
 
 def _encoded_ids(text, depth):
-    """STR-08: base64/hex payloads decoding (<=2) to STR/brand."""
+    """STR-08: base64/hex payloads decoding (<=2) to STR/brand.
+
+    No candidate cap: input is size-bounded upstream
+    (<=4096B/file, docs lines), candidates deduped, each
+    decode bounded; >64 flooding cannot挤出载荷
+    (B-ENC-R46). Decoded bytes scanned via latin1 view so
+    non-UTF-8 neighbours do not skip ASCII strong forms.
+    """
     ids = set()
-    candidates = re.findall(r"[A-Za-z0-9+/=_-]{16,}", text)
-    candidates += re.findall(r"(?:[0-9A-Fa-f]{2}[:\- ]?){8,}", text)
-    for cand in candidates[:64]:
+    candidates = re.findall(r"[A-Za-z0-9+/=_-]{12,}", text)
+    # Whitespace-segmented base64 reassembly.
+    for m in re.finditer(
+        r"[A-Za-z0-9+/=_-]{4,}(?:[ \t\r\n]+"
+        r"[A-Za-z0-9+/=_-]{4,})+", text,
+    ):
+        compact = re.sub(r"\s+", "", m.group(0))
+        if len(compact) >= 12:
+            candidates.append(compact)
+    candidates += re.findall(r"(?:[0-9A-Fa-f]{2}[:\- ]?){6,}", text)
+    for cand in dict.fromkeys(candidates):
         if len(cand.encode()) > 4096:
             ids.add("STR-08")
             continue
@@ -739,10 +787,13 @@ def _encoded_ids(text, depth):
         compact = re.sub(r"[:\- ]", "", cand)
         try:
             if re.fullmatch(r"[0-9A-Fa-f]+", compact) \
-                    and len(compact) % 2 == 0:
+                    and len(compact) % 2 == 0 \
+                    and len(compact) >= 12:
                 decoded = bytes.fromhex(compact)
             else:
                 padded = cand.rstrip("=")
+                if len(padded) % 4 == 1:
+                    continue
                 padded += "=" * (-len(padded) % 4)
                 decoded = base64.b64decode(
                     padded, altchars=b"-_", validate=False
@@ -753,10 +804,8 @@ def _encoded_ids(text, depth):
             if decoded:
                 ids.add("STR-08")
             continue
-        try:
-            view = decoded.decode("utf-8")
-        except UnicodeDecodeError:
-            continue
+        view = "".join(
+            c for c in decoded.decode("latin1") if ord(c) < 128)
         inner = _strong_ids(view, depth + 1)
         tokens = re.split(r"[^A-Za-z0-9]+", view.lower())
         if inner or "midjourney" in tokens or "mj" in tokens:
@@ -801,26 +850,130 @@ def _label_of(key):
     return None
 
 
-def _prose_ids(line):
-    """Prose: STR full scan + label binding (N5/M4)."""
-    ids = _strong_ids(line)
-    view = _percent_view(line)
-    if view is not None:
-        ids |= _strong_ids(view)
-    entity = html.unescape(line)
-    if entity != line:
-        ids |= _strong_ids(entity)
-    # label + separator + value-shape token
-    for m in re.finditer(
-        r"([A-Za-z][A-Za-z0-9_\-. ]{0,40}?|密钥|令牌|口令|密码|凭据)"
-        r"\s*(?:=|:|is|为|是)\s*([^\s\"'`,;]+)",
-        line,
-    ):
-        label = _label_of(m.group(1).strip())
-        token = m.group(2).rstrip(".,;")
-        if label and token not in ("Bearer", "Basic") \
-                and _value_shape(token):
+_LABEL_COMPONENTS = {
+    "apikey": ("api", "key"), "secretkey": ("secret", "key"),
+    "accesstoken": ("access", "token"),
+    "authtoken": ("auth", "token"),
+    "bearertoken": ("bearer", "token"),
+    "refreshtoken": ("refresh", "token"),
+    "idtoken": ("id", "token"),
+    "sessiontoken": ("session", "token"),
+    "privatekey": ("private", "key"),
+    "clientsecret": ("client", "secret"),
+    "apisecret": ("api", "secret"),
+    "sharedsecret": ("shared", "secret"),
+    "signingkey": ("signing", "key"),
+    "encryptionkey": ("encryption", "key"),
+    "accesskey": ("access", "key"),
+    "secretaccesskey": ("secret", "access", "key"),
+    "sessionkey": ("session", "key"),
+    "masterkey": ("master", "key"),
+    "setcookie": ("set", "cookie"),
+}
+
+
+def _label_pattern(labels):
+    parts = []
+    for label in sorted(labels, key=len, reverse=True):
+        comps = _LABEL_COMPONENTS.get(label, (label,))
+        parts.append(r"[_\-. ]?".join(comps))
+    return "(?:" + "|".join(parts) + ")"
+
+
+_LABEL_RE = re.compile(
+    r"(?<![A-Za-z0-9])" + _label_pattern(_LABELS)
+    + r"(?![A-Za-z0-9])", re.I)
+_QUERY_RE = re.compile(
+    r"[?&](" + _label_pattern(_QUERY_LABELS | _LABELS)
+    + r")\s*=\s*([^\s&\"'`,;]+)", re.I)
+_CLI_RE = re.compile(
+    r"--(" + _label_pattern(_LABELS)
+    + r")(?![A-Za-z0-9])(?:=|\s+)([^\s\"'`,;]+)", re.I)
+
+
+def _binding_ids(text):
+    """Exact-label binding, boundary-anchored (B-LBL-R46).
+
+    Label must stand as its own token (preceding/following
+    alnum disqualifies, so a preceding word cannot swallow
+    it and `is` needs a word boundary); value token strips
+    one quote layer and outer sentence punctuation.
+    """
+    ids = set()
+    for m in _LABEL_RE.finditer(text):
+        rest = text[m.end():]
+        sep = re.match(
+            r"[\"'\]]?\s*(?:[:=]|\s+(?:is|为|是)\s+"
+            r"|\s*(?:为|是)\s*)\s*", rest, re.I)
+        if not sep:
+            continue
+        vm = re.match(r"([^\s`,;]+)", rest[sep.end():])
+        if not vm:
+            continue
+        if _is_placeholder(vm.group(1).strip("\"'`")):
+            continue
+        token = _strip_token(vm.group(1))
+        if token.lower() in ("bearer", "basic"):
+            continue
+        if _value_shape(token):
             ids.add("LBL-04")
+    for label in _CN_LABELS:
+        for m in re.finditer(re.escape(label), text):
+            rest = text[m.end():]
+            sep = re.match(
+                r"[\"']?\s*(?:[:=]|\s*(?:为|是)\s*)\s*", rest)
+            if not sep:
+                continue
+            vm = re.match(r"([^\s`,;]+)", rest[sep.end():])
+            if vm and _value_shape(_strip_token(vm.group(1))):
+                ids.add("LBL-03")
+                ids.add("LBL-04")
+    for m in _CLI_RE.finditer(text):
+        if _value_shape(_strip_token(m.group(2))):
+            ids.add("LBL-04")
+    for m in _QUERY_RE.finditer(text):
+        if _value_shape(_strip_token(m.group(2))):
+            ids.add("LBL-02")
+            ids.add("LBL-04")
+    return ids
+
+
+def _views(text):
+    """Normalisation views for STR+LBL: NFKC (fullwidth
+    separators), percent, HTML entity, zero-width/format
+    strip, second-layer \\u/\\U -- two rounds of combos."""
+    seen = {text}
+    frontier = [text]
+    for _ in range(2):
+        nxt = []
+        for view in frontier:
+            cands = [
+                unicodedata.normalize("NFKC", view),
+                html.unescape(view),
+                "".join(c for c in view
+                        if unicodedata.category(c) != "Cf"),
+                _second_layer(view),
+            ]
+            pct = _percent_view(view)
+            if pct is not None:
+                cands.append(pct)
+            for cand in cands:
+                if cand not in seen:
+                    seen.add(cand)
+                    nxt.append(cand)
+        frontier = nxt
+        if not frontier:
+            break
+    return seen
+
+
+def _prose_ids(line):
+    """Prose: STR + label binding on every view (B-LBL/B-ENC)."""
+    ids = set()
+    for view in _views(line):
+        ids |= _strong_ids(view)
+        ids |= _binding_ids(view)
+    ids |= _placeholder_inner_ids(line)
     return ids
 
 
@@ -883,6 +1036,8 @@ def _args_ids(args):
         if not isinstance(item, str) or not 1 <= len(item) <= 300:
             ids.add("FMT-ARG-01")
             continue
+        if any(ord(c) < 0x20 or ord(c) == 0x7f for c in item):
+            ids.add("FMT-ARG-02")
         if "\\" in item or "://" in item or "%" in item \
                 or item.startswith("~") or item.startswith("-"):
             ids.add("FMT-ARG-03")
@@ -893,10 +1048,13 @@ def _args_ids(args):
             if seg in (".", ".."):
                 ids.add("FMT-ARG-04")
             elif seg.startswith("<") and seg.endswith(">"):
-                if len(seg) > 80 or "<" in seg[1:-1] \
-                        or ">" in seg[1:-1]:
+                inner = seg[1:-1]
+                if len(seg) > 80 or "<" in inner \
+                        or ">" in inner or not inner.strip() \
+                        or any(ord(c) < 0x20 or ord(c) == 0x7f
+                               for c in seg):
                     ids.add("FMT-ARG-02")
-                ids |= _strong_ids(seg[1:-1])
+                ids |= _placeholder_inner_ids(seg)
             elif not re.fullmatch(r"[A-Za-z0-9._-]{1,80}", seg):
                 ids.add("FMT-ARG-02")
             if _brand_component(seg):
@@ -906,7 +1064,8 @@ def _args_ids(args):
 
 def _env_value_ids(value):
     if _is_placeholder(value):
-        return _strong_ids(value)
+        return _strong_ids(str(value)) \
+            | _placeholder_inner_ids(str(value))
     return {"FMT-ENV-01"} | _strong_ids(str(value))
 
 
@@ -923,6 +1082,8 @@ def _parsed_string_ids(key, value):
         pct = _percent_view(text)
         if pct is not None:
             ids |= _strong_ids(pct)
+    if isinstance(value, str):
+        ids |= _prose_ids(value)
     if _label_of(key) and isinstance(value, str) \
             and not _is_placeholder(value) and value != "":
         ids.add("LBL-04")
@@ -968,6 +1129,15 @@ def _json_shape_ids(data):
     return ids
 
 
+def _as_dict(value, ids, rule="REG-02"):
+    """Container type guard (B-CRASH-R46): non-object
+    containers cite a closed ID, never crash."""
+    if isinstance(value, dict):
+        return value
+    ids.add(rule)
+    return {}
+
+
 def _schema_ids(name, data):
     ids = set()
     if not isinstance(data, dict):
@@ -975,10 +1145,10 @@ def _schema_ids(name, data):
     if name == "runway-mcp.json":
         if set(data) != {"mcpServers"}:
             ids.add("REG-02")
-        servers = data.get("mcpServers") or {}
+        servers = _as_dict(data.get("mcpServers"), ids)
         if set(servers) != {"runway"}:
             ids.add("REG-02")
-        srv = servers.get("runway") or {}
+        srv = _as_dict(servers.get("runway"), ids)
         if set(srv) != {"type", "url"}:
             ids.add("REG-02")
         if srv.get("type") != "http":
@@ -990,10 +1160,10 @@ def _schema_ids(name, data):
     elif name in _LOCAL_ID:
         if set(data) != {"mcpServers"}:
             ids.add("REG-02")
-        servers = data.get("mcpServers") or {}
+        servers = _as_dict(data.get("mcpServers"), ids)
         if set(servers) != {"octopus"}:
             ids.add("REG-02")
-        srv = servers.get("octopus") or {}
+        srv = _as_dict(servers.get("octopus"), ids)
         if set(srv) != {"command", "args", "env"}:
             ids.add("REG-02")
         if srv.get("command") != "python3":
@@ -1006,7 +1176,7 @@ def _schema_ids(name, data):
                     ">/fleet-kit/mcp_server.py")
                 and args[0].startswith("<")):
             ids.add("REG-02")
-        env = srv.get("env") or {}
+        env = _as_dict(srv.get("env"), ids)
         if set(env) != {"FLEET_HUB_URL", "FLEET_AGENT_ID",
                         "FLEET_AGENT_API_KEY"}:
             ids.add("REG-02")
@@ -1026,10 +1196,10 @@ def _schema_ids(name, data):
     elif name == "cursor-mcp-remote.json":
         if set(data) != {"mcpServers"}:
             ids.add("REG-02")
-        servers = data.get("mcpServers") or {}
+        servers = _as_dict(data.get("mcpServers"), ids)
         if set(servers) != {"octopus"}:
             ids.add("REG-02")
-        srv = servers.get("octopus") or {}
+        srv = _as_dict(servers.get("octopus"), ids)
         if set(srv) != {"url"}:
             ids.add("REG-02")
         if srv.get("url") != _REMOTE_URL:
@@ -1085,14 +1255,25 @@ def _comment_ids(line, pinned_bearer=False):
     if pinned_bearer and body == (
         'bearer_token_env_var = "OCTOPUS_CODEX_AGENT_KEY"'
     ):
-        return ids - {"LBL-04"}
-    m = re.match(
-        r"^([A-Z_][A-Z0-9_]*|[A-Za-z][A-Za-z0-9_-]*)\s*[:=]\s*\S",
-        body,
-    )
-    if m and (_ENV_NAME_RE.fullmatch(m.group(1))
-              or _label_of(m.group(1))):
-        ids.add("FMT-TOML-04")
+        return ids - {"LBL-04", "FMT-TOML-04"}
+    # Comment assignment form (B-CMT-R46): identifier or
+    # quoted label + =/:/fullwidth-colon + value. Rejected
+    # when the value is a single (optionally quoted) token
+    # closing the line, or the name is a label/env name.
+    # Header-name prose with a multi-token tail stays legal:
+    # "# X-Runway-Version: 2024-11-06 header ..." (matrix).
+    for view in _views(body):
+        m = re.match(
+            r"^[\"']?([A-Za-z_][A-Za-z0-9_-]*|密钥|令牌|口令"
+            r"|密码|凭据)[\"']?\s*[:=]\s*(\S.*)$", view)
+        if not m:
+            continue
+        name, rest = m.group(1), m.group(2).strip()
+        single = bool(re.fullmatch(
+            r"(?:\"[^\"]*\"|'[^']*'|[^\s]+)", rest))
+        if single or _label_of(name) \
+                or _ENV_NAME_RE.fullmatch(name):
+            ids.add("FMT-TOML-04")
     return ids
 
 
@@ -1155,10 +1336,12 @@ def _scan_template(name, raw):
                 data = {}
             if set(data) != {"mcp_servers"}:
                 ids.add("FMT-TOML-02")
-            servers = data.get("mcp_servers") or {}
+            servers = _as_dict(data.get("mcp_servers"), ids,
+                               "FMT-TOML-02")
             if set(servers) != {"octopus"}:
                 ids.add("FMT-TOML-02")
-            srv = servers.get("octopus") or {}
+            srv = _as_dict(servers.get("octopus"), ids,
+                           "FMT-TOML-02")
             if set(srv) != {"url", "auth"}:
                 ids.add("FMT-TOML-02")
             if srv.get("url") != _REMOTE_URL:
@@ -1216,12 +1399,22 @@ def _scan_registry_dir(root):
     except OSError:
         return ["REG-01"]
     if _stat.S_ISLNK(root_stat.st_mode):
-        ids.add("LNK-01")
+        return ["LNK-01"]
+    if not _stat.S_ISDIR(root_stat.st_mode):
+        return ["REG-01"]
     names = set()
     total = 0
-    for entry in sorted(root.iterdir(), key=lambda p: p.name):
+    try:
+        entries = sorted(root.iterdir(), key=lambda p: p.name)
+    except OSError:
+        return ["REG-01"]
+    for entry in entries:
         names.add(entry.name)
-        st = entry.lstat()
+        try:
+            st = entry.lstat()
+        except OSError:
+            ids.add("LNK-02")
+            continue
         if _stat.S_ISLNK(st.st_mode) \
                 or not _stat.S_ISREG(st.st_mode):
             ids.add("LNK-01")
@@ -1254,6 +1447,19 @@ def _scan_registry_dir(root):
         ids.add("FMT-SIZE-01")
     return sorted(ids & _RULE_IDS)
 
+def _doc_ids(doc):
+    """Docs full text, line by line: STR + prose binding,
+    citing FMT-DOC-01 (B-DOC-R46). Pinned URLs/values stay
+    legal (matrix proves)."""
+    ids = set()
+    for line in doc.splitlines():
+        line_ids = _prose_ids(line)
+        if line_ids:
+            ids |= line_ids
+            ids.add("FMT-DOC-01")
+    return ids
+
+
 def test_no_midjourney_template_and_doc_states_boundary():
     # Registry exact: 9 templates, no extra runway-* file,
     # format-whitelist scan clean (attempt46).
@@ -1266,6 +1472,7 @@ def test_no_midjourney_template_and_doc_states_boundary():
         "runway-mcp.json", "runway-dev-api.env.example",
     }, runway_files
     doc = _read_doc()
+    assert _doc_ids(doc) == set(), _doc_ids(doc)
     lines = {line.strip() for line in doc.splitlines()}
     for line in EXACT_DOC_LINES:
         assert line in lines, line
@@ -1759,3 +1966,287 @@ def test_perf_and_invariants():
     ids = _scan_template("grok-connector.json", raw)
     assert _time.monotonic() - started < 5
     assert set(ids) <= _RULE_IDS
+
+
+# --- attempt47 matrix (B-TEST-R46) ----------------------------
+def test_attempt47_matrix_counts_and_ids():
+    import base64 as _b64
+    blocked = [
+        # B-LBL-R46
+        "the password: hunter2", "note: password: hunter2",
+        "the api_key = hunter2x", "the Authorization: hunter2x",
+        "apisecret: hunter2x", 'password: "hunter2x"',
+        "password: 'hunter2x'", 'password="hunter2x"',
+        'Bearer "Abc12345"', "'api_key' = hunter2x",
+        "password: abcdefghijkl)", "password: (abcdefghijkl)",
+        "password：hunter2x", "密码：hunter2",
+        "password＝hunter2x", "api%5fkey: hunter2x",
+        "api&#95;key: hunter2x", "api\u200bkey: hunter2x",
+        "--password hunter2x", "--api-key hunter2x",
+        "--api-key=hunter2x",
+        "https://x.example/?sig=hunter2x",
+        "https://x.example/?key=hunter2x",
+        "https://x.example/?code=hunter2x",
+        "https://x.example/?token=hunter2x",
+        "<api_key: hunter2x>", "<midjourney key>",
+        # B-STR04/01/07-R46
+        "bearer Abc12345", "BEARER Abc12345", "basic Abc12345",
+        "BASIC abcdefghijkl", "Bearer\u00a0Abc12345",
+        "HTTPS://user:pass@host.example/",
+        "sk-proj-abcdefg", "sk-proj-abcdefgh",
+        "https://example.com/Ab3dF6hJ9kMn4pQ7sT2vWx5yZ8aB1cDe",
+        # B-ENC-R46
+        _b64.b64encode(b"\xffsk-abcdefgh").decode(),
+        _b64.b64encode(b"sk-\xffabcdefgh").decode(),
+        _b64.b64encode(b"sk-abcdefgh").decode().rstrip("="),
+        _b64.b64encode(b"sk-abcdefgh").decode()[:8] + " "
+        + _b64.b64encode(b"sk-abcdefgh").decode()[8:],
+        _b64.b64encode(b"midjourney").decode()[:6] + "\n"
+        + _b64.b64encode(b"midjourney").decode()[6:],
+        " ".join(["QUJD"] * 70) + " "
+        + _b64.b64encode(b"sk-abcdefgh").decode(),
+    ]
+    legal = [
+        "password: required", "api_key: $API_KEY",
+        "Bearer <redacted>", "Basic authentication",
+        "basic authentication", "BASIC AUTHENTICATION",
+        "Authorization: Bearer <key>",
+        "the password is required", "token: configured",
+        "https://help.runwayml.com/hc/en-us/articles/"
+        "51931843164691-Connecting-to-Runway-MCP",
+        "https://mcp.runwayml.com/mcp",
+    ]
+    id_counts = {}
+    for text in blocked:
+        ids = _prose_ids(text)
+        assert ids, text
+        assert set(ids) <= _RULE_IDS, ids
+        for rule in ids:
+            id_counts[rule] = id_counts.get(rule, 0) + 1
+    for text in legal:
+        assert _prose_ids(text) == set(), text
+    # Two-column counts + ID distribution (gate (1)).
+    assert len(blocked) >= 40 and len(legal) >= 10
+    assert id_counts.get("LBL-04", 0) >= 20, id_counts
+    assert id_counts.get("STR-04", 0) >= 5, id_counts
+    assert id_counts.get("STR-08", 0) >= 5, id_counts
+    # Comment assignment family + legal header line.
+    for text in ("# foo = hunter2x", "# foo: hunter2x",
+                 "# x = hunter2", "# note = hunter2x",
+                 '# bearer_token_env_var = "MY_OWN_KEY"',
+                 "# 'api_key' = hunter2x", "# foo：hunter2x",
+                 "# \\u0073k-abcdefgh",
+                 "# \\U00000073k-abcdefgh",
+                 "# \\u0061pi_key: hunter2"):
+        assert _comment_ids(text), text
+    assert _comment_ids(
+        "# X-Runway-Version: 2024-11-06 header (see docs)"
+    ) == set()
+    assert _comment_ids(
+        '# bearer_token_env_var = "OCTOPUS_CODEX_AGENT_KEY"',
+        pinned_bearer=True) == set()
+    # _comment inner binding (template mutation).
+    raw = _mutate("grok-connector.json", "Fill-in sheet",
+                  "password: hunter2x")
+    assert "LBL-04" in _scan_template("grok-connector.json", raw)
+    # Docs: pinned doc legal, appended+pin-synced mutation
+    # still rejected by scan (B-DOC-R46).
+    assert _doc_ids(_read_doc()) == set()
+    mutated = _read_doc() + (
+        "\nnote sk-abcdefgh and password: hunter2x\n")
+    assert "FMT-DOC-01" in _doc_ids(mutated)
+    # Placeholder grammar boundaries (B-FMT-R46).
+    for args in (["<a\nb>"], ["<a\tb>"], ["<a\x01b>"],
+                 ["<>"], ["< >"]):
+        assert "FMT-ARG-02" in _args_ids(args), args
+    assert "FMT-ENV-01" in _env_value_ids("<>")
+    assert _args_ids(["<repo>/fleet-kit/mcp_server.py"]) == set()
+    # Args placeholder hiding strong form / brand.
+    assert _args_ids(["<sk-abcdefgh>/x"])
+    assert "LBL-05" in _args_ids(["<midjourney key>/x"])
+    # Identifier hiding value: pure hex / high entropy name.
+    assert "STR-09" in _strong_ids("0123456789abcdef" * 2)
+    assert "STR-07" in _strong_ids(
+        "Ab3dF6hJ9kMn4pQ7sT2vWx5yZ8aB1cDe")
+
+
+def test_attempt47_container_crash_matrix():
+    import json as _json
+    cases = [
+        ("runway-mcp.json", b'{"mcpServers":[{"runway":{}}]}'),
+        ("runway-mcp.json", b'{"mcpServers":"x"}'),
+        ("runway-mcp.json", b'{"mcpServers":42}'),
+        ("runway-mcp.json", b'{"mcpServers":true}'),
+        ("runway-mcp.json", b'{"mcpServers":{"runway":"x"}}'),
+        ("runway-mcp.json", b'{"mcpServers":{"runway":[]}}'),
+        ("runway-mcp.json", b'{"mcpServers":{"runway":42}}'),
+        ("runway-mcp.json", b'{"mcpServers":{"runway":true}}'),
+        ("codex-config.toml", b'mcp_servers = "x"\n'),
+        ("codex-config.toml", b'mcp_servers = []\n'),
+        ("codex-config.toml", b'[mcp_servers]\noctopus = "x"\n'),
+        ("codex-config.toml", b'[mcp_servers]\noctopus = []\n'),
+    ]
+    for env in (["FLEET_HUB_URL"],
+                [{"name": "FLEET_HUB_URL", "value": "x"}],
+                "x", 42, True):
+        cases.append(("cursor-mcp-local.json", _json.dumps({
+            "mcpServers": {"octopus": {
+                "command": "python3",
+                "args": ["<x>/fleet-kit/mcp_server.py"],
+                "env": env}}}).encode()))
+    for name, raw in cases:
+        ids = _scan_template(name, raw)  # must not crash
+        assert ids, (name, raw[:60])
+        assert set(ids) <= _RULE_IDS, ids
+    # Registry root is a file / missing: REG-01, no crash.
+    assert _scan_registry_dir(MCP_TEMPLATE) == ["REG-01"]
+    assert _scan_registry_dir(TEMPLATES / "nope") == ["REG-01"]
+
+
+def test_attempt47_link_and_perf():
+    import tempfile
+    with tempfile.TemporaryDirectory() as td:
+        root = Path(td)
+        for name in _REGISTRY:
+            (root / name).write_bytes(
+                (TEMPLATES / name).read_bytes())
+        assert _scan_registry_dir(root) == []
+        # Hard link inside registry.
+        target = root / "runway-mcp.json"
+        saved = target.read_bytes()
+        target.unlink()
+        os.link(root / "cursor-mcp-remote.json", target)
+        assert "LNK-03" in _scan_registry_dir(root)
+        target.unlink()
+        target.write_bytes(saved)
+        assert _scan_registry_dir(root) == []
+    # Root itself a symlink.
+    with tempfile.TemporaryDirectory() as td:
+        link = Path(td) / "linkdir"
+        link.symlink_to(TEMPLATES, target_is_directory=True)
+        assert "LNK-01" in _scan_registry_dir(link)
+    # Long args worst case stays bounded.
+    started = _time.monotonic()
+    for _ in range(200):
+        _args_ids(["<repo>/fleet-kit/mcp_server.py"] * 8)
+        _prose_ids("word " * 100 + "password: hunter2x")
+    assert _time.monotonic() - started < 10
+
+
+def test_attempt45_dissolution_families():
+    # attempt45 counts by family (336 escape / 27 false-block
+    # / 69 regression) dissolved under format whitelist:
+    # descriptive words are prose-legal, unknown schema keys
+    # REG-02, exact-label binding still blocks.
+    families = {
+        "collective-196": ["militia", "entourage", "cohort",
+                           "assembly", "delegation"],
+        "access-116": ["parking", "turnstile", "entry"],
+        "title-16": ["melamed", "rebbe", "shadchan"],
+        "biometric-6": ["iris", "face", "thumb"],
+        "watchtower-2": ["watchtower", "patrol"],
+        "mineral-15": ["heulandite", "grossular", "pyrope"],
+        "descarch-12": ["cloudtower", "mountaintower"],
+        "regression-69": ["bothy", "museum", "union",
+                          "shrinegarden", "garden"],
+    }
+    for family, words in families.items():
+        for word in words:
+            assert _prose_ids(
+                f"the {word} is described") == set(), (
+                family, word)
+            raw = _mutate("cursor-mcp-remote.json", '"url"',
+                          f'"{word}": "x", "url"')
+            assert "REG-02" in _scan_template(
+                "cursor-mcp-remote.json", raw), (family, word)
+    assert "LBL-04" in _prose_ids("api_key: hunter2x")
+
+
+def test_attempt47_holdout_dimensions():
+    # Seed-driven dimension sampling (old SALT seed; new
+    # SALT requested in comparison 7883506182, disclosure
+    # in dispatch comment). Dedupe: each (text, verdict)
+    # counted once, sweep/named pairs not double counted.
+    rng = _random.Random(int(_SEED[:16], 16))
+    seen = set()
+    blocked = legal = 0
+    failures = []
+
+    def expect(text, should, family):
+        nonlocal blocked, legal
+        key = (text, should)
+        if key in seen:
+            return
+        seen.add(key)
+        ids = _prose_ids(text)
+        if should:
+            blocked += 1
+            if not ids:
+                failures.append((family, text))
+        else:
+            legal += 1
+            if ids:
+                failures.append((family, text, ids))
+
+    letters = "abcdefghijklmnopqrstuvwxyz"
+    # F1: every prefix in the closed set (13 after
+    # sk-proj- removal; sk-proj- itself blocks via sk-).
+    for prefix in _PREFIXES:
+        for n, should in ((7, False), (8, True)):
+            suffix = "".join(rng.choice(letters)
+                             for _ in range(n))
+            expect(prefix + suffix, should, "F1")
+    expect("sk-proj-abcdefg", True, "F1-proj")
+    # F3: escape families single/double/mixed/percent-2.
+    expect("\\u0073k-abcdefgh", True, "F3-u")
+    expect("\\U00000073k-abcdefgh", True, "F3-U")
+    expect("\\\\u0073k-abcdefgh", True, "F3-double")
+    expect("%2573%256b%252dabcdefgh", True, "F3-pct2")
+    expect("api%255fkey: hunter2x", True, "F3-pct2-lbl")
+    # F5: binding families CN/query/CLI/header/env-shape.
+    for text in ("密码: hunter2", "密钥=hunter2x",
+                 "https://x.example/?sig=hunter2x",
+                 "--token hunter2x", "--api-key=hunter2x",
+                 "Authorization: hunter2x",
+                 "FLEET_AGENT_API_KEY=hunter2x"):
+        expect(text, True, "F5")
+    # F6: format families via templates.
+    template_cases = [
+        ("gemini-settings.json", _mutate(
+            "gemini-settings.json", "FLEET_AGENT_ID",
+            "FLEET_AGENT_ID_" + "X" * 60), True),
+        ("cursor-mcp-remote.json", _mutate(
+            "cursor-mcp-remote.json", "octopus.example.com",
+            "user@octopus.example.com"), True),
+        ("codex-config.toml",
+         (TEMPLATES / "codex-config.toml").read_bytes()
+         + b"# foo = hunter2x\n", True),
+        ("runway-mcp.json",
+         (TEMPLATES / "runway-mcp.json").read_bytes(), False),
+    ]
+    for name, raw, should in template_cases:
+        ids = _scan_template(name, raw)
+        if should:
+            blocked += 1
+            if not ids:
+                failures.append(("F6", name))
+        else:
+            legal += 1
+            if ids:
+                failures.append(("F6", name, ids))
+    # Seed-driven separator/start/charset sampling.
+    for sep in (": ", "=", "：", " is ", "＝"):
+        token = "".join(rng.choice(letters + "0123456789")
+                        for _ in range(8))
+        expect("password" + sep + token, True, "F5-sep")
+    for start in ("", "the ", "note: ", "(see) "):
+        expect(start + "password: hunter2x", True, "F5-start")
+    for text in ("bearer Abc12345", "BEARER Abc12345",
+                 "sk-proj-abcdefgh", "apisecret: hunter2x",
+                 "<api_key: hunter2x>"):
+        expect(text, True, "F5-extra")
+    for text in ("password: required", "token: configured",
+                 "Basic authentication", "Bearer <redacted>"):
+        expect(text, False, "F7")
+    assert not failures, failures
+    assert blocked >= 40 and legal >= 5, (blocked, legal)
