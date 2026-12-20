@@ -2723,18 +2723,35 @@ def get_approval(approval_id, tenant_id=None):
         return dict(row) if row else None
 
 
-def list_approvals(tenant_id=None):
+def list_approvals(tenant_id=None, status=None, limit=None, offset=0):
     with connect() as conn:
-        if tenant_id is None:
-            rows = conn.execute(
-                "SELECT * FROM approvals ORDER BY created_at"
-            ).fetchall()
+        where, params = [], []
+        if tenant_id is not None:
+            where.append("tenant_id=?")
+            params.append(tenant_id)
+        if status is not None:
+            where.append("status=?")
+            params.append(status)
+        sql = "SELECT * FROM approvals"
+        if where:
+            sql += " WHERE " + " AND ".join(where)
+        if limit is not None:
+            sql += " ORDER BY created_at DESC LIMIT ? OFFSET ?"
+            params += [int(limit), int(offset or 0)]
         else:
-            rows = conn.execute(
-                "SELECT * FROM approvals WHERE tenant_id=? ORDER BY created_at",
-                (tenant_id,),
-            ).fetchall()
+            sql += " ORDER BY created_at"
+        rows = conn.execute(sql, params).fetchall()
         return [dict(r) for r in rows]
+
+
+def approval_counts(tenant_id):
+    with connect() as conn:
+        rows = conn.execute(
+            "SELECT status, COUNT(*) AS count FROM approvals "
+            "WHERE tenant_id=? GROUP BY status",
+            (tenant_id,),
+        ).fetchall()
+        return {r["status"]: r["count"] for r in rows}
 
 
 def insert_approval_grant(grant_id, tenant_id, requested_by, operation,

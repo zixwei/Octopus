@@ -43,8 +43,13 @@ def get_approval(approval_id, tenant_id=None):
     return db.get_approval(approval_id, tenant_id=tenant_id)
 
 
-def list_approvals(tenant_id=None):
-    return db.list_approvals(tenant_id=tenant_id)
+def list_approvals(tenant_id=None, status=None, limit=None, offset=0):
+    return db.list_approvals(tenant_id=tenant_id, status=status,
+                             limit=limit, offset=offset)
+
+
+def approval_counts(tenant_id):
+    return db.approval_counts(tenant_id)
 
 
 def decide_approval(tenant_id, approval_id, granted, decided_by, reason=""):

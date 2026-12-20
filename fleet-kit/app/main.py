@@ -4035,8 +4035,18 @@ def create_approval(body: ApprovalRequestBody, auth=Depends(require_task_auth)):
 
 
 @app.get("/approvals")
-def list_approvals(auth=Depends(require_api_key)):
-    return approvals_service.list_approvals(tenant_id=auth["tenant_id"])
+def list_approvals(status: str = None, limit: int = None, offset: int = 0,
+                   auth=Depends(require_api_key)):
+    if limit is not None:
+        limit = max(1, min(limit, 500))
+    return approvals_service.list_approvals(
+        tenant_id=auth["tenant_id"], status=status, limit=limit,
+        offset=max(0, offset))
+
+
+@app.get("/approvals/counts")
+def approval_counts_route(auth=Depends(require_api_key)):
+    return approvals_service.approval_counts(tenant_id=auth["tenant_id"])
 
 
 @app.get("/approvals/{approval_id}")
