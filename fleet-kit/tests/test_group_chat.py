@@ -587,6 +587,85 @@ def test_timeline_replies_attribution_and_exclusions(client):
     assert body.rstrip().endswith("第二轮")
 
 
+def test_is_ack_text_exact_shapes_only():
+    from app.group_chats import is_ack_text
+
+    # The four shapes observed live 2026-12-20.
+    assert is_ack_text("收到, muse 在线, 已接。实质处理随后跟上。— muse (自动ack)")
+    assert is_ack_text("收到, xuse 在线, 处理中。")
+    assert is_ack_text(
+        "收到 2026-12-20 13:35:24 ET 群任务消息 gm-90098 (任务/群 gc-9cba6), "
+        "muse 在线, 已接。实质处理随后跟上。— muse (自动ack)")
+    assert is_ack_text("收到 guse 2026-12-20 13:35:26 ET ack entry gm-90098")
+    # Substantive replies must never match, however they start.
+    assert not is_ack_text("收到, 我先看第一部分, 结论是方案可行")
+    assert not is_ack_text("收到请回复")
+    assert not is_ack_text("收到, muse 在线, 已接。顺便补充一下我的看法")
+    assert not is_ack_text(
+        "收到, muse 在线, 已接。实质处理随后跟上。— muse (自动ack) 另外说一句")
+    assert not is_ack_text("收到 guse 2026-12-20 13:35:26 ET ack entry gm-90098 请看")
+    assert not is_ack_text("大家好, 以后我们在这里一起工作好吗?")
+    assert not is_ack_text("")
+    assert not is_ack_text(None)
+    assert not is_ack_text("收到, muse 在线, 已接。" + "长" * 200)
+
+
+def test_timeline_ack_is_status_not_reply(client):
+    cid = _chat(client)["chat_id"]
+    msg = _send(client, cid, text="大家好, 以后我们在这里一起工作好吗?").json()
+    t1 = _task_of(msg["deliveries"], "g1")["task_id"]
+    t2 = _task_of(msg["deliveries"], "g2")["task_id"]
+
+    def post_reply(task_id, agent_id, text):
+        r = client.post(f"/tasks/{task_id}/messages", json={
+            "sender_agent_id": agent_id, "event_type": "reply",
+            "payload": {"text": text},
+        }, headers=KEYS[agent_id])
+        assert r.status_code == 200, r.text
+
+    # g1 auto-acks only; g2 acks then replies substantively.
+    post_reply(t1, "g1", "收到, g1 在线, 已接。实质处理随后跟上。— g1 (自动ack)")
+    post_reply(t2, "g2", "收到, g2 在线, 处理中。")
+    entries = _timeline(client, cid)
+    owner = next(e for e in entries if e["kind"] == "message")
+    assert owner["is_ack"] is False
+    assert sorted(owner["acked_agent_ids"]) == ["g1", "g2"]
+    assert owner["awaiting_reply_agent_ids"] == ["g3"]
+    ack_entries = [e for e in entries if e["kind"] == "reply"]
+    assert len(ack_entries) == 2 and all(e["is_ack"] for e in ack_entries)
+
+    post_reply(t2, "g2", "收到, 我的实质意见是先做 A 再做 B")
+    # A second ack after the substantive reply changes nothing.
+    post_reply(t2, "g2", "收到, g2 在线, 处理中。")
+    entries = _timeline(client, cid)
+    owner = next(e for e in entries if e["kind"] == "message")
+    assert owner["acked_agent_ids"] == ["g1"]
+    assert owner["awaiting_reply_agent_ids"] == ["g3"]
+    substantive = [e for e in entries
+                   if e["kind"] == "reply" and not e["is_ack"]]
+    assert len(substantive) == 1 and "实质意见" in substantive[0]["text"]
+
+
+def test_timeline_relayed_ack_message_has_no_awaiting_cycle(client):
+    cid = _chat(client)["chat_id"]
+    _send(client, cid, text="大家好", key="m1")
+    relay = _send(
+        client, cid, key="m2",
+        text=("收到 2026-12-20 13:35:24 ET 群任务消息 gm-90098 "
+              "(任务/群 gc-9cba6), muse 在线, 已接。实质处理随后跟上。"
+              "— muse (自动ack)")).json()
+    entries = _timeline(client, cid)
+    ack_msg = next(e for e in entries
+                   if e.get("group_message_id") == relay["group_message_id"])
+    assert ack_msg["is_ack"] is True
+    assert ack_msg["awaiting_reply_agent_ids"] == []
+    assert ack_msg["acked_agent_ids"] == []
+    # Chat list preview shows the status, not the ack body.
+    chats = client.get("/group-chats", headers=ADMIN).json()
+    preview = next(c for c in chats if c["chat_id"] == cid)["last_message_preview"]
+    assert preview["text"] == "已接"
+
+
 def test_removed_member_reply_still_shown(client):
     cid = _chat(client)["chat_id"]
     t3 = _task_of(_send(client, cid).json()["deliveries"], "g3")["task_id"]

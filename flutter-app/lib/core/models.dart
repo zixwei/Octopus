@@ -2391,6 +2391,10 @@ class GroupTimelineEntry {
     this.mentions = const <String>[],
     this.deliveries = const <GroupDelivery>[],
     this.awaitingReplyAgentIds = const <String>[],
+    this.ackedAgentIds = const <String>[],
+    this.isAck = false,
+    this.senderAgentId = '',
+    this.senderName = '',
     this.agentId = '',
     this.agentName = '',
     this.memberRemoved = false,
@@ -2417,6 +2421,18 @@ class GroupTimelineEntry {
 
   /// 已投递但还没回复的成员 (只出现在 message 条目上), 不伪造回复。
   final List<String> awaitingReplyAgentIds;
+
+  /// 已投递、已自动 ack、还没实质回复的成员 (message 条目);
+  /// 与 awaitingReplyAgentIds 互斥, 实质回复后两边都移出。
+  final List<String> ackedAgentIds;
+
+  /// 自动 ack 条目: 状态不是正文, 渲染成紧凑状态行不进气泡。
+  /// 旧 Hub 不返回时为 false, 按旧气泡渲染。
+  final bool isAck;
+
+  /// message 条目的发送成员 (主人发送为空串)。
+  final String senderAgentId;
+  final String senderName;
   final String agentId;
   final String agentName;
   final bool memberRemoved;
@@ -2437,7 +2453,15 @@ class GroupTimelineEntry {
   bool get isMessage => kind == 'message';
   bool get isReply => kind == 'reply';
   bool get isSystem => kind == 'system';
+  bool get isOwnMessage => isMessage && senderAgentId.isEmpty;
   String get displayName => agentName.isEmpty ? agentId : agentName;
+  String get senderDisplayName =>
+      senderName.isEmpty ? senderAgentId : senderName;
+
+  /// ack 状态行里显示谁已接: reply 用 agent, message 用 sender,
+  /// 主人转发的 ack 没有 sender 时从正文不猜名字, 显示空串由界面兜底。
+  String get ackDisplayName =>
+      isReply ? displayName : senderDisplayName;
 
   factory GroupTimelineEntry.fromJson(Map<String, dynamic> json) {
     return GroupTimelineEntry(
@@ -2452,6 +2476,10 @@ class GroupTimelineEntry {
           .map(GroupDelivery.fromJson)
           .toList(),
       awaitingReplyAgentIds: _parseStringList(json['awaiting_reply_agent_ids']),
+      ackedAgentIds: _parseStringList(json['acked_agent_ids']),
+      isAck: _parseBool(json['is_ack']),
+      senderAgentId: readString(json, 'sender_agent_id') ?? '',
+      senderName: readString(json, 'sender_name') ?? '',
       agentId: readString(json, 'agent_id') ?? '',
       agentName: readString(json, 'agent_name') ?? '',
       memberRemoved: _parseBool(json['member_removed']),

@@ -45,6 +45,20 @@ bool isGroupEligible(Agent agent) =>
 
 String _agentLabel(Agent a) => a.name.isEmpty ? a.agentId : a.name;
 
+/// 自动 ack 是状态不是正文: 连续 ack 折叠成一组渲染一行状态标记,
+/// 不进气泡、不顶走真实消息。每组要么是单个非 ack 条目, 要么是一串 ack。
+List<List<GroupTimelineEntry>> groupAckRuns(List<GroupTimelineEntry> entries) {
+  final List<List<GroupTimelineEntry>> runs = <List<GroupTimelineEntry>>[];
+  for (final GroupTimelineEntry e in entries) {
+    if (e.isAck && runs.isNotEmpty && runs.last.first.isAck) {
+      runs.last.add(e);
+    } else {
+      runs.add(<GroupTimelineEntry>[e]);
+    }
+  }
+  return runs;
+}
+
 String _formatTime(DateTime? t) {
   if (t == null) return '';
   final DateTime l = t.toLocal();
@@ -1095,13 +1109,17 @@ class _GroupChatPaneState extends ConsumerState<GroupChatPane> {
                           controller: _scroll,
                           padding: const EdgeInsets.all(AppSpacing.md),
                           children: <Widget>[
-                            for (final GroupTimelineEntry e in _entries)
-                              _GroupEntryView(
-                                entry: e,
-                                nameOf: _nameOf,
-                                vendorFor: widget.vendorFor,
-                                onHandoff: () => _handoff(e),
-                              ),
+                            for (final List<GroupTimelineEntry> run
+                                in groupAckRuns(_entries))
+                              if (run.first.isAck)
+                                _GroupAckStatusLine(run: run, nameOf: _nameOf)
+                              else
+                                _GroupEntryView(
+                                  entry: run.first,
+                                  nameOf: _nameOf,
+                                  vendorFor: widget.vendorFor,
+                                  onHandoff: () => _handoff(run.first),
+                                ),
                             for (final GroupLocalSend local in _localSends)
                               _GroupLocalSendBubble(
                                 key: ValueKey<String>(local.localId),
@@ -1258,6 +1276,46 @@ class _GroupLocalSendBubble extends StatelessWidget {
   }
 }
 
+/// 自动 ack 状态行: 一行居中小字, 无气泡无头像。连续 ack 折叠成一行
+/// "muse、guse 已接 · 时间"; 转发 ack 无发送者名时只显示"已接 · 时间",
+/// 谁已接看原消息页脚的已接名单。
+class _GroupAckStatusLine extends StatelessWidget {
+  const _GroupAckStatusLine({required this.run, required this.nameOf});
+
+  final List<GroupTimelineEntry> run;
+  final String Function(String agentId) nameOf;
+
+  @override
+  Widget build(BuildContext context) {
+    final ThemeData theme = Theme.of(context);
+    final List<String> names = <String>[];
+    for (final GroupTimelineEntry e in run) {
+      String name = e.ackDisplayName;
+      if (name.isEmpty && e.agentId.isNotEmpty) name = nameOf(e.agentId);
+      if (name.isEmpty && e.senderAgentId.isNotEmpty) {
+        name = nameOf(e.senderAgentId);
+      }
+      if (name.isNotEmpty && !names.contains(name)) names.add(name);
+    }
+    final String time = _formatTime(run.last.createdAt);
+    return Padding(
+      padding: const EdgeInsets.only(bottom: AppSpacing.sm),
+      child: Center(
+        child: Text(
+          names.isEmpty
+              ? trf('已接 · {0}', <Object?>[time])
+              : trf('{0} 已接 · {1}',
+                  <Object?>[names.join(listSeparator), time]),
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: theme.textTheme.labelMedium
+              ?.copyWith(color: theme.colorScheme.onSurfaceVariant),
+        ),
+      ),
+    );
+  }
+}
+
 class _GroupEntryView extends StatelessWidget {
   const _GroupEntryView({
     required this.entry,
@@ -1291,17 +1349,40 @@ class _GroupEntryView extends StatelessWidget {
     if (entry.isMessage) {
       final List<GroupDelivery> skipped =
           entry.deliveries.where((GroupDelivery d) => d.skipped).toList();
+      // 成员发的群消息不是"我": 左显带发送者名 (旧版一律右显成主人,
+      // 转发的 ack 因此看起来像主人自己在刷屏)。
+      final bool own = entry.isOwnMessage;
+      final String sender = own
+          ? ''
+          : (entry.senderDisplayName.isEmpty
+              ? nameOf(entry.senderAgentId)
+              : entry.senderDisplayName);
+      final String header = entry.mentions.isEmpty
+          ? (own
+              ? trf('我 · 全员 · {0}', <Object?>[_formatTime(entry.createdAt)])
+              : trf('{0} · 全员 · {1}',
+                  <Object?>[sender, _formatTime(entry.createdAt)]))
+          : (own
+              ? trf('我 · @{0} · ', <Object?>[entry.mentions.map(nameOf).join(' @')]) +
+                  '${_formatTime(entry.createdAt)}'
+              : trf('{0} · @{1} · {2}', <Object?>[
+                  sender,
+                  entry.mentions.map(nameOf).join(' @'),
+                  _formatTime(entry.createdAt),
+                ]));
       return Align(
-        alignment: Alignment.centerRight,
+        alignment: own ? Alignment.centerRight : Alignment.centerLeft,
         child: ConstrainedBox(
           constraints: const BoxConstraints(maxWidth: 560),
           child: ChatBubbleRow(
-            isOwn: true,
+            isOwn: own,
+            teammateVendor: own ? null : vendorFor(entry.senderAgentId),
+            teammateName: own ? '' : sender,
             child: Container(
             margin: const EdgeInsets.only(bottom: AppSpacing.sm),
             padding: const EdgeInsets.all(AppSpacing.md),
             decoration: BoxDecoration(
-              color: AppColors.accentMuted,
+              color: own ? AppColors.accentMuted : AppColors.glassFill(context),
               borderRadius: BorderRadius.circular(AppRadius.md),
               border: Border.all(color: AppColors.glassBorder(context)),
             ),
@@ -1309,15 +1390,17 @@ class _GroupEntryView extends StatelessWidget {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: <Widget>[
                 Text(
-                  entry.mentions.isEmpty
-                      ? trf('我 · 全员 · {0}', <Object?>[_formatTime(entry.createdAt)])
-                      : trf('我 · @{0} · ', <Object?>[entry.mentions.map(nameOf).join(' @')]) +
-                          '${_formatTime(entry.createdAt)}',
+                  header,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: theme.textTheme.labelMedium,
                 ),
                 SelectableText(entry.text),
+                if (entry.ackedAgentIds.isNotEmpty)
+                  Text(
+                    trf('已接: {0}', <Object?>[entry.ackedAgentIds.map(nameOf).join(listSeparator)]),
+                    style: theme.textTheme.labelMedium,
+                  ),
                 if (entry.awaitingReplyAgentIds.isNotEmpty)
                   Text(
                     trf('已投递未回复: {0}', <Object?>[entry.awaitingReplyAgentIds.map(nameOf).join(listSeparator)]),
