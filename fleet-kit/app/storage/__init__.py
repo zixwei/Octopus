@@ -2799,20 +2799,70 @@ def delete_approval_grant(grant_id, tenant_id):
 def void_pending_approvals(operations, decided_by, decided_at):
     """Bulk-deny pending approvals for exactly these operations.
     Original reason text is kept; only status/decision fields move.
-    Returns the number of rows voided."""
+    Returns the number of rows voided.
+
+    Audit parity with set_approval_decision (wuse B1, PR #354): every
+    voided row emits an approval.decided hub event in the same
+    transaction, same envelope shape, so the bulk void leaves the
+    same audit trail (and console refresh signal) as deciding each
+    row one by one. Idempotent: a second run matches no pending
+    rows and emits no events."""
     ops = [o for o in operations if isinstance(o, str) and o]
     if not ops:
         return 0
     marks = ",".join("?" for _ in ops)
     with connect() as conn:
+        rows = conn.execute(
+            "SELECT approval_id, tenant_id, operation, target, reason "
+            "FROM approvals WHERE status='pending' "
+            f"AND operation IN ({marks})",
+            tuple(ops),
+        ).fetchall()
+        if not rows:
+            return 0
         cur = conn.execute(
             "UPDATE approvals SET status='denied', decided_by=?, "
             "decided_at=? WHERE status='pending' "
             f"AND operation IN ({marks})",
             (decided_by, decided_at, *ops),
         )
+        # Only rows this UPDATE actually voided get an event. The
+        # SELECT and UPDATE run on one connection/transaction, so
+        # they see the same pending set; rowcount guards the count.
+        assert cur.rowcount == len(rows)
+        from app.messaging import build_envelope
+
+        for row in rows:
+            # Tenant-scoped target resolution, same as
+            # set_approval_decision: only a task of the row's own
+            # tenant may be the envelope task_id.
+            target_row = conn.execute(
+                "SELECT 1 FROM tasks WHERE task_id = ? AND tenant_id = ?",
+                (row["target"], row["tenant_id"]),
+            ).fetchone()
+            resolved_task_id = (
+                row["target"] if target_row else row["approval_id"]
+            )
+            envelope = build_envelope(
+                tenant_id=row["tenant_id"],
+                sender_agent_id=decided_by,
+                recipient_agent_id="console",
+                task_id=resolved_task_id,
+                event_type="approval.decided",
+                payload={
+                    "approval_id": row["approval_id"],
+                    "decision": "denied",
+                    "reason": row["reason"],
+                    "decided_by": decided_by,
+                },
+            )
+            insert_hub_event(
+                conn, tenant_id=row["tenant_id"],
+                task_id=resolved_task_id,
+                event_type="approval.decided", envelope=envelope,
+            )
         conn.commit()
-        return cur.rowcount
+        return len(rows)
 
 
 def set_approval_decision(approval_id, status, decided_by, decided_at, reason, tenant_id=None):
