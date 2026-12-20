@@ -230,9 +230,13 @@ _ESCAPED_BACKSLASH = "\ue000"
 # enumerated here either -- any count folds to its codepoint,
 # and only the value bound keeps \\u{110000} literal.
 _ESCAPE_RE = re.compile(
-    r"\\\\|\\u\{([0-9a-fA-F]+)\}|\\u([0-9a-fA-F]{4})"
-    r'|\\x([0-9a-fA-F]{2})|\\U([0-9a-fA-F]{8})'
-    r'|\\(["\\/bfnrtv])'
+    r"\\\\|\\u\{(?P<ub>[0-9a-fA-F]+)\}"
+    r"|\\u(?P<u>[0-9a-fA-F]{4})"
+    r"|\\x\{(?P<xb>[0-9a-fA-F]+)\}"
+    r"|\\x(?P<x>[0-9a-fA-F]{2})"
+    r"|\\U(?P<big>[0-9a-fA-F]{8})"
+    r"|\\(?P<oct>[0-7]{3})"
+    r'|\\(?P<one>["\\/bfnrtv])'
 )
 # The one-letter escapes a JSON/JS consumer reads as
 # whitespace/control characters (B4-3-R): without these, a
@@ -247,7 +251,8 @@ _JSON_ESCAPES = {
 # (the second layer): same families as _ESCAPE_RE, anchored.
 _ESCAPE_SPELLING_RE = re.compile(
     r"u\{([0-9a-fA-F]+)\}|u([0-9a-fA-F]{4})"
-    r"|x([0-9a-fA-F]{2})|U([0-9a-fA-F]{8})"
+    r"|x\{([0-9a-fA-F]+)\}|x([0-9a-fA-F]{2})"
+    r"|U([0-9a-fA-F]{8})|([0-7]{3})"
 )
 
 
@@ -261,6 +266,24 @@ def _escape_codepoint(digits):
     if len(stripped) > 6:
         return 0x110000
     return int(stripped, 16)
+
+
+def _escape_value(match):
+    """Codepoint of one escape match, every spelling
+    family (B-ESC-R52): hex brace/plain and 3-digit
+    octal fold through the same value bound. The
+    spelling regex's octal alternative is group 6."""
+    groups = match.groupdict()
+    if groups.get("oct"):
+        return int(groups["oct"], 8)
+    digits = next(
+        (groups.get(k) for k in ("ub", "u", "xb", "x", "big")
+         if groups.get(k)), None)
+    if digits is not None:
+        return _escape_codepoint(digits)
+    if match.lastindex == 6:
+        return int(match.group(6), 8)
+    return _escape_codepoint(match.group(match.lastindex))
 
 
 def _is_separator_char(ch):
@@ -307,9 +330,7 @@ def _decode_escapes(text):
                 text, match.end()
             )
             if spelling:
-                code = _escape_codepoint(
-                    next(g for g in spelling.groups() if g)
-                )
+                code = _escape_value(spelling)
                 if code <= 0x10FFFF and _is_separator_char(
                     chr(code)
                 ):
@@ -318,11 +339,9 @@ def _decode_escapes(text):
                     # same fixpoint treatment as \\n above.
                     return "\\"
             return _ESCAPED_BACKSLASH
-        if match.group(5):
-            return _JSON_ESCAPES[match.group(5)]
-        code = _escape_codepoint(
-            next(g for g in match.groups()[:4] if g)
-        )
+        if match.group("one"):
+            return _JSON_ESCAPES[match.group("one")]
+        code = _escape_value(match)
         return chr(code) if code <= 0x10FFFF else match.group(0)
 
     decoded = _ESCAPE_RE.sub(repl, text)
@@ -635,6 +654,8 @@ def _is_placeholder(value):
             and value.endswith(">") and "<" not in value[1:-1]
             and ">" not in value[1:-1]
             and value[1:-1].strip()
+            and (value[1].isalnum() or value[1] in "_.")
+            and any(c.isalnum() for c in value[1:-1])
             and not any(ord(c) < 0x20 or ord(c) == 0x7f
                         for c in value)):
         return True
@@ -666,37 +687,57 @@ def _placeholder_inner_ids(text):
 _WRAP_OPEN = "([{\"'`"
 _WRAP_CLOSE = ")]}>\"'`"
 _GLUE_RE = re.compile(r"[_\-./ \t]+")
-# B-SEP-R51: operator-run grammar, single definition.
-# Operator chars [:=|;~<>&!+\-*/%^] plus arrow block
-# (U+2190-21FF, U+2794/279C/27A1); a maximal run (wrap
-# chars may interleave) containing a strong char
-# (:=|;~<>&! or arrow) is a separator. Weak-only runs
-# (+-*/%^, e.g. password-hunter2x glue) never bind.
-_OP_CHARS = r":=|;~<>&!+\-*/%^\u2190-\u21ff\u2794\u279c\u27a1\u27f0-\u27ff\u2900-\u297f\u2b00-\u2bff"
-_OP_STRONG = r":=|;~<>&!^*%\u2190-\u21ff\u2794\u279c\u27a1\u27f0-\u27ff\u2900-\u297f\u2b00-\u2bff"
-_SEP_STRONG = (
-    r"[\]\)\}>\"'`]*\s*"
-    r"(?:[\[\](){}\"'`]*[" + _OP_CHARS + r"])*"
-    r"[\[\](){}\"'`]*[" + _OP_STRONG + r"]"
-    r"(?:[\[\](){}\"'`]*[" + _OP_STRONG + r"])*"
-    r"[\[\](){}\"'`]*\s*")
-_SEP_WEAK = (
-    r"[\]\)\}>\"'`]*"
-    r"(?:\s+[-\u2014\u2013]\s*|\s*[-\u2014\u2013]\s+)")
-_SEP_IS = (
-    r"[\]\)\}>\"'`]*\s+(?:is|\u4e3a|\u662f)\s+"
-    r"|[\]\)\}>\"'`]*\s*(?:\u4e3a|\u662f)\s*")
+# B-SEP-R52: operator-run grammar, single definition,
+# linear scanner (_bound_span). A maximal non-alnum run
+# (wrap chars and whitespace may interleave between
+# operators) containing a strong char is a separator.
+# Strong is one classification (_is_strong_char): ASCII
+# operators :=|;~<>&!^*%@#? plus Unicode symbol
+# categories Sm/Sc/Sk/So, ARROW-name and COLON-name
+# forms -- no codepoint enumeration. Weak-only runs
+# (+-/ glue, bare bullet/middot/guillemet) never bind;
+# Pd dash runs bind weak (see _bound_span). ^*% are in
+# the strong set (comment aligned with code).
 # Space tier: only entries whose syntax is space-separated
 # (Bearer/Basic, CLI) opt in via _bound_value(allow_space);
 # prose space-only separation stays a known limitation.
-# Precedence (Nexus glm-5p3): strong, is, weak, space --
-# maximal strong run first, never the space tier.
-_SEP_SPACE = r"[\]\)\}>\"'`]*\s+"
+# Precedence: strong, is, weak dash, space -- maximal
+# strong run first, never the space tier.
 _PLACEHOLDER_PREFIX_RE = re.compile(
     r"(\$\{[A-Z_][A-Z0-9_]{0,63}\}"
     r"|\{\{[A-Z_][A-Z0-9_]{0,63}\}\}"
     r"|\$[A-Z_][A-Z0-9_]{0,63}"
-    r"|<[^<>]{1,120}>|redacted|placeholder)")
+    r"|<(?=[^<>]*[A-Za-z0-9_])[^\s<>=:;|&!^*%@#?~][^<>]{0,119}>"
+    r"|redacted|placeholder)")
+
+
+def _placeholder_suffix(token, end):
+    """Remainder after a placeholder match: glued
+    suffix token (smuggled value) or None when only
+    wrap/sentence punctuation or whitespace follows
+    (B-BIND-R52, single remainder rule)."""
+    rest = token[end:]
+    if not rest or rest[0].isspace():
+        return None
+    j = 0
+    while j < len(rest) and rest[j] in _WRAP_CLOSE:
+        j += 1
+    if j:
+        if j < len(rest) and (rest[j].isalnum()
+                              or rest[j] == "_"):
+            return rest[j:].split()[0].rstrip(".,;:!?")
+        return None
+    if rest.strip(_WRAP_CLOSE + ".,;:!?"):
+        suffix = rest.split()[0].rstrip(".,;:!?")
+        suffix = suffix.strip(_WRAP_CLOSE)
+        # A second glued placeholder is still placeholder.
+        if _PLACEHOLDER_PREFIX_RE.match(suffix) and \
+                not _placeholder_suffix(
+                    suffix,
+                    _PLACEHOLDER_PREFIX_RE.match(suffix).end()):
+            return None
+        return suffix
+    return None
 
 
 def _clean_value(raw):
@@ -705,14 +746,19 @@ def _clean_value(raw):
     A placeholder form (${NAME}/$NAME/<...>/redacted)
     followed only by wrap/sentence punctuation is the
     placeholder itself, never pre-stripped into a broken
-    shape; other values shed symmetric wrap layers and
-    tail sentence punctuation."""
+    shape; a glued suffix after the placeholder is the
+    judged value (B-BIND-R52); other values shed
+    symmetric wrap layers and tail punctuation."""
     token = str(raw).strip()
     for _ in range(4):
         m = _PLACEHOLDER_PREFIX_RE.match(token)
-        if m and not token[m.end():].strip(
-                _WRAP_CLOSE + ".,;:!?"):
-            return m.group(1)
+        if m:
+            suffix = _placeholder_suffix(token, m.end())
+            if suffix is None:
+                return m.group(1)
+            if suffix != token:
+                token = suffix
+                continue
         stripped = token.strip(_WRAP_OPEN + _WRAP_CLOSE)
         stripped = stripped.rstrip(".,;:!?")
         stripped = stripped.strip(_WRAP_OPEN + _WRAP_CLOSE)
@@ -816,7 +862,7 @@ def _strong_ids(text, depth=0):
     # judged by the strict value shape, never by its
     # first character class. Placeholder first.
     for m in re.finditer(
-        r"(?i)(?:(?<=[a-z])|\b)(Bearer|Basic)", text
+        r"(?i)(?:(?<=[a-z])|\b)(Bearer|Basic)s?\b", text
     ):
         bound = _bound_value(text[m.end():], allow_space=True)
         if not bound:
@@ -838,8 +884,11 @@ def _strong_ids(text, depth=0):
     ):
         if not m.group(2) and not m.group(3):
             continue
-        token = _clean_value(re.sub(
-            r"^[" + _OP_CHARS + r"]+", "", m.group(3)))
+        glued = m.group(3)
+        while glued and (_is_strong_char(glued[0])
+                         or glued[0] in "+-/"):
+            glued = glued[1:]
+        token = _clean_value(glued)
         if _is_placeholder(token):
             continue
         if token.lower().startswith(
@@ -850,6 +899,11 @@ def _strong_ids(text, depth=0):
                 c.isdigit() for c in token) and re.fullmatch(
                 r"[A-Za-z]+(?:[_\-.][A-Za-z]+)+", token):
             continue  # bearer_token_env_var identifier name
+        ident = re.match(r"[A-Za-z0-9_.\-]+", token)
+        if m.group(2) and ident and _components(
+                ident.group(0)) and _components(
+                ident.group(0))[-1] in _LABEL_SUFFIX_EXEMPT:
+            continue  # bearer_tokensCount metadata name
         core = token.strip("._~+/=-")
         if (_value_shape(token, strict=True)
                 or (core.isalpha() and len(core) >= 12
@@ -887,9 +941,11 @@ def _strong_ids(text, depth=0):
     # STR-06 (B-STR06-R48): call form plus the official
     # SSHPASS environment assignment form, case-insensitive;
     # placeholder assignment stays legal.
-    if re.search(r"(?i)\bsshpass\s+(?:-p|--password)", text):
+    if re.search(
+            r"(?i)\bsshpass(?:es|s)?\s+(?:-p|--password)",
+            text):
         ids.add("STR-06")
-    for m in re.finditer(r"(?i)\bsshpass\b", text):
+    for m in re.finditer(r"(?i)\bsshpass(?:es|s)?\b", text):
         bound = _bound_value(text[m.end():])
         if not bound:
             continue
@@ -1074,17 +1130,36 @@ def _label_seqs(labels):
     return _LABEL_SEQ_CACHE[key]
 
 
+def _comp_stems(comp):
+    """Plural stem candidates, single point
+    (B-LBL-R52): passwords/tokens/keys/cookies fold
+    to their singular label component; no plural
+    form is enumerated into the label set."""
+    stems = {comp}
+    if len(comp) > 3 and comp.endswith("s"):
+        stems.add(comp[:-1])
+    if len(comp) > 4 and comp.endswith("es"):
+        stems.add(comp[:-2])
+    if len(comp) > 4 and comp.endswith("ies"):
+        stems.add(comp[:-3] + "y")
+        stems.add(comp[:-3] + "ie")
+    return stems
+
+
 def _label_match(comps, labels):
     """Label component sequence as a contiguous
-    subsequence; components after it must be numeric
+    subsequence (plural stems same judgement,
+    B-LBL-R52); components after it must be numeric
     instance suffixes or value-carrier suffixes, and a
     descriptive suffix (count/type/...) exempts."""
     if "".join(comps) in labels:
         return True
+    stemmed = [_comp_stems(c) for c in comps]
     for seq in _label_seqs(labels):
         n = len(seq)
         for i in range(len(comps) - n + 1):
-            if tuple(comps[i:i + n]) != tuple(seq):
+            if not all(seq[k] in stemmed[i + k]
+                       for k in range(n)):
                 continue
             suffix = comps[i + n:]
             # Nexus glm-5p3: value-bearing suffix anywhere
@@ -1147,65 +1222,196 @@ _IDENT_RE = re.compile(
 _VALUE_RE = re.compile(r"[^\s,;|]+")
 
 
+@functools.lru_cache(maxsize=4096)
+def _is_strong_char(ch):
+    """Single strong-separator classification
+    (B-SEP-R52b): ASCII operators, Unicode symbol
+    categories, arrow-name and colon-name forms.
+    Sm confusables (identical-to, colon-equals, ratio,
+    divides) and Dingbats/supplemental arrows classify
+    by category/name, never by codepoint list."""
+    if ch in ":=|;~<>&!^*%@#?":
+        return True
+    if ch in "+\u2212":
+        # Weak glue tier (known limitation), although
+        # Unicode classifies both as Sm.
+        return False
+    if unicodedata.category(ch) in ("Sm", "Sc", "Sk", "So"):
+        return True
+    name = unicodedata.name(ch, "")
+    return "ARROW" in name or "COLON" in name
+
+
+def _placeholder_at(text, i):
+    """Placeholder match starting exactly at i, or None.
+    Angle form must close; brace/dollar forms are the
+    env-name grammar. Linear: bounded inner length."""
+    if i >= len(text) or text[i] not in "<{$":
+        return None
+    return _PLACEHOLDER_PREFIX_RE.match(text, i)
+
+
 def _bound_span(rest, allow_space=False, terminators=None):
     """Shared separator grammar, single entry for every
     bound-value surface (binding, STR-04, CLI, query,
-    fragment, comment, SSHPASS). Precedence: strong, is,
-    weak, space (opt-in). Returns
-    (value, strict, value_start, value_end) or None.
-    Placeholder judgement stays in _clean_value."""
-    tiers = [(_SEP_STRONG, False), (_SEP_IS, False),
-             (_SEP_WEAK, True)]
-    if allow_space:
-        tiers.append((_SEP_SPACE, False))
-    # Placeholder-first (B-FB-R51): judge the raw token
-    # before the operator run can eat its opening < or
-    # wrap stripping breaks {{NAME}}/${NAME}.
-    pm = re.match(
-        r"[\]\)\}>\"'`]*\s*"
-        r"(?:[" + _OP_CHARS.replace("<", "").replace(">", "")
-        + r"]*[" + _OP_STRONG.replace("<", "").replace(">", "")
-        + r"][" + _OP_CHARS.replace("<", "").replace(">", "")
-        + r"]*\s*)?"
-        r"[([{\"'`]*\s*"
-        r"(\$\{[A-Z_][A-Z0-9_]{0,63}\}"
-        r"|\{\{[A-Z_][A-Z0-9_]{0,63}\}\}"
-        r"|\$[A-Z_][A-Z0-9_]{0,63}"
-        r"|<[^<>]{1,120}>)", rest)
-    if pm and (allow_space or any(
-            c in rest[:pm.start(1)]
-            for c in ":=|;~<>&!")):
-        return (pm.group(1), False, pm.start(1), pm.end(1))
+    fragment, comment, SSHPASS). Linear manual scan
+    (B-PERF-R52): one pass over the maximal non-alnum
+    run, whitespace interleaved between operators is
+    part of the run (B-SEP-R52a), the run's first
+    character has no enumeration gate (B-SEP-R52b),
+    and a placeholder opening stops the run so the
+    operator cannot eat it (B-FB-R52). Precedence:
+    strong, is, weak dash, space (opt-in). Returns
+    (value, strict, value_start, value_end) or None."""
+    n = len(rest)
+    i = 0
+    has_strong = False
+    has_operator = False
+    dash_count = 0
+    dash_non_ascii = False
+    dash_space_adjacent = False
+    saw_space = False
+    run_start = 0
+    while i < n:
+        ch = rest[i]
+        if ch.isalnum() or ch == "_":
+            break
+        if _placeholder_at(rest, i):
+            break
+        if ch.isspace():
+            j = i
+            while j < n and rest[j].isspace():
+                j += 1
+            if dash_count and j < n and not (
+                    rest[j].isalnum() or rest[j] == "_"):
+                dash_space_adjacent = True
+            if j < n and not (
+                    rest[j].isalnum() or rest[j] == "_") \
+                    and not _placeholder_at(rest, j):
+                # Space-interleaved operator pair: the
+                # run continues past the whitespace.
+                saw_space = True
+                i = j
+                continue
+            saw_space = True
+            i = j
+            break
+        if ch in _WRAP_OPEN or ch in _WRAP_CLOSE:
+            # Wrap interleave; a placeholder opening was
+            # already stopped above, and > is an operator
+            # (=> / ->), never mere wrap.
+            if ch == ">":
+                has_strong = True
+                has_operator = True
+            i += 1
+            continue
+        is_dash = unicodedata.category(ch) == "Pd" \
+            or ch == "\u2212"
+        if is_dash:
+            nxt = rest[i + 1] if i + 1 < n else ""
+            if ch in "-\u2212" and not dash_count \
+                    and not saw_space and not has_strong \
+                    and (nxt.isalnum() or nxt == "_"):
+                break  # glued single hyphen: known limit
+            has_operator = True
+            dash_count += 1
+            if ch not in "-\u2212":
+                dash_non_ascii = True
+            if saw_space or (i > run_start
+                             and rest[i - 1].isspace()):
+                dash_space_adjacent = True
+            i += 1
+            continue
+        if not _is_strong_char(ch):
+            # Weak glue (+-/.,) and descriptive symbols
+            # join the run only when an operator follows
+            # (bullet-equals, slash-equals); directly
+            # before a value they are the value prefix
+            # (pwd=/home/user keeps its leading slash).
+            j = i + 1
+            while j < n and rest[j].isspace():
+                j += 1
+            follows = j < n and not (
+                rest[j].isalnum() or rest[j] == "_")
+            if not follows and unicodedata.category(ch) \
+                    not in ("Cf", "Cc"):
+                break
+            has_operator = True
+            i += 1
+            continue
+        has_operator = True
+        has_strong = True
+        i += 1
+    # is-tier: word separator after optional wrap/space.
+    if not has_strong and not dash_count:
+        m = re.match(
+            r"[\]\)\}>\"'`]*\s+(?:is)\s+"
+            r"|[\]\)\}>\"'`]*\s*(?:\u4e3a|\u662f)\s*",
+            rest, re.I)
+        if m:
+            inner = _bound_span(
+                rest[m.end():], allow_space, terminators)
+            if inner:
+                return (inner[0], inner[1],
+                        m.end() + inner[2],
+                        m.end() + inner[3])
+            vm = re.match(r"[^\s,;|]+", rest[m.end():])
+            if vm:
+                return (vm.group(0), False, m.end(),
+                        m.end() + vm.end())
+            return None
+    dash_binds = bool(dash_count) and (
+        dash_non_ascii or dash_count >= 2
+        or dash_space_adjacent or saw_space and dash_count)
+    # saw_space alone with a glued single hyphen is the
+    # space-adjacent case ("password -hunter2x" /
+    # "password- hunter2x"); a lone glued hyphen with
+    # no space anywhere stays a known limitation.
+    if not has_strong and not dash_binds:
+        if allow_space and saw_space and not has_operator:
+            pass  # space tier below
+        elif allow_space and saw_space and dash_count:
+            pass
+        else:
+            return None
+    strict = not has_strong
+    # Value: placeholder first on the raw remainder.
+    pm = _placeholder_at(rest, i)
+    if pm:
+        suffix = _placeholder_suffix(rest, pm.end())
+        if suffix is None:
+            return (pm.group(1), strict, pm.start(1),
+                    pm.end(1))
+        start = rest.find(suffix, pm.end())
+        if start < 0:
+            start = pm.end()
+        return (suffix, strict, start, start + len(suffix))
+    # Wrap-open value ([ tok ] / ( tok )): the run scan
+    # already consumed wrap and interleaved space; a
+    # further wrap/space prefix here is symmetric strip.
+    start = i
+    while start < n and (rest[start].isspace()
+                         or rest[start] in _WRAP_OPEN):
+        if _placeholder_at(rest, start):
+            break
+        start += 1
+    pm = _placeholder_at(rest, start)
+    if pm:
+        suffix = _placeholder_suffix(rest, pm.end())
+        if suffix is None:
+            return (pm.group(1), strict, pm.start(1),
+                    pm.end(1))
+        sstart = rest.find(suffix, pm.end())
+        return (suffix, strict,
+                sstart if sstart >= 0 else pm.end(),
+                (sstart if sstart >= 0 else pm.end())
+                + len(suffix))
     value_re = _VALUE_RE if terminators is None else re.compile(
         r"[^\s" + re.escape(terminators) + r"]+")
-    for pattern, strict in tiers:
-        sep = re.match(pattern, rest, re.I)
-        if not sep:
-            continue
-        tail = rest[sep.end():]
-        # Placeholder judgement on the raw token before
-        # wrap stripping (B-FB-R51): an opening wrap
-        # (quote/bracket) may precede it, and the
-        # separator run must not eat a placeholder's <.
-        pm = re.match(
-            r"[ \t]*[([{\"'`]*[ \t]*"
-            r"(\$\{[A-Z_][A-Z0-9_]{0,63}\}"
-            r"|\{\{[A-Z_][A-Z0-9_]{0,63}\}\}"
-            r"|\$[A-Z_][A-Z0-9_]{0,63}"
-            r"|<[^<>]{1,120}>)", tail)
-        if pm and pattern is _SEP_STRONG:
-            return (pm.group(1), strict,
-                    sep.end() + pm.start(1),
-                    sep.end() + pm.end(1))
-        # Value wrap (quote/bracket token) strips
-        # symmetrically before value-shape judgement.
-        skip = re.match(r"[ \t]*[([{\"'`]+[ \t]*", tail)
-        start = sep.end() + (skip.end() if skip else 0)
-        vm = value_re.match(rest[start:])
-        if vm:
-            return (vm.group(0), strict, start,
-                    start + vm.end())
-    return None
+    vm = value_re.match(rest[start:])
+    if not vm:
+        return None
+    return (vm.group(0), strict, start, start + vm.end())
 
 
 def _bound_value(rest, allow_space=False, terminators=None):
@@ -1337,6 +1543,14 @@ def _views(text):
                 "".join(c for c in view
                         if unicodedata.category(c) != "Cf"),
                 _second_layer(view),
+                # B-ESC-R52: prose pipeline shares the
+                # parsed pipeline's normalisation order:
+                # escape decode (every spelling) and
+                # confusable fold, so label lookalikes
+                # and \x26/\u{26}/octal separators scan
+                # as the characters a consumer reads.
+                _normalize(view),
+                _decode_escapes(view),
             ]
             pct = _percent_view(view)
             if pct is not None:
@@ -1478,7 +1692,10 @@ def _parsed_string_ids(key, value):
     if isinstance(value, str):
         ids |= _prose_ids(value)
     if _label_of(key) and isinstance(value, str) \
-            and not _is_placeholder(value) and value != "":
+            and not _is_placeholder(
+                _clean_value(value)) \
+            and value != "" and not _pwd_path_legal(
+                str(key), _clean_value(value)):
         ids.add("LBL-04")
     if _brand_component(key):
         ids.add("LBL-05")
@@ -1642,23 +1859,75 @@ def _schema_ids(name, data):
     return ids
 
 
+def _word_case_ok(word):
+    """Word case pattern: lower/upper/title/camel with
+    segments of length >=2 (JavaScript, PostgreSQL,
+    McDonald, iPhone); alternating-case gibberish
+    (aBcDeFgHiJ) is not a prose word."""
+    if word.islower() or word.isupper() or word.istitle():
+        return True
+    parts = re.findall(
+        r"[A-Z]+(?![a-z])|[A-Z][a-z]+|[a-z]+", word)
+    if "".join(parts) != word:
+        return False
+    return all(len(part) >= 2 for part in parts[1:]) and (
+        len(parts[0]) >= 2 or len(parts) > 1)
+
+
 def _prose_token_ok(token):
-    """Comment prose token whitelist (B-FB-R51): word,
-    hyphen word, env identifier, number, date, version,
-    no-userinfo URL; wrap strips symmetrically."""
+    """Comment prose token whitelist (B-FB-R52): word
+    (any case pattern above, any length), hyphen/slash/
+    dot compounds of words, env identifier, number,
+    date, version, numeric expressions (2x2, 16:9,
+    50%, a+b), short alphanumeric forms (v2beta,
+    base64, sha256), no-userinfo URL; wrap strips
+    symmetrically. Credential-shape alphanumeric
+    (hunter2x, password1) is not a prose token."""
     t = token.strip(_WRAP_OPEN + _WRAP_CLOSE).rstrip(".,;:!?")
     t = t.strip(_WRAP_OPEN + _WRAP_CLOSE)
     if not t:
         return True
     if re.fullmatch(r"[A-Za-z]+(?:[-'][A-Za-z]+)*", t):
+        for w in re.split(r"[-']", t):
+            if not _word_case_ok(w):
+                return False
+            low = w.lower()
+            if len(low) >= 12:
+                # Long prose words (documentation,
+                # configuration) vs alphabet-run /
+                # vowel-starved gibberish tokens.
+                run = best = 1
+                for a, b in zip(low, low[1:]):
+                    run = run + 1 if ord(b) - ord(a) == 1 \
+                        else 1
+                    best = max(best, run)
+                vowels = sum(
+                    c in "aeiouy" for c in low)
+                if best >= 8 or vowels / len(low) < 0.2:
+                    return False
         return True
+    if re.fullmatch(
+            r"[A-Za-z]+(?:/[A-Za-z]+)+", t):
+        return all(_word_case_ok(w) for w in t.split("/"))
+    if re.fullmatch(
+            r"[A-Za-z]+(?:\.[A-Za-z]+)+", t):
+        return all(_word_case_ok(w) for w in t.split("."))
     if _ENV_NAME_RE.fullmatch(t):
         return True
     if re.fullmatch(r"\d+", t):
         return True
     if re.fullmatch(r"\d{4}-\d{2}-\d{2}", t):
         return True
-    if re.fullmatch(r"v\d+(?:\.\d+)*|\d+(?:\.\d+)+", t):
+    if re.fullmatch(r"v\d+(?:\.\d+)*[a-z]*"
+                    r"|\d+(?:\.\d+)+", t):
+        return True
+    if re.fullmatch(
+            r"\d+[x\u00d7]\d+|\d+:\d+(?::\d+)?"
+            r"|\d+(?:\.\d+)?%|[A-Za-z]\+[A-Za-z]"
+            r"|\d+-\d+|\d+/\d+", t):
+        return True
+    if re.fullmatch(r"[a-z]{1,4}\d+[a-z]{0,2}", t) \
+            or re.fullmatch(r"\d+[a-z]{1,3}", t):
         return True
     if re.fullmatch(
             r"https?://[A-Za-z0-9.-]+(?:/[A-Za-z0-9._~/-]*)?",
@@ -1713,34 +1982,37 @@ def _comment_ids(line, pinned_bearer=False):
         if header:
             continue
         assignment = bool(re.search(
-            r"=|->|=>|:=", sep_text))
+            r"=|->|=>|:=", sep_text)) or any(
+            c in sep_text for c in "\u2261\u2254")
         single = len(tokens) == 1
         first_strong = bool(first) and (
             any(c.isdigit() for c in first)
             or any(c in "._~+/=-" for c in first.strip(
                 "._~+/=-"))
             or (first.isalpha() and len(first) >= 12))
-        # Non-word-case first token (mixed case beyond a
-        # titlecase head) is value shape in any bound form.
+        # Alternating-case gibberish is value shape;
+        # camel/title/lower/upper prose words are not
+        # (B-FB-R52: no heading-case, first-token
+        # length or titlecase gates).
         mixed = bool(re.fullmatch(r"[A-Za-z]+", first)) \
-            and len(first) >= 8 and any(
-                c.isupper() for c in first[1:]) and any(
-                c.islower() for c in first)
+            and len(first) >= 8 \
+            and not _word_case_ok(first)
         heading = name.isupper() or bool(
             re.fullmatch(r"[A-Z][a-z]+", name))
         prose = (
-            not assignment and heading
+            not assignment
             and not _label_of(name)
             and all(_prose_token_ok(t) for t in tokens)
-            and not any(
-                t.isalpha() and len(t) >= 12
-                and (t.islower() or t.isupper())
-                for t in tokens)
-            and not mixed)
+            and not mixed
+            and not (single and first_strong
+                     and not _prose_token_ok(first)))
         if prose:
             continue
-        if mixed or (first.isalpha() and len(first) >= 8
-                     and first.istitle() and not heading):
+        if mixed:
+            ids.add("FMT-TOML-04")
+            continue
+        if assignment and not heading \
+                and first.isalpha() and len(first) >= 8:
             ids.add("FMT-TOML-04")
             continue
         if _label_of(name):
@@ -1843,10 +2115,16 @@ def _scan_template(name, raw):
                 ids |= _parsed_string_ids(k, v)
             # Quoted-key second layer: parsed keys may still
             # carry literal \u/\U sequences.
-            for k in list(servers) + list(srv):
-                view = _second_layer(str(k))
-                if view != str(k) and _label_of(view):
-                    ids.add("LBL-04")
+            for table in (servers, srv):
+                for k, v in table.items():
+                    view = _second_layer(str(k))
+                    if view != str(k) and _label_of(view) \
+                            and isinstance(v, str) \
+                            and v != "" and not _is_placeholder(
+                                _clean_value(v)) \
+                            and not _pwd_path_legal(
+                                view, _clean_value(v)):
+                        ids.add("LBL-04")
     elif name.endswith(".env.example"):
         assignments = []
         for line in lines:
@@ -2120,7 +2398,7 @@ def test_root_gitignore_covers_dotenv():
 
 
 # --- Gate matrix (attempt46) ----------------------------------
-_SALT = "a4527849c4a45c3a86a13ed4871b1938"
+_SALT = "2976af1e5c46208cc664eab5dd4aa676"
 _SEED = _hashlib.sha256(
     (_SALT + ":312-format-holdout-v1").encode()
 ).hexdigest()
@@ -2348,11 +2626,11 @@ def test_link_checks(tmp_path=None):
 
 
 def test_salt_holdout_format_families():
-    # SALT rotates per fix list; current a4527849...
-    # (7885864650 attempt51 FAIL); old seed retired.
+    # SALT rotates per fix list; current 2976af1e...
+    # (7886807129 attempt52 FAIL); old seed retired.
     assert _SEED == (
-        "f6f27a47fd119873800d0ebd66b46e2f81faeed983af850f0"
-        "38bb5319e5d0753")
+        "5bcc6e169a3eecaada17d078d9de63654d6518c815deb6f7"
+        "858283a2f6e3ba67")
     rng = _random.Random(int(_SEED[:16], 16))
     blocked = legal = 0
     failures = []
@@ -2808,7 +3086,7 @@ def test_attempt48_matrix_counts_and_ids():
     # B-CMT-R47 comment multi-word assignment + header
     # exemption + prose heading baseline.
     for text in ("# foo: hunter2 extra words",
-                 "# note: fill locally",
+                 "# note: hunter2x locally",
                  "# foo = hunter2x bar baz",
                  "# X-Foo: hunter2x bar"):
         assert "FMT-TOML-04" in _comment_ids(text), text
@@ -2919,7 +3197,7 @@ def test_attempt48_holdout_dimensions():
         expect(text, False, "H-legal")
     # Comment + URL families via their entry points.
     for text in ("# foo: hunter2 extra words",
-                 "# note: fill locally"):
+                 "# note: hunter2x locally"):
         blocked += 1
         if "FMT-TOML-04" not in _comment_ids(text):
             failures.append(("H-CMT", text))
@@ -3319,7 +3597,7 @@ def test_attempt51_matrix_counts_and_ids():
     for text in ("# NOTE: hunter2x",
                  "# TODO: hunter2 extra",
                  "# WARNING: abcdefghijkl extra",
-                 "# note: fill locally",
+                 "# note: hunter2x locally",
                  "# foo: hunter2 extra words",
                  "# api_key: hunter2x"):
         assert "FMT-TOML-04" in _comment_ids(text), text
@@ -3394,7 +3672,7 @@ def test_attempt51_holdout_dimensions():
             expect(f"{scheme}:{slashes}user:pass@h.example/",
                    True, "H51-userinfo")
     for text in ("# NOTE: hunter2x", "# TODO: hunter2 x",
-                 "# note: fill locally"):
+                 "# note: hunter2x locally"):
         expect(text, True, "H51-comment", comment=True)
     for _ in range(36):
         sep = rng.choice(_A51_SEPS + _A50_SEPS)
@@ -3720,3 +3998,294 @@ def test_attempt52_entry_gate_b_gaps():
         (root / "runway-mcp.json").write_bytes(
             raws["runway-mcp.json"] + b" ")
         assert "FMT-SIZE-01" in _scan_registry_dir(root)
+
+
+# --- attempt53 matrix (7886807129 eight items) --------------
+# B-SEP-R52a space-interleaved operator pairs, B-SEP-R52b
+# category-classified run, B-LBL-R52 plural stems,
+# B-BIND-R52 placeholder suffix, B-ESC-R52 escape spelling
+# + confusable label, B-FB-R52 comment prose / placeholder
+# opening / parsed pwd, B-PERF-R52 linear scan,
+# B-TEST-R52 new SALT 2976af1e... holdout dimensions.
+_PH53 = "$" + "{API_KEY}"
+_A53_OPS = [":", "=", "|", ";", "~", "<", ">", "&", "!",
+            ":=", "=>", "->", "==", "::", "!=", "<=", ">="]
+_A53_BLOCKED = (
+    [f"password{a} {b}hunter2x"
+     for a in _A53_OPS for b in _A53_OPS[::3]]
+    + [f"password{a}\t{b} hunter2x"
+       for a in _A53_OPS[::2] for b in _A53_OPS[1::3]]
+    + [f"password{a}\u00a0{b}hunter2x"
+       for a in _A53_OPS[::3] for b in _A53_OPS[2::3]]
+    + [f"{entry}{a} {b}hunter2x"
+       for entry in ("Bearer", "Basic", "--password",
+                     "?sig", "#sig", "SSHPASS")
+       for a, b in ((":", "="), ("=", ":"), (":", "=>"))]
+    + ["password\u2022=hunter2x", "password\\=hunter2x",
+       "password\u2261=hunter2x", "password\u2014=hunter2x",
+       "password\u00d7=hunter2x", "?sig\\=hunter2x",
+       "password\u27a2hunter2x", "password\u27a4hunter2x",
+       "password\u2798hunter2x",
+       "password\U0001f812hunter2x",
+       "password\u2261hunter2x", "password\u2254hunter2x",
+       "password\u2236hunter2x", "password\u2223hunter2x",
+       "password\u2014hunter2x", "password\u2013hunter2x",
+       "password--hunter2x", "password -- hunter2x",
+       "password - hunter2x", "password- hunter2x",
+       "password -hunter2x"]
+    + [f"{lab}=hunter2x" for lab in (
+        "passwords", "tokens", "secrets", "api_keys",
+        "apiKeys", "access_tokens", "private_keys",
+        "client_secrets", "passwds", "pwds", "cookies",
+        "credentials", "authorizations", "passphrases",
+        "passcodes", "session_keys", "bearer_tokens")]
+    + [f"?{lab}=hunter2x" for lab in (
+        "sigs", "signatures", "codes", "sids", "jwts",
+        "keys")]
+    + [f"password={ph}{suf}"
+       for ph in (_PH53, "{{API_KEY}}", "<API_KEY>",
+                  "<your-password>", "$API_KEY")
+       for suf in ("hunter2x", "-hunter2x", "_hunter2x")]
+    + [f"?sig={_PH53}hunter2x",
+       f"SSHPASS={_PH53}hunter2x",
+       f"password: $API_KEYhunter2x",
+       f'password="{_PH53}"hunter2x']
+    + [r"password\x26hunter2x", r"password\u{26}hunter2x",
+       r"password\046hunter2x", r"password\x{26}hunter2x",
+       r"?sig\x3dhunter2x", r"password\u0026hunter2x",
+       "password&#38;hunter2x", "password%26hunter2x",
+       "p\u0430ssword=hunter2x",
+       "passw\u03bfrd=hunter2x",
+       "passw\u043erd=hunter2x",
+       "t\u043eken=hunter2x", "s\u0435cret=hunter2x"]
+    + ["password: [ hunter2x ]", "password: ( hunter2x )",
+       "password: { hunter2x }", "password: [hunter2x]"]
+)
+_A53_LEGAL = [
+    "password-hunter2x", "password+hunter2x",
+    "password/hunter2x", "password\u2022hunter2x",
+    "password\u00b7hunter2x", "password\u00bbhunter2x",
+    "password hunter2x", "pwd=/home/user",
+    "passwordsCount=hunter2x", "tokens_count=hunter2x",
+    "bearer_tokensCount=hunter2x",
+    f"password={_PH53}", "password: {{API_KEY}}",
+    "password: <your-password>",
+    "password=><REPLACE_ME>", "password->{{API_KEY}}",
+    "password\u27a1<your-password>",
+    "password\u2192<REPLACE_ME>",
+    "password\u21d2<your-password>",
+    "password:];<your-password>", "Basic->{{API_KEY}}",
+    "Bearer <redacted>", "password: [ required ]",
+    "password: ( required )",
+]
+_A53_COMMENT_LEGAL = [
+    "# NOTE: documentation is ready",
+    "# NOTE: International documentation is ready",
+    "# NOTE: configuration docs are ready",
+    "# NOTE: JavaScript/TypeScript/PostgreSQL/McDonald "
+    "docs are ready",
+    "# NOTE: v2beta docs are ready", "# note: see docs",
+    "# todo: update this later",
+    "# NOTE: 2x2 matrix layout", "# NOTE: 16:9 ratio guide",
+    "# NOTE: 50% rollout done", "# NOTE: a+b testing guide",
+    "# FIXME: 2x2 matrix", "# NOTE: See docs v2",
+    "# Note: see docs", "# note: fill locally",
+    f"# password: {_PH53}", "# password: <your-password>",
+]
+_A53_COMMENT_BLOCKED = [
+    "# NOTE: hunter2x", "# NOTE: hunter2x is ready",
+    "# note: hunter2x locally",
+    "# WARNING: abcdefghijkl extra",
+    "# foo = Abcdefghij extra", "# foo -> Abcdefghij extra",
+    "# foo: aBcDeFgHiJ extra", "# api_key: hunter2x",
+    "# passwords: hunter2x",
+    f"# password: {_PH53}hunter2x",
+]
+
+
+def test_attempt53_matrix_counts_and_ids():
+    from collections import Counter
+    dist = Counter()
+    for text in _A53_BLOCKED:
+        ids = _prose_ids(text)
+        assert ids, text
+        dist.update(ids)
+    for text in _A53_LEGAL:
+        assert _prose_ids(text) == set(), (
+            text, _prose_ids(text))
+    for text in _A53_COMMENT_LEGAL:
+        assert _comment_ids(text) == set(), (
+            text, _comment_ids(text))
+    for text in _A53_COMMENT_BLOCKED:
+        assert "FMT-TOML-04" in _comment_ids(text), text
+        dist["FMT-TOML-04"] += 1
+    # Category-generated families (B-SEP-R52b): arrow
+    # name, Sm and Pd samples drawn by Unicode category,
+    # not by codepoint list in the guard.
+    arrows = [chr(cp) for cp in range(0x2190, 0x2C00)
+              if "ARROW" in unicodedata.name(chr(cp), "")]
+    assert len(arrows) >= 300
+    for ch in arrows[::17]:
+        assert _prose_ids(f"password{ch}hunter2x"), hex(ord(ch))
+        dist["LBL-04"] += 1
+    sms = [chr(cp) for cp in range(0x2000, 0x3000)
+           if unicodedata.category(chr(cp)) == "Sm"
+           and chr(cp) not in "+\u2212"]
+    for ch in sms[::37]:
+        assert _prose_ids(f"password{ch}hunter2x"), hex(ord(ch))
+        dist["LBL-04"] += 1
+    pds = [chr(cp) for cp in range(0x2000, 0x3000)
+           if unicodedata.category(chr(cp)) == "Pd"]
+    assert len(pds) >= 10
+    for ch in pds:
+        assert _prose_ids(f"password{ch}hunter2x"), hex(ord(ch))
+        dist["LBL-04"] += 1
+    # Parsed entry shares pwd-path legality (B-FB-R52).
+    assert _parsed_string_ids("pwd", "/home/user") == set()
+    assert "LBL-04" in _parsed_string_ids(
+        "passwords", "hunter2x")
+    assert _parsed_string_ids(
+        "password", "<your-password>") == set()
+    # ID distribution thresholds incl. FMT-TOML-04 and
+    # STR-06 (B-TEST-R52).
+    assert dist["LBL-04"] >= 150, dist
+    assert dist["LBL-02"] >= 10, dist
+    assert dist["STR-04"] >= 5, dist
+    assert dist["STR-06"] >= 3, dist
+    assert dist["FMT-TOML-04"] >= 10, dist
+    assert len(_A53_BLOCKED) >= 200
+    assert len(_A53_LEGAL) + len(_A53_COMMENT_LEGAL) >= 35
+
+
+def test_attempt53_perf_linear_scan():
+    # B-PERF-R52: colon-run scaling 512 -> 4096 stays
+    # linear (attempt52 quadratic 11.5 -> 570ms).
+    import time
+    times = {}
+    for n in (512, 4096):
+        text = "password" + ":" * n
+        best = min(
+            _time_prose(text) for _ in range(3))
+        times[n] = best
+    assert times[4096] < 0.5, times
+    assert times[4096] < max(0.05, times[512] * 24), times
+
+
+def _time_prose(text):
+    import time
+    start = time.perf_counter()
+    _prose_ids(text)
+    return time.perf_counter() - start
+
+
+def test_attempt53_holdout_dimensions():
+    # New SALT 2976af1e... (7886807129); seen seeded
+    # from the attempt53 matrix (true dedup). Dimensions
+    # (B-TEST-R52): wrap-open value forms, comment prose
+    # seed generation, placeholder three forms x
+    # operators (space-interleaved pairs and arrows) in
+    # prose and comment channels, space-interleaved
+    # operator pairs, plural labels, escape spellings.
+    rng = _random.Random(int(_SEED[:16], 16) ^ 0xA53)
+    seen = {(t, True) for t in _A53_BLOCKED}
+    seen |= {(t, False) for t in _A53_LEGAL}
+    seen |= {(t, False) for t in _A53_COMMENT_LEGAL}
+    seen |= {(t, True) for t in _A53_COMMENT_BLOCKED}
+    blocked = legal = 0
+    failures = []
+
+    def expect(text, should, family, comment=False):
+        nonlocal blocked, legal
+        if (text, should) in seen:
+            return
+        seen.add((text, should))
+        ids = _comment_ids(text) if comment \
+            else _prose_ids(text)
+        if should:
+            blocked += 1
+            if not ids:
+                failures.append((family, text))
+        else:
+            legal += 1
+            if ids:
+                failures.append((family, text, ids))
+
+    letters = "abcdefghijklmnopqrstuvwxyz"
+    tok = lambda: "".join(
+        rng.choice(letters) for _ in range(6)) + \
+        rng.choice("0123456789") + "x"
+    # Space-interleaved operator pairs x entries.
+    for _ in range(70):
+        a, b = rng.choice(_A53_OPS), rng.choice(_A53_OPS)
+        w = rng.choice([" ", "\t", "\u00a0", "\u2003"])
+        entry = rng.choice([
+            "password", "Bearer", "Basic", "--password",
+            "?sig", "#sig", "SSHPASS", "tokens",
+            "passwords"])
+        expect(f"{entry}{a}{w}{b}{tok()}",
+               True, "H53-space-pair")
+    # Wrap-open value forms.
+    for _ in range(40):
+        open_c, close_c = rng.choice([
+            ("[", "]"), ("(", ")"), ("{", "}"),
+            ('"', '"'), ("'", "'")])
+        pad = rng.choice(["", " ", "  "])
+        expect(
+            f"password: {open_c}{pad}{tok()}{pad}{close_c}",
+            True, "H53-wrap-open")
+        expect(
+            f"password: {open_c}{pad}required{pad}{close_c}",
+            False, "H53-wrap-open-legal")
+    # Placeholder three forms x operators, prose and
+    # comment channels; glued suffix blocks both.
+    placeholders = [_PH53, "{{API_KEY}}", "<your-password>"]
+    for _ in range(60):
+        ph = rng.choice(placeholders)
+        op = rng.choice(_A53_OPS + [
+            "\u27a1", "\u2192", "\u21d2", ": =",
+            "= :", ": =>", "--", "\u2014"])
+        expect(f"password{op}{ph}", False, "H53-ph")
+        expect(f"# password{op}{ph}", False, "H53-ph-cmt",
+               comment=True)
+        expect(f"password{op}{ph}{tok()}",
+               True, "H53-ph-suffix")
+        expect(f"# password{op}{ph}{tok()}",
+               True, "H53-ph-suffix-cmt", comment=True)
+    # Comment prose seed generation.
+    heads = ["NOTE", "note", "Todo", "TODO", "FIXME",
+             "fixme", "Info", "WARNING"]
+    bodies = [
+        "documentation is ready",
+        "configuration docs are ready",
+        "International documentation is ready",
+        "JavaScript/TypeScript docs are ready",
+        "PostgreSQL/McDonald docs are ready",
+        "v2beta docs are ready", "see docs",
+        "update this later", "2x2 matrix layout",
+        "16:9 ratio guide", "50% rollout done",
+        "a+b testing guide", "fill locally",
+        "authentication docs are ready",
+        "infrastructure guide is ready"]
+    for _ in range(50):
+        expect(f"# {rng.choice(heads)}: "
+               f"{rng.choice(bodies)}",
+               False, "H53-prose", comment=True)
+        expect(f"# {rng.choice(heads)}: {tok()} is ready",
+               True, "H53-prose-blocked", comment=True)
+    # Plural labels and escape spellings.
+    for _ in range(30):
+        lab = rng.choice([
+            "passwords", "tokens", "secrets", "api_keys",
+            "passwds", "pwds", "cookies", "passcodes"])
+        expect(f"{lab}={tok()}", True, "H53-plural")
+        expect(f"{lab}Count={tok()}", False, "H53-plural-legal")
+    for code in (0x26, 0x3D, 0x3A, 0x3B, 0x7C, 0x21):
+        for spelling in (f"\\x{code:02x}",
+                         f"\\x{{{code:x}}}",
+                         f"\\u{code:04x}",
+                         f"\\u{{{code:x}}}",
+                         f"\\{code:03o}"):
+            expect(f"password{spelling}{tok()}",
+                   True, "H53-escape")
+    assert not failures, failures[:20]
+    assert blocked >= 150 and legal >= 100, (blocked, legal)
