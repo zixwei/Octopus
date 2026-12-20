@@ -229,6 +229,70 @@ def test_b_perf_split_pem_sibling_shapes():
         "rot_13")), source="strong-form")
 
 
+# --- B-GATE-SPLIT: BEGIN precheck gate equivalent to the
+# PEM regex (wuse split-scope re-review FAIL, bound head
+# 97fcccfd). re.I matches \u0130/\u0131 for I, so
+# BEG\u0130N/BEG\u0131N headers match the grammar; the
+# old "begin" in text.lower() precheck missed both and
+# placeholder-inner strong-form regressed to exact-label.
+
+GATE_HEADERS = [
+    "-----BEG\u0130N PGP PRIVATE KEY BLOCK-----",
+    "-----BEG\u0131N PGP PRIVATE KEY BLOCK-----",
+    "-----beg\u0130n pgp private key block-----",
+    "-----beg\u0131n pgp private key block-----",
+    "-----BeG\u0130n PgP PrIvAtE KeY BlOcK-----",
+    "-----BEG\u0130N PRIVATE KEY-----",
+    "-----BEG\u0131N RSA PRIVATE KEY-----",
+]
+
+
+@pytest.mark.parametrize("header", GATE_HEADERS)
+@pytest.mark.parametrize("wrap", ["${%s}", "${x%s}", "<%s>"])
+def test_b_gate_split_placeholder_wrap_strong_source(
+        header, wrap):
+    bad(field("future", {"api_key": wrap % header}),
+        source="strong-form")
+
+
+@pytest.mark.parametrize("header", GATE_HEADERS)
+def test_b_gate_split_header_all_surfaces(header):
+    bad(field("description", header), source="strong-form")
+    bad(field("future", header), source="strong-form")
+    bad(args_case(["api_key=" + header]),
+        source="strong-form")
+
+
+def test_b_gate_split_gate_regex_equivalence():
+    # Regex hit => gate hit, over every BEGIN spelling
+    # re.I accepts (I also matches \u0130/\u0131) and
+    # near-miss spellings it does not.
+    from app.plugins import (_PEM_PATTERN,
+                             _contains_pem_header,
+                             _placeholder_inner_strong)
+    spellings = ["BEGIN", "begin", "BeGiN",
+                 "BEG\u0130N", "BEG\u0131N",
+                 "beg\u0130n", "beg\u0131n",
+                 "BEG\u0406N", "BEG1N", "BEG N",
+                 "BEGINN", "BEGI", "EGİN"]
+    for word in spellings:
+        for tail in [" PGP PRIVATE KEY BLOCK-----",
+                     " PRIVATE KEY-----",
+                     " PRIVATE KEYY-----",
+                     " CERTIFICATE-----"]:
+            text = "-----" + word + tail
+            assert _contains_pem_header(text) == bool(
+                _PEM_PATTERN.search(text)), text
+    for header in GATE_HEADERS:
+        assert _placeholder_inner_strong(header)
+    # Near-miss prose stays prose (KEYY minor unchanged).
+    ok(field("description",
+             "-----BEG\u0130N PRIVATE KEYY-----"))
+    ok(field("description",
+             "docs mention beg\u0130n private key "
+             "handling in prose"))
+
+
 # --- Q3: deep nesting / cycles, format refusal not crash ----
 
 def _nest(depth, leaf="x"):

@@ -240,14 +240,25 @@ _PEM_RE = (r"(?<!-)-{3,}+" + _PEM_SEP + r"*+BEGIN"
            r"(?:" + _PEM_SEP + r"++BLOCK\b)?+"
            r"(?:" + _PEM_SEP + r"*+-{3,}+)?+")
 _PEM_PATTERN = re.compile(_PEM_RE, re.I)
+_BEGIN_PATTERN = re.compile(r"begin", re.I)
 
 
 def _contains_pem_header(text: str) -> bool:
     """The one PEM gate for every scan (strong-form,
-    placeholder-inner, rot13 re-scan): no BEGIN in the
-    folded text, no PEM regex run at all."""
-    return "begin" in text.lower() and bool(
-        _PEM_PATTERN.search(text))
+    placeholder-inner, rot13 re-scan), equivalent to the
+    PEM regex itself (B-GATE-SPLIT): the BEGIN precheck
+    must accept every spelling the re.I grammar accepts.
+    "begin" in text.lower() alone misses BEG\u0130N /
+    BEG\u0131N (re.I matches \u0130/\u0131 for I, lower()
+    maps neither to i), so a lower() miss on non-ASCII
+    text falls through to the same re.I begin search;
+    on ASCII text lower() is already exact. No BEGIN
+    spelling, no PEM regex run at all."""
+    if "begin" not in text.lower() and (
+            text.isascii()
+            or not _BEGIN_PATTERN.search(text)):
+        return False
+    return bool(_PEM_PATTERN.search(text))
 
 
 def _fold(text: str) -> str:
