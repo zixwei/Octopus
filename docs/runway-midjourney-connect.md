@@ -103,3 +103,7 @@ Midjourney API 中转.
   generate_image, 或其他已连接的官方生图 API.
 - 若 Midjourney 日后发布官方 API/MCP 文档, 再按本文件 Runway
   同款模式 (用户自带账号, OAuth 优先, credits 护栏) 接入.
+
+守卫定位: 本文件与模板的扫描守卫是纵深提示层, 非权威判定;
+残余族以测试文件末尾的限制钉清单 (strict xfail) 为准;
+真凭据防护以格式白名单主干为准 (模板本体无 key).

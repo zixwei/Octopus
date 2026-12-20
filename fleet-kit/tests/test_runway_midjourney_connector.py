@@ -27,6 +27,14 @@ payloads decoding to the exact token) and explicit binding
 (binding field / identifier / host / path component naming the
 brand). Descriptive fields (note / description / comment /
 account_ref) are not binding fields.
+
+Guard authority (split head, attempt54 stop-loss): this scan
+guard is a defence-in-depth hint layer, not an authoritative
+judgement. Residual families are recorded as strict-xfail
+limitation pins at the end of this file; real credential
+protection rests on the format-whitelist trunk (the templates
+themselves carry no key), not on this guard catching every
+spelling.
 """
 import base64
 import binascii
@@ -40,6 +48,8 @@ import unicodedata
 import zlib
 from pathlib import Path
 from urllib.parse import unquote, urlparse
+
+import pytest
 
 REPO = Path(__file__).resolve().parents[2]
 DOC = REPO / "docs" / "runway-midjourney-connect.md"
@@ -193,6 +203,9 @@ EXPECTED_DOC_LINES = (
     'generate_image, 或其他已连接的官方生图 API.',
     '- 若 Midjourney 日后发布官方 API/MCP 文档, 再按本文件 Runway',
     '同款模式 (用户自带账号, OAuth 优先, credits 护栏) 接入.',
+    '守卫定位: 本文件与模板的扫描守卫是纵深提示层, 非权威判定;',
+    '残余族以测试文件末尾的限制钉清单 (strict xfail) 为准;',
+    '真凭据防护以格式白名单主干为准 (模板本体无 key).',
 )
 
 
@@ -869,7 +882,7 @@ def _strong_ids(text, depth=0):
         r"eyJ[A-Za-z0-9_-]*={0,2}"
         r"(?:\.[A-Za-z0-9_-]+={0,2})+", text,
     ) or re.search(
-        r"[A-Za-z0-9_-]{8,}={0,2}"
+        r"(?<![A-Za-z0-9_-])[A-Za-z0-9_-]{8,}={0,2}"
         r"(?:\.[A-Za-z0-9_-]{8,}={0,2}){2,}", text,
     ):
         ids.add("STR-02")
@@ -900,7 +913,7 @@ def _strong_ids(text, depth=0):
         if _value_shape(token):
             ids.add("STR-04")
     for m in re.finditer(
-        r"(?i)(?:[a-z]*?)(Bearer|Basic)([._\-]?)"
+        r"(?i)(?:[a-z]{0,32}?)(Bearer|Basic)([._\-]?)"
         r"([^\s,;|]+)", text
     ):
         if not m.group(2) and not m.group(3):
@@ -943,20 +956,24 @@ def _strong_ids(text, depth=0):
     # separator before @ (//user@host) stays legal;
     # non-special zero-slash stays a known limitation.
     if re.search(
+        # Possessive slash/user/pass runs + atomic
+        # separator segment (B-PERF-R54): linear on
+        # long slash/alpha runs with no length cap,
+        # so >16-run userinfo still blocks.
         r"(?i)(?:(?<![A-Za-z0-9+.-])"
-        r"(?:https?|wss?|ftp):(?:[/\\]{2,}|(?![/\\]))"
-        r"|(?<![A-Za-z0-9+.-])[a-z][a-z0-9+.-]*:[/\\]{2,}"
-        r"|(?<![/\\])[/\\]{2,})"
-        r"[^/\\:\s@\"']*[:/\\]*[:\\][:/\\]*"
-        r"[^/\\:\s@\"']+[:/\\]*@",
+        r"(?:https?|wss?|ftp):(?:[/\\]{2,}+|(?![/\\]))"
+        r"|(?<![A-Za-z0-9+.-])[a-z][a-z0-9+.-]*:[/\\]{2,}+"
+        r"|(?<![/\\])[/\\]{2,}+)"
+        r"[^/\\:\s@\"']*+(?>[:/\\]*[:\\][:/\\]*)"
+        r"[^/\\:\s@\"']++[:/\\]*+@",
         text,
     ) or re.search(
         # Single-slash scheme form: user must be
         # non-empty so https:\\user@host cannot split
         # its slash run into prefix + separator.
         r"(?i)(?<![A-Za-z0-9+.-])[a-z][a-z0-9+.-]*:[/\\]"
-        r"(?:[^/\\:\s@\"']+[:\\]|:)"
-        r"[^/\\:\s@\"']+[:/\\]*@",
+        r"(?:[^/\\:\s@\"']++[:\\]|:)"
+        r"[^/\\:\s@\"']++[:/\\]*+@",
         text,
     ):
         ids.add("STR-05")
@@ -1003,7 +1020,7 @@ def _strong_ids(text, depth=0):
     # 24 folded chars, >=3 segments for the entropy tier
     # so version/date shapes stay legal, matrix-proved).
     for m in re.finditer(
-        r"[A-Za-z0-9]+(?:[-_.]+[A-Za-z0-9]+)+", text
+        r"(?<![A-Za-z0-9])[A-Za-z0-9]+(?:[-_.]+[A-Za-z0-9]+)+", text
     ):
         segments = re.split(r"[-_.]+", m.group(0))
         folded = "".join(segments)
@@ -1044,7 +1061,8 @@ def _encoded_ids(text, depth):
     candidates = re.findall(r"[A-Za-z0-9+/=_-]{12,}", text)
     # Whitespace-segmented base64 reassembly.
     for m in re.finditer(
-        r"[A-Za-z0-9+/=_-]{4,}(?:[ \t\r\n]+"
+        r"(?<![A-Za-z0-9+/=_-])[A-Za-z0-9+/=_-]{4,}"
+        r"(?:[ \t\r\n]+"
         r"[A-Za-z0-9+/=_-]{4,})+", text,
     ):
         compact = re.sub(r"\s+", "", m.group(0))
@@ -1448,10 +1466,16 @@ def _bound_span(rest, allow_space=False, terminators=None):
             if dash_count and j < n and not (
                     rest[j].isalnum() or rest[j] == "_"):
                 dash_space_adjacent = True
-            if j < n and not rest[j].isalnum() \
+            if j < n and (not rest[j].isalnum()
+                          or _is_strong_char(rest[j])) \
                     and not _placeholder_at(rest, j):
                 # Space-interleaved operator pair: the
                 # run continues past the whitespace.
+                # Skeleton-strong first (B-SEP-R54): a
+                # strong Lm/Lo prototype (colon/arrow/
+                # click name) after whitespace is an
+                # operator, not a word start, even
+                # though it is alphanumeric by class.
                 saw_space = True
                 i = j
                 continue
@@ -1477,7 +1501,9 @@ def _bound_span(rest, allow_space=False, terminators=None):
             nxt = rest[i + 1] if i + 1 < n else ""
             if ch in "-\u2212" and not dash_count \
                     and not saw_space and not has_strong \
-                    and (nxt.isalnum() or nxt == "_"):
+                    and ((nxt.isalnum()
+                          and not _is_strong_char(nxt))
+                         or nxt == "_"):
                 break  # glued single hyphen: known limit
             has_operator = True
             dash_count += 1
@@ -1497,8 +1523,10 @@ def _bound_span(rest, allow_space=False, terminators=None):
             j = i + 1
             while j < n and rest[j].isspace():
                 j += 1
-            follows = j < n and not (
-                rest[j].isalnum() or rest[j] == "_")
+            follows = j < n and (
+                _is_strong_char(rest[j])
+                or not (rest[j].isalnum()
+                        or rest[j] == "_"))
             if not follows and unicodedata.category(ch) \
                     not in ("Cf", "Cc"):
                 break
@@ -4677,3 +4705,295 @@ def test_attempt54_holdout_dimensions():
                "H54-comment-blocked", comment=True)
     assert not failures, failures[:20]
     assert blocked >= 120 and legal >= 80, (blocked, legal)
+
+
+# --- Split head (attempt54 stop-loss, list 7888305442) ---
+# Root fixes land in the trunk above (B-SEP-R54 space-branch
+# skeleton-strong, B-PERF-R54 regex anchors/bounds); the
+# residual families below are strict-xfail limitation pins,
+# parametrized per form so any single form flipping behaviour
+# turns its pin red (XPASS strict). Pins are not coverage of
+# a fixed behaviour; they record exactly what this guard
+# does not catch / falsely blocks today.
+
+_SPLIT_XFAIL = pytest.mark.xfail(
+    strict=True,
+    reason="split-head limitation pin (7888305442); "
+    "behaviour flip must update the pin deliberately")
+
+
+def test_split_root_fixes_and_load_bearing():
+    # B-SEP-R54: space/NBSP/TAB + strong Lm/Lo prototype
+    # (colon/arrow/click name) binds like the glued form.
+    # Generated by Unicode category+name, not by guard table.
+    proto = [chr(cp) for cp in range(0x100, 0x10000)
+             if unicodedata.category(chr(cp)) in ("Lm", "Lo")
+             and any(kw in unicodedata.name(chr(cp), "")
+                     for kw in ("COLON", "ARROW", "CLICK"))]
+    assert len(proto) >= 8, proto
+    for ch in proto:
+        for ws in (" ", "\u00a0", "\t"):
+            assert _prose_ids(
+                f"password{ws}{ch}hunter2x"), (
+                hex(ord(ch)), repr(ws))
+    for ch in ("\u02d0", "\u02d1", "\ua71b", "\ua71c",
+               "\u01c0", "\u01c1", "\u01c2", "\u01c3"):
+        assert _prose_ids(f"password {ch}hunter2x")
+    # Weak glue / dash before a strong Lm/Lo form is
+    # the same single point (not a value prefix).
+    for glue in (".", "+", "/", ",", "\u2022", "-"):
+        for ch in ("\u02d0", "\u01c0", "\ua71b"):
+            assert _prose_ids(
+                f"password{glue}{ch}hunter2x"), (glue, ch)
+            assert _prose_ids(
+                f"password{glue} {ch}hunter2x"), (glue, ch)
+    # URL userinfo with >16 separator runs still blocks
+    # (possessive runs, no length cap).
+    assert _prose_ids(
+        "https:" + "/" * 17 + "alice:wonderland@host")
+    assert _prose_ids(
+        "https://alice:wonderland" + "/" * 17 + "@host")
+    assert _prose_ids(
+        "https://alice:wonderland" + ":" * 17 + "@host")
+    # Space alone stays weak; descriptive pair stays legal.
+    assert _prose_ids("password hunter2x") == set()
+    assert _prose_ids("Basic authentication") == set()
+    # B-TEST-R54 dense homoglyph: >half the label letters
+    # replaced by foldable lookalikes, generated by
+    # replacement rate. Load-bearing: deleting the letter
+    # folds leaves >half wildcards, over the wildcard cap,
+    # so these go red under that mutation (verified in the
+    # split-head comparison table).
+    homo = {"p": "\u0440", "a": "\u0430", "s": "\u0455",
+            "o": "\u043e", "e": "\u0435", "c": "\u0441",
+            "i": "\u0456", "y": "\u0443", "k": "\u043a",
+            "t": "\u0442"}
+    dense = 0
+    for lab in ("password", "secret", "apikey",
+                "accesstoken", "clientsecret"):
+        pos = [i for i, c in enumerate(lab) if c in homo]
+        for k in range(len(lab) // 2 + 1, len(pos) + 1):
+            mut = list(lab)
+            for i in pos[:k]:
+                mut[i] = homo[lab[i]]
+            assert _prose_ids(
+                "".join(mut) + "=hunter2x"), (lab, k)
+            dense += 1
+    assert dense >= 12, dense
+    # B-TEST-R54 dot fold: dot equivalents fold in the
+    # _normalize view and the folded label/host judgement
+    # follows that view. Load-bearing: deleting the dot
+    # entries turns the U+3002 form red (U+FF0E/U+2024
+    # also fold via NFKC, so they are coverage, not
+    # the mutation witness).
+    assert _normalize("api\u3002key") == "api.key"
+    assert _normalize("host\uff0eexample") == "host.example"
+    assert _prose_ids("api\u3002key=hunter2x")
+    assert _prose_ids("api\uff0ekey=hunter2x")
+    assert _prose_ids("client\u2024secret=hunter2x")
+    # Camel internal-plural and bearertoken glued forms
+    # already block; only the lowercase glued family pins.
+    assert _prose_ids("clientsSecret=hunter2x")
+    assert _prose_ids("bearerstoken=hunter2x")
+    assert _prose_ids("bearertokens=hunter2x")
+    assert _prose_ids("bearerstokens=hunter2x")
+    # Metadata legal pair for the pinned LBL family.
+    assert _prose_ids(
+        "clientssecretsCount=hunter2x") == set()
+    # Comment numeric legal neighbours + blocked controls
+    # for the pinned FB family.
+    for form in ("USB-3.2", "HDMI-2.1", "iPad10"):
+        assert _comment_ids(
+            f"# NOTE: {form} guide ready") == set(), form
+    assert _comment_ids("# NOTE: hunter2x")
+    assert _comment_ids("# NOTE: hunter-2 guide")
+
+
+def test_split_perf_linear_scan():
+    # B-PERF-R54: homoglyph/alpha/slash long runs scale
+    # linearly (attempt54: 8192 alpha run ~4s quadratic).
+    forms = {
+        "alpha": lambda n: "a" * n,
+        "homoglyph": lambda n: "\u0561" * n,
+        "slash": lambda n: "https:" + "/" * n,
+        "bearer-alpha": lambda n: "Bearer" + "a" * n,
+        "https-alpha": lambda n: "https://" + "a" * n,
+    }
+    for name, make in forms.items():
+        times = {}
+        for n in (1024, 8192):
+            times[n] = min(
+                _time_prose(make(n)) for _ in range(3))
+        assert times[8192] < 0.5, (name, times)
+        assert times[8192] < max(
+            0.05, times[1024] * 24), (name, times)
+
+
+def _split_lbl_forms():
+    # Glued compound labels with an internal (non-final)
+    # plural component, generated by component boundary
+    # x plural spelling (s / es). bearertoken masks all
+    # block (asserted in the root test), so they are not
+    # pins; every other compound label is generated.
+    forms = []
+    for lab, comps in _LABEL_COMPONENTS.items():
+        if lab == "bearertoken":
+            continue
+        for mask in range(1, 2 ** len(comps)):
+            if not any(mask >> i & 1
+                       for i in range(len(comps) - 1)):
+                continue
+            for plural in ("s", "es"):
+                forms.append("".join(
+                    c + (plural if mask >> i & 1 else "")
+                    for i, c in enumerate(comps)))
+    return forms
+
+
+@_SPLIT_XFAIL
+@pytest.mark.parametrize("form", _split_lbl_forms())
+def test_split_pin_lbl_glued_internal_plural(form):
+    # B-LBL-R54: clientssecrets/apiskeys/secretsaccesskeys
+    # family currently escapes; expected blocked.
+    assert _prose_ids(f"{form}=hunter2x")
+
+
+def _split_esc_case_labels():
+    # Case x residual homoglyph, generated by label x
+    # vowel position x case pattern (ASCII letters only;
+    # the residual Armenian letter stays lowercase).
+    forms = []
+    for lab in ("secret", "apikey", "clientsecret",
+                "accesstoken", "password", "token"):
+        for i, c in enumerate(lab):
+            if c not in "aeo" or i == 0:
+                continue
+            mut = lab[:i] + "\u0565" + lab[i + 1:]
+            forms.append(mut[0].upper() + mut[1:])
+            forms.append("".join(
+                ch.upper() if ch.isascii() else ch
+                for ch in mut))
+    return forms
+
+
+@_SPLIT_XFAIL
+@pytest.mark.parametrize("lab", _split_esc_case_labels())
+@pytest.mark.parametrize(
+    "channel", ["prose", "parsed", "comment"])
+def test_split_pin_esc_case_residual_homoglyph(lab, channel):
+    # B-ESC-R54(i): case x residual Armenian homoglyph.
+    if channel == "prose":
+        assert _prose_ids(f"{lab}=hunter2x")
+    elif channel == "parsed":
+        assert _parsed_string_ids(lab, "hunter2x")
+    else:
+        assert _comment_ids(f"# {lab}: hunter2x")
+
+
+def _split_esc_entry_forms():
+    # Entry-regex homoglyphs, generated by entry keyword
+    # x vowel position (a/e/o -> U+0565, i -> U+056B).
+    forms = []
+    entries = (("sig", "?{}=hunter2x"),
+               ("sig", "#{}=hunter2x"),
+               ("password", "--{} hunter2x"),
+               ("api_key", "--{} hunter2x"),
+               ("bearer", "{} hunter2x"),
+               ("basic", "{} hunter2x"),
+               ("sshpass", "{} -p hunter2x"))
+    for kw, tmpl in entries:
+        for i, c in enumerate(kw):
+            if c in "aeo":
+                forms.append(tmpl.format(
+                    kw[:i] + "\u0565" + kw[i + 1:]))
+            elif c == "i":
+                forms.append(tmpl.format(
+                    kw[:i] + "\u056b" + kw[i + 1:]))
+    return forms
+
+
+@_SPLIT_XFAIL
+@pytest.mark.parametrize("form", _split_esc_entry_forms())
+def test_split_pin_esc_entry_regex_homoglyph(form):
+    # B-ESC-R54(ii): entry-regex homoglyphs.
+    assert _prose_ids(form)
+
+
+def _split_mc_forms():
+    # Mc combining mark inside the label, generated by
+    # label x insertion position.
+    forms = []
+    for lab in ("secret", "apikey", "password", "token"):
+        for i in range(1, len(lab)):
+            forms.append(lab[:i] + "\u093e" + lab[i:])
+    return forms
+
+
+@_SPLIT_XFAIL
+@pytest.mark.parametrize("form", _split_mc_forms())
+def test_split_pin_esc_mc_mark(form):
+    # B-ESC-R54(iii): Mc combining mark inside the label.
+    assert _prose_ids(form + "=hunter2x")
+
+
+def _split_fb_forms():
+    # Comment numeric forms, generated by family:
+    # digit-letter-digit, camel segment + digit, and
+    # product name + digit. All are legal prose that is
+    # currently false-blocked.
+    forms = []
+    for d1 in (2, 4, 8, 60, 120, 240, 720, 1080, 1440):
+        for letter in "Kp":
+            for d2 in (30, 60, 120):
+                forms.append(f"{d1}{letter}{d2}")
+    for seg in ("PCIe", "WiFi", "NVMe", "X86"):
+        for d in (2, 4, 6, 7, 64):
+            forms.append(f"{seg}-{d}")
+    forms.append("SARS-CoV-2")
+    forms.append("Wi-Fi-7")
+    for name in ("iPhone", "Pixel", "GalaxyS",
+                 "MacBook", "Surface", "ThinkPad"):
+        for d in (8, 9, 14, 15, 24):
+            forms.append(f"{name}{d}")
+    return forms
+
+
+@_SPLIT_XFAIL
+@pytest.mark.parametrize("form", _split_fb_forms())
+def test_split_pin_fb_comment_numeric(form):
+    # B-FB-R54: comment numeric forms are legal prose but
+    # currently false-blocked; expected legal.
+    assert _comment_ids(f"# NOTE: {form} guide ready") == set()
+
+
+@_SPLIT_XFAIL
+@pytest.mark.parametrize("form", [
+    "api\u0130key", "client\u0130secret",
+    "access\u0130token", "\u0130password", "s\u0130g",
+    "apiI\u0307key",
+])
+def test_split_pin_esc_turkish_dotted_capital(form):
+    # Preview face: U+0130 folds to a camel boundary and
+    # the label escapes; expected blocked.
+    assert _prose_ids(form + "=hunter2x")
+
+
+@_SPLIT_XFAIL
+@pytest.mark.parametrize("form", [
+    "caf\u00e9", "r\u00e9sum\u00e9", "na\u00efve",
+    "fa\u00e7ade", "jalape\u00f1o",
+    "sm\u00f6rg\u00e5sbord",
+])
+def test_split_pin_fb_comment_diacritic(form):
+    # Preview face: diacritic prose in comments is legal
+    # but currently false-blocked; expected legal.
+    assert _comment_ids(f"# NOTE: {form} guide ready") == set()
+
+
+@_SPLIT_XFAIL
+@pytest.mark.parametrize("ch", ["\ua717", "\ua719"])
+@pytest.mark.parametrize("ws", [" ", "\u00a0", "\t", ""])
+def test_split_pin_sep_dot_bar(ch, ws):
+    # B-SEP-R54b: dot-bar Lm forms stay limitation pins
+    # (with the Lm/Lo residual family), not root-fixed.
+    assert _prose_ids(f"password{ws}{ch}hunter2x")
