@@ -28,6 +28,22 @@ List<String> _parseStringList(dynamic value) {
   return <String>[];
 }
 
+
+/// 产品副标: 有产品就显示 (名字 muse + 产品 Muse 显示 muse · Muse,
+/// 与 xuse · Muse 同格式, 不因名字与产品只差大小写而隐藏);
+/// 仅当显示名已带 "· 产品" 后缀时才隐藏, 防重复后缀。
+String _productLabel(String displayName, String product) {
+  final String label = product.trim();
+  if (label.isEmpty) return '';
+  String norm(String v) => v
+      .trim()
+      .toLowerCase()
+      .replaceAll(RegExp(r'\s*·\s*'), '·')
+      .replaceAll(RegExp(r'\s+'), ' ');
+  if (norm(displayName).endsWith('·${norm(label)}')) return '';
+  return label;
+}
+
 /// 注册到 Hub 的 Agent 信息 (GET /agents 行: 见 fleet-kit/app/storage, agents 表)。
 class Agent {
   const Agent({
@@ -128,11 +144,8 @@ class Agent {
   /// 显示名: 用户给的名字 (预填或 agent 自报), 没有就用 agent_id。
   String get displayName => name.isEmpty ? agentId : name;
 
-  /// 产品副标: 没产品、或与名字相同就不显示。
-  String get productLabel =>
-      (product.isEmpty || product.toLowerCase() == displayName.toLowerCase())
-          ? ''
-          : product;
+  /// 产品副标: 见 _productLabel。
+  String get productLabel => _productLabel(displayName, product);
   final String endpoint;
   final List<String> capabilities;
   final String status;
@@ -2254,10 +2267,7 @@ class GroupChatMember {
   final DateTime? removedAt;
 
   String get displayName => name.isEmpty ? agentId : name;
-  String get productLabel =>
-      (product.isEmpty || product.toLowerCase() == displayName.toLowerCase())
-          ? ''
-          : product;
+  String get productLabel => _productLabel(displayName, product);
   bool get isActiveAgent => agentStatus.toLowerCase() == 'active';
 
   factory GroupChatMember.fromJson(Map<String, dynamic> json) {
