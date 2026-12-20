@@ -7,7 +7,9 @@ from typing import Callable, Optional
 
 from .constants import (LEASE_DEFAULT, LEASE_MAX, HEARTBEAT_MAX_GAP, BREAKER_SAME_METHOD,
                         BREAKER_TASK_ATTEMPTS, SNAPSHOT_MAX_LINES, QUESTION_DEFAULT_AFTER,
-                        LEAD_ROLE, OWNER_ROLE, USER_ROLE)
+                        QUESTION_EXPIRES_AFTER, HANDOFF_REMIND_AFTER, HANDOFF_CHECK_AFTER,
+                        HANDOFF_REASSIGN_AFTER, TASK_CATEGORIES, PAYMENT_KEYWORDS,
+                        R01_KEYWORDS, LEAD_ROLE, OWNER_ROLE, USER_ROLE)
 from .models import (AgentStatus, TaskStatus, TASK_STATUS_LABELS, TASK_TRANSITIONS,
                      AttemptStatus, ActionKind, CardStatus,
                      Attempt, Snapshot, Event, Task, Heartbeat, Question, ActionCard, Instruction, Conclusion,
@@ -61,8 +63,14 @@ class Board:
     'two claim at once' resolves to the earliest writer."""
 
     def __init__(self, clock: Callable[[], datetime] = _now,
-                 on_event: Optional[Callable[[Event], None]] = None):
+                 on_event: Optional[Callable[[Event], None]] = None,
+                 roster=()):
         self.clock = clock
+        # 替补链 (N3): ordered member roles for handoff reassign; muse
+        # must be in the chain (fleet rule) -- enforced by the wiring
+        # that supplies it, the Board only walks it in order. Empty =
+        # chain end immediately (Q to lead), never a guessed member.
+        self.roster = [self._norm(r) for r in roster if isinstance(r, str) and r.strip()]
         self.tasks = {}
         self.status_table = {}   # one row per role, overwritten (never Crosswalk)
         self.questions = {}
@@ -162,6 +170,69 @@ class Board:
         if t.dispatcher is None and t.reviewer is None:
             return True
         return role in {self._norm(t.dispatcher), self._norm(t.reviewer)}
+
+    # ---------- taskflow step 1 helpers (v3 N3/N4) ----------
+    @staticmethod
+    def category_keyword_hit(title, instruction_text=""):
+        """N4 tripwire: (category, keyword) the text trips, or None.
+        Payment checked first: a spend card that also merges is still
+        never auto-reassigned either way, payment Q goes to the lead."""
+        text = f"{title or ''} {instruction_text or ''}".lower()
+        for kw in PAYMENT_KEYWORDS:
+            if kw in text:
+                return "payment", kw
+        for kw in R01_KEYWORDS:
+            if kw in text:
+                return "r01", kw
+        return None
+
+    def _block_with_question(self, t, actor, attempt_id, text, resolver):
+        """卡住 + Q (N4/N3 chain end): the card stops, a question
+        carries the decision to a human; resolving it reopens the card
+        (resolve_question B4 path). Returns the Q id."""
+        self._q_seq += 1
+        qid = f"Q-{self._q_seq:03d}"
+        now = self.clock()
+        self.questions[qid] = Question(
+            qid, attempt_id or f"{t.id}#0", actor, text,
+            {"reassign": "改派给指定成员 (人工指定, 不自动)",
+             "abandon": "作废这张卡"},
+            "reassign", resolver, False, None, None, raised_at=now,
+            expires_at=now + QUESTION_EXPIRES_AFTER)
+        t.status = TaskStatus.BLOCKED
+        t.holder, t.current_attempt, t.lease_expires = None, None, None
+        t.assignee = None
+        t.handoff_at, t.ack_stage = None, 0
+        t.snapshot.blocker = qid
+        self._trim_snapshot(t.snapshot)
+        return qid
+
+    def _expire_attempt(self, t, actor, verb):
+        """Lease expiry, one branch for sweep and return_expired (N4):
+        payment/R-01 cards never return to the pool and are never
+        auto-reassigned -- blocked + Q (payment to lead, R-01 to the
+        user). Ordinary cards reopen per G-36. Returns Q id or None."""
+        _, a = self._attempt(t.current_attempt)
+        a.status, a.ended_at = AttemptStatus.EXPIRED, self.clock()
+        holder = t.holder
+        hb = self.status_table.get(holder) if holder else None
+        if not hb or not hb.attempt_id or hb.attempt_id == a.id:
+            self._set_status(holder, AgentStatus.LOST, a.id,
+                             t.lease_expires, "lease expired")
+        if t.category in ("payment", "r01"):
+            resolver = LEAD_ROLE if t.category == "payment" else USER_ROLE
+            qid = self._block_with_question(
+                t, actor, a.id,
+                f"{t.category} card {t.id} lease expired (holder {holder}); "
+                "never auto-reassigned, human decides next holder",
+                resolver)
+            self._event(t, actor, verb, a.id,
+                        f"{t.category} lease expired -> blocked + {qid} "
+                        f"-> {resolver} (not returned to pool)")
+            return qid
+        self._event(t, actor, verb, a.id, f"holder {holder} lease expired")
+        self._reopen(t)
+        return None
 
     # ---------- tasks ----------
     @staticmethod
@@ -314,7 +385,7 @@ class Board:
                  dispatcher=None, reviewer=None, assignee=None, acceptance=(),
                  instruction=None, deliverables=(), acceptance_criteria=(),
                  non_goals=(), priority=0, blocking_release=False,
-                 unresolved=()) -> Task:
+                 unresolved=(), category="", confirm_category=False) -> Task:
         with self._lock:
             task_id = clean_surrogates(task_id)
             title = clean_surrogates(title)
@@ -343,6 +414,16 @@ class Board:
             (instruction, deliverables, acceptance_criteria,
              non_goals) = self._validate_six_field(
                 instruction, deliverables, acceptance_criteria, non_goals)
+            category = (category or "").strip().lower() if isinstance(category, str) else category
+            if category not in TASK_CATEGORIES:
+                raise FleetError(f"category must be one of {TASK_CATEGORIES}, not {category!r}")
+            if not category and not confirm_category:
+                hit = self.category_keyword_hit(title, instruction.text)
+                if hit:
+                    raise FleetError(
+                        f"category confirmation required: card text hits "
+                        f"{hit[0]} keyword {hit[1]!r}; mark category={hit[0]!r} "
+                        "or pass confirm_category=True to confirm ordinary")
             if explicit_instruction and not _visible(instruction.text):
                 # Whitespace-only instruction is a bad shape, not a
                 # legacy card (B3).
@@ -357,11 +438,69 @@ class Board:
                      non_goals=non_goals,
                      priority=priority, blocking_release=blocking_release,
                      unresolved=self._str_list(unresolved, "unresolved"),
-                     six_field_seen=_visible(instruction.text))
+                     six_field_seen=_visible(instruction.text),
+                     category=category,
+                     handoff_at=self.clock() if status == TaskStatus.PENDING_HANDOFF else None,
+                     handoff_from=self._norm(dispatcher) if status == TaskStatus.PENDING_HANDOFF and dispatcher else None)
             if acceptance:
                 t.snapshot.acceptance = self._str_list(acceptance, "acceptance")
             self.tasks[task_id] = t
             return t
+
+    def set_category(self, task_id, role, category) -> Task:
+        """N4: creator marks at creation; the lead （总协调） or the
+        dispatcher/user may re-mark. Every change lands as an event
+        (ledger). The mark decides expiry/reassign behaviour only; it
+        is not R-01 consent."""
+        with self._lock:
+            role = self._norm(role)
+            t = self._task(task_id)
+            category = (category or "").strip().lower() if isinstance(category, str) else category
+            if category not in TASK_CATEGORIES:
+                raise FleetError(f"category must be one of {TASK_CATEGORIES}, not {category!r}")
+            if role not in {self._norm(t.dispatcher), LEAD_ROLE, USER_ROLE, OWNER_ROLE}:
+                raise FleetError(
+                    f"only the dispatcher ({t.dispatcher}), lead or user "
+                    f"may re-mark {task_id}; {role} may not")
+            old = t.category
+            t.category = category
+            self._event(t, role, "category", t.id, f"{old or 'ordinary'} -> {category or 'ordinary'}")
+            return t
+
+    def stocktake_categories(self, actor="sweeper") -> dict:
+        """N4 存量处置: one-shot scan of cards the old sweep already
+        returned to the pool (open, last attempt expired). Freeze
+        claim on the whole batch first, then identify payment/R-01 by
+        mark or keyword and move those to blocked + Q; the rest
+        unfreeze. The disposition list lands as events (ledger)."""
+        with self._lock:
+            batch = [t for t in self.tasks.values()
+                     if t.status == TaskStatus.OPEN and t.attempts
+                     and t.attempts[-1].status == AttemptStatus.EXPIRED]
+            for t in batch:
+                t.claim_frozen = True
+            moved, kept = [], []
+            for t in batch:
+                cat = t.category
+                if not cat:
+                    hit = self.category_keyword_hit(t.title, t.instruction.text)
+                    cat = hit[0] if hit else ""
+                if cat in ("payment", "r01"):
+                    t.category = cat
+                    resolver = LEAD_ROLE if cat == "payment" else USER_ROLE
+                    qid = self._block_with_question(
+                        t, actor, t.attempts[-1].id,
+                        f"stocktake: {cat} card {t.id} was returned to the "
+                        "pool by the old sweep; human decides next holder",
+                        resolver)
+                    t.claim_frozen = False
+                    self._event(t, actor, "stocktake", t.id,
+                                f"{cat} -> blocked + {qid} -> {resolver}")
+                    moved.append({"task_id": t.id, "category": cat, "question": qid})
+                else:
+                    t.claim_frozen = False
+                    kept.append(t.id)
+            return {"moved": moved, "kept_open": kept}
 
     def claimable(self):
         with self._lock:
@@ -390,6 +529,12 @@ class Board:
             t = self._task(task_id)
             if expected_version is not None and t.version != expected_version:
                 raise FleetError(f"{task_id} changed since read; someone claimed first, back off")
+            if t.claim_frozen:
+                raise FleetError(f"{task_id} claim frozen (stocktake in progress); retry shortly")
+            if role in t.reassigned_from:
+                raise FleetError(
+                    f"{role} was reassigned away from {task_id} after the ACK "
+                    "ladder; claim refused (409), snapshot kept for audit")
             if t.status == TaskStatus.PENDING_HANDOFF:
                 # G-20: a 待接手 card is claimed (ACK) only by its designated
                 # next holder; anyone else gets a conflict, not the card.
@@ -426,6 +571,7 @@ class Board:
             t.attempts.append(Attempt(aid, role, now))
             t.status, t.holder, t.current_attempt = TaskStatus.CLAIMED, role, aid
             t.assignee = None
+            t.handoff_at, t.handoff_from, t.ack_stage = None, None, 0
             t.claimed_instruction_version = t.instruction_version
             t.restatement = restatement or ""
             t.lease_length, t.lease_expires = lease, now + lease
@@ -480,30 +626,116 @@ class Board:
                     and hb.at is not None
                     and now - hb.at > HEARTBEAT_MAX_GAP]
 
+    def _ack_ladder(self, t, actor, now, out):
+        """N3 ACK ladder for one pending_handoff card. Stages are
+        monotonic and each fires once (idempotent under repeat sweep):
+        10m remind, 20m heartbeat check (online: urge; lost/absent:
+        pre-reassign), 30m reassign down the roster chain. Payment /
+        R-01 cards are never auto-reassigned: blocked + Q instead.
+        Chain end: Q to the lead, card stays pending_handoff."""
+        if t.handoff_at is None:
+            t.handoff_at = now  # legacy card: ladder clock starts now
+            return
+        elapsed = now - t.handoff_at
+        if elapsed >= HANDOFF_REMIND_AFTER and t.ack_stage < 1:
+            t.ack_stage = 1
+            self._event(t, actor, "handoff_remind", t.id,
+                        f"no ACK from {t.assignee} after 10m; reminded")
+            out["reminded"].append(t.id)
+        if elapsed >= HANDOFF_CHECK_AFTER and t.ack_stage < 2:
+            t.ack_stage = 2
+            hb = self.status_table.get(t.assignee) if t.assignee else None
+            online = bool(hb and hb.at is not None
+                          and now - hb.at <= HEARTBEAT_MAX_GAP
+                          and hb.status != AgentStatus.LOST)
+            self._event(t, actor, "handoff_check", t.id,
+                        f"{t.assignee} {'online, urged' if online else 'lost/absent, pre-reassign'} after 20m")
+            out["checked"].append(t.id)
+        if elapsed >= HANDOFF_REASSIGN_AFTER and t.ack_stage < 3:
+            t.ack_stage = 3
+            if t.category in ("payment", "r01"):
+                resolver = LEAD_ROLE if t.category == "payment" else USER_ROLE
+                qid = self._block_with_question(
+                    t, actor, t.attempts[-1].id if t.attempts else f"{t.id}#0",
+                    f"{t.category} card {t.id} handoff to {t.assignee} "
+                    "unACKed 30m; never auto-reassigned, human decides",
+                    resolver)
+                self._event(t, actor, "handoff_reassign", t.id,
+                            f"{t.category} -> blocked + {qid} -> {resolver}")
+                out["blocked"].append(t.id)
+                return
+            nxt = None
+            chain = self.roster
+            start = chain.index(t.assignee) + 1 if t.assignee in chain else 0
+            for cand in chain[start:] + chain[:start]:
+                if cand == t.assignee or cand in t.reassigned_from:
+                    continue
+                hb = self.status_table.get(cand)
+                if hb and hb.status == AgentStatus.LOST:
+                    continue
+                nxt = cand
+                break
+            if nxt is None:
+                qid = self._block_with_question(
+                    t, actor, t.attempts[-1].id if t.attempts else f"{t.id}#0",
+                    f"handoff chain exhausted for {t.id} "
+                    f"(last assignee {t.assignee}); lead decides",
+                    LEAD_ROLE)
+                self._event(t, actor, "handoff_reassign", t.id,
+                            f"chain exhausted -> blocked + {qid} -> {LEAD_ROLE}")
+                out["blocked"].append(t.id)
+                return
+            old = t.assignee
+            t.reassigned_from.append(old)
+            t.assignee, t.handoff_from = nxt, old
+            t.handoff_at, t.ack_stage = now, 0
+            self._event(t, actor, "handoff_reassign", t.id,
+                        f"{old} no ACK 30m -> {nxt} (roster chain); "
+                        f"{old} claim now refused")
+            out["reassigned"].append((t.id, old, nxt))
+
     def sweep(self, actor="sweeper") -> dict:
-        """Lazy check run by any agent on wake (or a no-AI scheduled script).
-        Expired lease => holder 'lost', attempt 'expired', task back to open.
-        Also applies due defaults of reversible questions."""
+        """Lazy check run by any agent on wake (or a no-AI scheduled
+        script). Order is fixed (N3): (1) ACK ladder exclusively owns
+        pending_handoff cards (no lease, never the expiry path);
+        (2) lease expiry for the rest (N4 branch inside); (3) due
+        question defaults (N1) and irreversible expiry escalation."""
         with self._lock:
-            now, lost, defaulted = self.clock(), [], []
+            now = self.clock()
+            out = {"lost": [], "defaulted": [], "reminded": [],
+                   "checked": [], "reassigned": [], "blocked": [],
+                   "escalated_questions": []}
             for t in list(self.tasks.values()):
+                if t.status == TaskStatus.PENDING_HANDOFF:
+                    self._ack_ladder(t, actor, now, out)
+            for t in list(self.tasks.values()):
+                if t.status == TaskStatus.PENDING_HANDOFF:
+                    continue
                 if t.current_attempt and t.lease_expires and now > t.lease_expires:
-                    _, a = self._attempt(t.current_attempt)
-                    a.status, a.ended_at = AttemptStatus.EXPIRED, now
-                    lost.append((t.holder, a.id))
-                    # Do not overwrite the status row if the role has since
-                    # claimed a different task; the new row is current.
-                    hb = self.status_table.get(t.holder) if t.holder else None
-                    if not hb or not hb.attempt_id or hb.attempt_id == a.id:
-                        self._set_status(t.holder, AgentStatus.LOST, a.id, t.lease_expires, "lease expired")
-                    self._event(t, actor, "mark_lost_and_return", a.id)
-                    self._reopen(t)
+                    out["lost"].append((t.holder, t.current_attempt))
+                    qid = self._expire_attempt(t, actor, "mark_lost_and_return")
+                    if qid:
+                        out["blocked"].append(t.id)
             for q in list(self.questions.values()):
-                if (not q.resolution and q.reversible and q.default_option
+                if q.resolution:
+                    continue
+                if (q.reversible and q.default_option
                         and q.default_at and now >= q.default_at):
                     self.resolve_question(q.id, q.default_option, actor, _default=True)
-                    defaulted.append(q.id)
-            return {"lost": lost, "defaulted": defaulted}
+                    out["defaulted"].append(q.id)
+                elif (not q.reversible and q.expires_at
+                        and now >= q.expires_at and not q.escalated):
+                    # N1: irreversible questions never default-execute;
+                    # expiry only escalates (once) and keeps blocking.
+                    q.escalated = True
+                    task_id = q.attempt_id.partition("#")[0]
+                    origin = self.tasks.get(task_id)
+                    if origin is not None:
+                        self._event(origin, actor, "question_escalate", q.id,
+                                    f"irreversible {q.id} expired unresolved; "
+                                    f"escalated to {q.resolver}, still blocking")
+                    out["escalated_questions"].append(q.id)
+            return out
 
     # ---------- delivery / review ----------
     def deliver(self, attempt_id, role, output_ref, head="") -> bool:
@@ -753,6 +985,7 @@ class Board:
                     a.note = note or f"handoff to {to}"
             t.status, t.assignee = TaskStatus.PENDING_HANDOFF, to
             t.holder, t.current_attempt, t.lease_expires = None, None, None
+            t.handoff_at, t.handoff_from, t.ack_stage = self.clock(), role, 0
             self._event(t, role, "handoff", t.id, f"-> {to}" + (f": {note}" if note else ""))
             self._set_status(role, AgentStatus.IDLE)
             return t
@@ -846,19 +1079,18 @@ class Board:
             if t.status == TaskStatus.OPEN and t.attempts and \
                     t.attempts[-1].status == AttemptStatus.EXPIRED:
                 return True  # sweep already returned it
+            if t.status == TaskStatus.BLOCKED and t.category in ("payment", "r01") \
+                    and t.attempts and t.attempts[-1].status == AttemptStatus.EXPIRED:
+                return True  # sweep already blocked it + Q (N4)
             if not t.current_attempt or not t.lease_expires:
                 raise FleetError(f"{task_id} holds no lease to return")
             if self.clock() <= t.lease_expires:
                 raise FleetError(
                     f"lease on {task_id} is live until {t.lease_expires.isoformat()}; "
                     "not returnable yet")
-            self.check_transition(t, TaskStatus.OPEN)
-            _, a = self._attempt(t.current_attempt)
-            a.status, a.ended_at = AttemptStatus.EXPIRED, self.clock()
-            holder = t.holder
-            self._event(t, role, "return_expired", a.id, f"holder {holder} lease expired")
-            self._set_status(holder, AgentStatus.LOST, a.id, t.lease_expires, "lease expired")
-            self._reopen(t)
+            if t.category not in ("payment", "r01"):
+                self.check_transition(t, TaskStatus.OPEN)
+            self._expire_attempt(t, role, "return_expired")
             return True
 
     # ---------- 3. handoff snapshot ----------
@@ -933,7 +1165,8 @@ class Board:
                 q = Question(escalation_question, attempt_id, role,
                              f"Task {t.id} failed {failed} attempts; what next?",
                              {"retry": "retry with a new route", "abandon": "abandon the task"},
-                             "retry", LEAD_ROLE, True, None, None, raised_at=now)
+                             "retry", LEAD_ROLE, True, None, None, raised_at=now,
+                             expires_at=now + QUESTION_EXPIRES_AFTER)
                 self.questions[escalation_question] = q
                 t.snapshot.blocker = escalation_question
                 self._trim_snapshot(t.snapshot)
@@ -964,7 +1197,8 @@ class Board:
             now = self.clock()
             q = Question(qid, attempt_id, role, text, dict(options), recommendation, resolver,
                          reversible, default_option,
-                         now + QUESTION_DEFAULT_AFTER if default_option else None, raised_at=now)
+                         now + QUESTION_DEFAULT_AFTER if default_option else None,
+                         raised_at=now, expires_at=now + QUESTION_EXPIRES_AFTER)
             self.questions[qid] = q
             t.snapshot.blocker = qid
             self._event(t, role, "block", attempt_id, f"{qid} -> {resolver}")
@@ -1004,6 +1238,12 @@ class Board:
             if option not in q.options:
                 raise FleetError("unknown option")
             q.resolution, q.resolved_by = option, ("default" if _default else resolver_role)
+            if _default:
+                # N1: default execution is marked and the resolver is
+                # notified (event -> ledger + wake routing); a user
+                # resolver gets this single result push (G-09), no
+                # repeated urging before it.
+                q.default_executed = True
             reopened = []
             for t in self.tasks.values():
                 if qid in t.depends_on and t.status == TaskStatus.SUSPENDED:
@@ -1025,6 +1265,9 @@ class Board:
             origin = self.tasks.get(task_id)
             if origin is not None:
                 self._event(origin, q.resolved_by, "unblock", qid, f"option {option}")
+                if _default:
+                    self._event(origin, q.resolved_by, "question_default", qid,
+                                f"按默认执行 {qid} -> {option}; notify resolver {q.resolver}")
             return reopened
 
     # action cards: hard guard for irreversible / spend / overreach

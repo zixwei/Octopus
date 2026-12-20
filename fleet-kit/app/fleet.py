@@ -118,9 +118,23 @@ def _resolver_for(tenant_id):
 
 # ---------- board load / save (compare-and-set) ----------
 
+def _roster():
+    """替补链 from AI_FLEET_ROSTER (JSON list of agent ids, muse must
+    be in it per fleet rule). Malformed/unset fails closed: empty
+    chain, ladder ends in a Q to the lead, nobody guessed."""
+    raw = os.environ.get("AI_FLEET_ROSTER", "")
+    try:
+        parsed = json.loads(raw) if raw else []
+    except (json.JSONDecodeError, ValueError):
+        return ()
+    if not isinstance(parsed, list):
+        return ()
+    return tuple(x for x in parsed if isinstance(x, str) and x.strip())
+
+
 def _load(tenant_id):
     row = db.get_fleet_board(tenant_id)
-    board = Board(clock=_utc_now)
+    board = Board(clock=_utc_now, roster=_roster())
     if row is None:
         return board, 0
     # Round 10 B2: invalid/wrong-shape state_json (either storage
@@ -274,6 +288,10 @@ _FLEET_LEDGER_EVENT = {
     "void": "cancelled", "block": "blocked", "unblock": "unblocked",
     "escalate": "escalated", "breaker_switch": "method_banned",
     "action_card": "action_card",
+    "handoff_remind": "handoff_remind", "handoff_check": "handoff_check",
+    "handoff_reassign": "handoff_reassign", "category": "category",
+    "question_default": "question_default",
+    "question_escalate": "question_escalate", "stocktake": "stocktake",
 }
 
 
@@ -301,7 +319,8 @@ def _ledger_fleet_event(conn, tenant_id, board, ev):
 def add_task(tenant_id, auth, task_id, title, depends_on=(), hub_task_id=None,
              reviewer=None, assignee=None, level="normal", acceptance="",
              instruction=None, deliverables=(), acceptance_criteria=(),
-             non_goals=(), priority=0, blocking_release=False, unresolved=()):
+             non_goals=(), priority=0, blocking_release=False, unresolved=(),
+             category="", confirm_category=False):
     # #qsbm6z review F3: one normalization + self-review guard for every
     # card-creation path (agent key and tenant key alike; Board.add_task
     # enforces the same rule as a backstop). reviewer == assignee would
@@ -332,7 +351,8 @@ def add_task(tenant_id, auth, task_id, title, depends_on=(), hub_task_id=None,
             recipient=assignee or "",
             detail={"title": title, "hub_task_id": hub_task_id,
                     "reviewer": reviewer,
-                    "level": db.normalize_level(level), "acceptance": acceptance},
+                    "level": db.normalize_level(level), "acceptance": acceptance,
+            "category": category or "ordinary"},
             idempotency_key=f"fleet-dispatch:{tenant_id}:{task_id}")
         if assignee:
             db.create_delivery_in_txn(
@@ -346,7 +366,8 @@ def add_task(tenant_id, auth, task_id, title, depends_on=(), hub_task_id=None,
         instruction=instruction, deliverables=deliverables,
         acceptance_criteria=acceptance_criteria, non_goals=non_goals,
         priority=priority, blocking_release=blocking_release,
-        unresolved=unresolved), after_extra=after)
+        unresolved=unresolved, category=category,
+        confirm_category=confirm_category), after_extra=after)
 
 
 def claim(tenant_id, auth, task_id, lease_minutes=None, expected_version=None,
@@ -429,6 +450,18 @@ def transition(tenant_id, auth, task_id, target, reason=""):
 def return_expired(tenant_id, auth, task_id):
     role = role_of(auth)
     return mutate(tenant_id, lambda b: b.return_expired(task_id, role),
+                  acting_agent_id=auth.get("agent_id"))
+
+
+def set_category(tenant_id, auth, task_id, category):
+    role = role_of(auth)
+    return mutate(tenant_id, lambda b: b.set_category(task_id, role, category),
+                  acting_agent_id=auth.get("agent_id"))
+
+
+def stocktake_categories(tenant_id, auth):
+    """N4 存量处置 one-shot (tenant/lead only at the route)."""
+    return mutate(tenant_id, lambda b: b.stocktake_categories(actor=role_of(auth)),
                   acting_agent_id=auth.get("agent_id"))
 
 
@@ -659,6 +692,12 @@ def task_view(t, links=None):
         "claimed_instruction_version": t.claimed_instruction_version,
         "restatement": t.restatement,
         "parent": t.parent,
+        "category": getattr(t, "category", "") or "ordinary",
+        "handoff_at": _iso(getattr(t, "handoff_at", None)),
+        "handoff_from": getattr(t, "handoff_from", None),
+        "ack_stage": getattr(t, "ack_stage", 0),
+        "reassigned_from": list(getattr(t, "reassigned_from", []) or []),
+        "claim_frozen": bool(getattr(t, "claim_frozen", False)),
         "version": t.version,
         "banned_methods": list(t.banned_methods),
         "attempts": [
@@ -722,7 +761,10 @@ def board_view(tenant_id):
              "resolver": q.resolver, "reversible": q.reversible,
              "default_option": q.default_option, "default_at": _iso(q.default_at),
              "resolution": q.resolution, "resolved_by": q.resolved_by,
-             "raised_at": _iso(q.raised_at)}
+             "raised_at": _iso(q.raised_at),
+             "expires_at": _iso(getattr(q, "expires_at", None)),
+             "default_executed": bool(getattr(q, "default_executed", False)),
+             "escalated": bool(getattr(q, "escalated", False))}
             for q in sorted(board.questions.values(), key=lambda x: x.id)
         ],
         "action_cards": [

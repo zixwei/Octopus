@@ -229,7 +229,13 @@ def _enc_task(t):
             "claimed_instruction_version": t.claimed_instruction_version,
             "restatement": t.restatement,
             "six_field_seen": bool(getattr(t, "six_field_seen", False)),
-            "six_field_partial": bool(getattr(t, "six_field_partial", False))}
+            "six_field_partial": bool(getattr(t, "six_field_partial", False)),
+            "category": getattr(t, "category", "") or "",
+            "handoff_at": _dt(getattr(t, "handoff_at", None)),
+            "handoff_from": getattr(t, "handoff_from", None),
+            "ack_stage": int(getattr(t, "ack_stage", 0) or 0),
+            "reassigned_from": list(getattr(t, "reassigned_from", []) or []),
+            "claim_frozen": bool(getattr(t, "claim_frozen", False))}
 
 
 def _raw_six_present(d):
@@ -303,7 +309,16 @@ def _dec_task(d):
              six_field_seen=d.get("six_field_seen") is True
              or _raw_six_present(d),
              six_field_partial=d.get("six_field_partial") is True
-             or _gate_list_partial(d))
+             or _gate_list_partial(d),
+             # Taskflow step 1 fields; unknown category fails closed
+             # to ordinary only when absent, a poisoned mark degrades
+             # to "" (never invents payment/r01 protection).
+             category=d.get("category") if d.get("category") in ("payment", "r01") else "",
+             handoff_at=_parse_dt(d.get("handoff_at")),
+             handoff_from=_safe_opt_str(d.get("handoff_from")),
+             ack_stage=_safe_int(d.get("ack_stage"), 0, lo=0, hi=3),
+             reassigned_from=_safe_str_list(d.get("reassigned_from")),
+             claim_frozen=d.get("claim_frozen") is True)
     attempts = d.get("attempts")
     t.attempts = []
     if isinstance(attempts, (list, tuple)):
@@ -340,7 +355,10 @@ def _enc_board(board):
                           "reversible": v.reversible, "default_option": v.default_option,
                           "default_at": _dt(v.default_at), "raised_at": _dt(v.raised_at),
                           "switched_to": v.switched_to, "resolution": v.resolution,
-                          "resolved_by": v.resolved_by}
+                          "resolved_by": v.resolved_by,
+                          "expires_at": _dt(getattr(v, "expires_at", None)),
+                          "default_executed": bool(getattr(v, "default_executed", False)),
+                          "escalated": bool(getattr(v, "escalated", False))}
                       for k, v in board.questions.items()},
         "cards": {k: {"id": v.id, "attempt_id": v.attempt_id, "proposed_by": v.proposed_by,
                       "action": v.action, "kind": v.kind.value, "impact": v.impact,
@@ -407,7 +425,10 @@ def _dec_question(key, v):
                     switched_to=_safe_opt_str(v.get("switched_to")),
                     resolution=resolution,
                     resolved_by=_safe_opt_str(v.get("resolved_by"))
-                    if resolution else None)
+                    if resolution else None,
+                    expires_at=_parse_dt(v.get("expires_at")),
+                    default_executed=v.get("default_executed") is True and bool(resolution),
+                    escalated=v.get("escalated") is True)
 
 
 def _dec_card(key, v):
