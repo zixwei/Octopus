@@ -377,6 +377,10 @@ def test_detail_echoes_connector_sync_metadata_never_key(client):
         "connected_at": "2026-12-19T00:00:00.000",
         "base_url": "https://api.github.com",
         "version": 1766000000000, "fingerprint": "abc123",
+        # #342 tombstone-pair join: PUT ensured the known-null
+        # cleared marker, so the pair reads known with null stamps.
+        "tomb_stamp": None, "cleared_stamp": None,
+        "cleared_kind": None, "pair_known": True,
     })
     r = client.post("/secrets", headers=TENANT, json={
         "name": "connector.github.a1", "value": value})

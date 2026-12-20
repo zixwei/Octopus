@@ -1836,9 +1836,11 @@ class ThirdPartyConnectorStore {
 
   /// 三读采集单家: cloud snapshot -> 本机 -> 队列 (N2 顺序)。
   Future<({List<_Cluster> clusters, bool cloudOk})> _collectClusters(
-    ThirdPartyConnectorDef def,
-  ) async {
-    final CloudConnectorSnapshot? snap = await _cloud?.snapshot();
+    ThirdPartyConnectorDef def, {
+    bool forceSnapshot = false,
+  }) async {
+    final CloudConnectorSnapshot? snap =
+        await _cloud?.snapshot(force: forceSnapshot);
     final List<ThirdPartyAccount> accounts = await _readAccounts(def);
     final List<({ThirdPartyAccount account, String? key})> locals =
         <({ThirdPartyAccount account, String? key})>[];
@@ -2430,6 +2432,60 @@ class ThirdPartyConnectorStore {
           }
           break;
       }
+      // 破坏性云写 aftermath 救回 (R4-3/R5-1/R5-2): 快照时
+      // 本机无条目、云写进行中重连保存本机落盘时, 执行前重查
+      // 已错过该落盘, 若照计划结算 delete 意图, 新本机条目
+      // 下一轮会被墓碑判死。写后重读本机, 见新条目即登记
+      // repush explicitSave (observed=写后 eff, eff 已知才
+      // 登记; 期望外新意图已在队列时不重复登记) 并重跑一轮
+      // 由 A5 裁决。显式断开手势不救回, 不逆手势语义。
+      if (!vetoed &&
+          !alreadyHandled &&
+          explicit == null &&
+          allowRerun &&
+          input.local == null &&
+          (action.kind ==
+                  WriteActionKind.writeTombstoneAndDeleteCredential ||
+              action.kind == WriteActionKind.writeTombstoneOnly ||
+              action.kind == WriteActionKind.deleteCredentialOnly)) {
+        final LocalRecheck afterLocal = await _localRecheck(cluster);
+        if (afterLocal.local != null) {
+          final CloudRecheck afterCloud = await _cloudRecheck(cluster);
+          final TombstonePair? afterPair = afterCloud.tombstonePair;
+          if (afterCloud.readOk &&
+              afterPair != null &&
+              afterPair.effKnown) {
+            final bool hasNewIntent = afterLocal.rawIntentQids
+                .difference(expectedQids)
+                .isNotEmpty;
+            if (!hasNewIntent) {
+              try {
+                final int? qid = await _registerIntentDraft(
+                  cluster: cluster,
+                  draft: IntentDraft(
+                    kind: IntentKind.repush,
+                    identity: cluster.identityFields,
+                    observedTombStamp: effTombStamp(afterPair),
+                    origin: RepushOrigin.explicitSave,
+                  ),
+                  expectedQids: expectedQids,
+                );
+                if (qid != null) expectedQids.add(qid);
+              } catch (_) {
+                _countSync('persistenceError');
+              }
+            }
+            if (!ok) {
+              allOk = false;
+              await _applyFallback(cluster, action, expectedQids);
+            } else {
+              succeeded.add(action.kind);
+            }
+            rerun = true;
+            break;
+          }
+        }
+      }
       if (alreadyHandled) continue;
       if (vetoed) {
         allOk = false;
@@ -2512,8 +2568,9 @@ class ThirdPartyConnectorStore {
       stableId: account.stableId,
       identities: account.identities,
     );
+    // 保存手势探活绕退避: 离线保存失败不毒化恢复后首轮 list。
     final List<_Cluster> clusters =
-        (await _collectClusters(def)).clusters;
+        (await _collectClusters(def, forceSnapshot: true)).clusters;
     final _Cluster cluster = _findClusterFor(
           clusters,
           accountId: account.accountId,
@@ -2618,8 +2675,23 @@ class ThirdPartyConnectorStore {
         queue: queue,
       );
       final List<_ExecOutcome> outcomes = <_ExecOutcome>[];
-      for (final _Cluster cluster in clusters) {
-        outcomes.add(await _executeCluster(cluster));
+      // 意图簇按最早 qid 序执行 (队列刷序, B-DELETE-R4):
+      // 刷序外执行会让后入队意图抢先于先入队者, 期间取消/
+      // 重连的交错语义失效。无意图簇保持采集序在其后。
+      final List<int> order = <int>[
+        for (int i = 0; i < clusters.length; i++) i,
+      ]..sort((int x, int y) {
+          int earliest(_Cluster c) => c.rawIntents.isEmpty
+              ? 1 << 62
+              : c.rawIntents
+                  .map((SyncIntent e) => e.qid)
+                  .reduce((int a, int b) => a < b ? a : b);
+          final int byQid = earliest(clusters[x])
+              .compareTo(earliest(clusters[y]));
+          return byQid != 0 ? byQid : x.compareTo(y);
+        });
+      for (final int i in order) {
+        outcomes.add(await _executeCluster(clusters[i]));
       }
       // 通配结算: 全部展开簇都已结算 (执行成功且无残留意图)
       // 或无展开对象时清通配条目; 任一失败保留逐字下一轮重试。
@@ -3116,7 +3188,9 @@ class ThirdPartyConnectorStore {
     // 列表合并时再按身份去重清理。
     String? adoptedCloudId;
     if (survivor < 0 && _cloud != null) {
-      final CloudConnectorSnapshot snap = await _cloud.snapshot();
+      // 保存手势探活绕退避, 同 _explicitSaveRound 口径。
+      final CloudConnectorSnapshot snap =
+          await _cloud.snapshot(force: true);
       if (snap.ok) {
         for (final CloudConnectorAccount c
             in snap.accounts[def.id] ?? const <CloudConnectorAccount>[]) {

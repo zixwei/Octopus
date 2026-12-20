@@ -190,7 +190,7 @@ def test_cleared_monotonic_rejections(client):
                 {"cleared_stamp": 6000, "cleared_kind": "migrationFence"},
                 {"cleared_stamp": 6000, "cleared_kind": None}):
         r = _put(client, CLEARED, bad)
-        assert r.status_code == 400, (bad, r.text)
+        assert r.status_code == 409, (bad, r.text)
     # Same stamp/kind identity update is allowed.
     r = _put(client, CLEARED, {"cleared_stamp": 5000,
                                "cleared_kind": "real", "label": "b"})
@@ -204,7 +204,7 @@ def test_cleared_monotonic_rejections(client):
 def test_cleared_delete_rejected(client):
     _put(client, CRED, _cred_value())
     r = client.delete(f"/secrets/{CLEARED}", headers=TENANT)
-    assert r.status_code == 400, r.text
+    assert r.status_code == 409, r.text
     assert r.json()["detail"] == "managed_secret_delete_protected"
     assert CLEARED in _names(client)
     assert _fields(client, CRED)["pair_known"] is True

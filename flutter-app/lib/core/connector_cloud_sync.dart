@@ -561,19 +561,26 @@ class ConnectorCloudSync {
   /// 调用方查不到对 = 两记录皆 absent = eff 未知
   /// (TombstonePair.absent), known-empty 只认 marker 在场或
   /// detailTriple pair_known=true, 不得默认 known。
-  Future<CloudConnectorSnapshot> snapshot() async {
+  /// force=true 为用户保存手势探活: 绕过退避窗直读, 失败不
+  /// 新设退避 (手势本身限频), 避免离线保存把恢复后的首轮
+  /// list 挡在退避窗内、explicitSave 意图迟迟不结算。
+  /// list 等非手势读仍走退避防宕机请求风暴 (B-PERF)。
+  Future<CloudConnectorSnapshot> snapshot({bool force = false}) async {
     final DateTime now = _now();
     final DateTime? retryAt = _nextRetryAt;
-    if (retryAt != null && now.isBefore(retryAt)) {
+    if (!force && retryAt != null && now.isBefore(retryAt)) {
       return const CloudConnectorSnapshot(ok: false);
     }
     final List<SecretEntry> entries;
     try {
       entries = await _api.listSecrets();
     } catch (_) {
-      _failures++;
-      final int backoffSeconds = _failures >= 4 ? 300 : 30 << (_failures - 1);
-      _nextRetryAt = now.add(Duration(seconds: backoffSeconds));
+      if (!force) {
+        _failures++;
+        final int backoffSeconds =
+            _failures >= 4 ? 300 : 30 << (_failures - 1);
+        _nextRetryAt = now.add(Duration(seconds: backoffSeconds));
+      }
       return const CloudConnectorSnapshot(ok: false);
     }
     _failures = 0;

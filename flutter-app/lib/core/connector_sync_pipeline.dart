@@ -1010,6 +1010,8 @@ AdjudicationResult adjudicate(AccountInput input) {
           ),
         ],
         sub.displays,
+        // 子裁决计数信号不得被包装层吞掉 (A7/A8 未知格)。
+        countTombstoneAmbiguous: sub.countTombstoneAmbiguous,
       );
     }
     if (cloud != null) {
@@ -1103,7 +1105,13 @@ AdjudicationResult adjudicate(AccountInput input) {
 
   // A4-A10: 无意图无 explicit。
   final sub = _adjudicateNoIntent(input);
-  return finish(sub.cell, sub.writes, sub.displays);
+  return finish(
+    sub.cell,
+    sub.writes,
+    sub.displays,
+    // 子裁决计数信号不得被包装层吞掉 (A7/A8 未知格)。
+    countTombstoneAmbiguous: sub.countTombstoneAmbiguous,
+  );
 }
 
 /// A5 repush 核与分流。判定式 (C2): eff 已知时过期当且仅当 eff > observed;

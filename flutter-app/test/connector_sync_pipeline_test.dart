@@ -678,6 +678,28 @@ void main() {
           isTrue,
         );
       }
+
+      // A7 未知格与 A3(i) 过期转入子裁决的计数信号同样
+      // 不得被 adjudicate 包装层吞掉 (#342 返修锁)。
+      final a7Unknown = adjudicate(
+        mk(
+          local: mkLocal(fp: 'fp-new', baseline: 'fp-cloud'),
+          cloud: mkCloud(fp: 'fp-cloud', stamp: 30),
+          pair: const TombstonePair.absent(),
+        ),
+      );
+      expect(has(a7Unknown, WriteActionKind.pushCredential), isFalse);
+      expect(a7Unknown.countTombstoneAmbiguous, isTrue);
+      final a3Unknown = adjudicate(
+        mk(
+          local: mkLocal(fp: 'fp-new', baseline: 'fp-cloud'),
+          cloud: mkCloud(fp: 'fp-cloud', stamp: 30),
+          pair: const TombstonePair.absent(),
+          intents: <SyncIntent>[deleteIntent(target: 'fp-other')],
+        ),
+      );
+      expect(has(a3Unknown, WriteActionKind.pushCredential), isFalse);
+      expect(a3Unknown.countTombstoneAmbiguous, isTrue);
     });
 
     test('A9 cloudOnly + Clear; A10 全空无动作', () {

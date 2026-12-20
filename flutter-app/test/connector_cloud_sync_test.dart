@@ -507,6 +507,27 @@ void _seedLocal(
       key;
 }
 
+/// #342 迁移 fixture: 直种 cleared known-null marker, 模拟
+/// 服务端已知的身份 (ensure-on-put 已建 marker, 凭据良性
+/// 缺席)。无 marker 的纯本机身份 pair absent 未知, list
+/// 零 Push 降级, 须显式保存救回 (行为变更 3), 不再靠
+/// list 首推; 旧测试靠首推建云条目的前置改由此模拟新世界。
+void _seedKnownNullMarker(
+  _FakeApi api, {
+  String connector = 'github',
+  String accountId = 'a1',
+  String? stableId,
+  List<String> identities = const <String>[],
+}) {
+  api.vault[ConnectorCloudSync.clearedName(connector, accountId)] =
+      jsonEncode(<String, Object?>{
+    'cleared_stamp': null,
+    'cleared_kind': null,
+    if (stableId != null) 'stable_id': stableId,
+    if (identities.isNotEmpty) 'identities': identities.join('\n'),
+  });
+}
+
 Future<ThirdPartyConnection> _github(ThirdPartyConnectorStore store) async {
   final List<ThirdPartyConnection> list = await store.listConnections();
   return list.firstWhere((ThirdPartyConnection c) => c.def.id == 'github');
@@ -595,6 +616,18 @@ void main() {
     final _MemorySecretStore secrets = _MemorySecretStore();
     _seedLocal(secrets);
     final ThirdPartyConnectorStore store = _store(secrets, api);
+    // #342 新语义锁: pair absent 未知格 list 零 Push 不删
+    // 本机, 降级展示; marker 在场 (known eff=null) 才补推。
+    final ThirdPartyConnection unknown = await _github(store);
+    expect(api.vault.containsKey('connector.github.a1'), isFalse);
+    expect(api.putCalls, 0);
+    expect(unknown.accounts.single.accountId, 'a1');
+    expect(unknown.accounts.single.cloudDegraded, isTrue);
+    expect(
+      secrets.data['third_party_connector.github.account.a1.key'],
+      'tok-old',
+    );
+    _seedKnownNullMarker(api);
     await store.listConnections();
     expect(api.vault.containsKey('connector.github.a1'), isTrue);
     expect(api.vault['connector.github.a1'], contains('tok-old'));
@@ -639,6 +672,9 @@ void main() {
     final _FakeApi api = _FakeApi();
     final _MemorySecretStore secretsA = _MemorySecretStore();
     _seedLocal(secretsA, stableId: 'gh-42');
+    // #342 迁移: known-null marker 模拟服务端已知身份,
+    // list 补推建云条目 (未知格零 Push 见 B-ROTATE 锁)。
+    _seedKnownNullMarker(api, stableId: 'gh-42');
     final ThirdPartyConnectorStore storeA = _store(secretsA, api);
     await storeA.listConnections();
     expect(api.vault.containsKey('connector.github.a1'), isTrue);
@@ -820,9 +856,28 @@ void main() {
       ],
     );
     final ThirdPartyConnectorStore store = _store(secrets, api);
-    final List<ThirdPartyConnection> list = await store.listConnections();
-    final ThirdPartyConnection yt =
+    // #342 新语义锁: A 身份 pair absent 未知, list 零 Push
+    // 不删本机, B 云条目不受影响; marker 在场后才补推 A。
+    List<ThirdPartyConnection> list = await store.listConnections();
+    ThirdPartyConnection yt =
         list.firstWhere((ThirdPartyConnection c) => c.def.id == 'youtube');
+    expect(yt.accounts.length, 2);
+    expect(api.vault.containsKey('connector.youtube.a1'), isFalse);
+    expect(api.vault['connector.youtube.b1'], contains('tok-b'));
+    expect(
+      secrets.data['third_party_connector.youtube.account.a1.key'],
+      'tok-a',
+    );
+    _seedKnownNullMarker(
+      api,
+      connector: 'youtube',
+      identities: const <String>[
+        'email:same@example.com',
+        'youtube-channel:UC-A',
+      ],
+    );
+    list = await store.listConnections();
+    yt = list.firstWhere((ThirdPartyConnection c) => c.def.id == 'youtube');
     expect(yt.accounts.length, 2);
     expect(api.vault['connector.youtube.b1'], contains('tok-b'));
     expect(api.vault['connector.youtube.a1'], contains('tok-a'));
@@ -917,6 +972,8 @@ void main() {
     final _FakeApi api = _FakeApi();
     final _MemorySecretStore secrets = _MemorySecretStore();
     _seedLocal(secrets, stableId: 'gh-42');
+    // #342 迁移: known-null marker 模拟服务端已知身份补推。
+    _seedKnownNullMarker(api, stableId: 'gh-42');
     final ThirdPartyConnectorStore store = _store(secrets, api);
     await store.listConnections();
     expect(api.vault.containsKey('connector.github.a1'), isTrue);
@@ -1062,8 +1119,30 @@ void main() {
       stableId: 'gh-42',
     );
     api2.down = false;
-    // 新进程/退避过后恢复: 同一本机存储, 新同步实例首推。
-    await _store(secrets2, api2).listConnections();
+    // #342 迁移+新语义锁: 离线保存 observed=null, 恢复后
+    // pair absent 未知格零 Push 不删本机, 意图结算降级,
+    // 须重新显式保存救回 (行为变更 2/3), 不再靠 list 首推。
+    final ThirdPartyConnection held =
+        await _github(_store(secrets2, api2));
+    expect(
+      api2.vault.values.any((String v) => v.contains('tok-fresh')),
+      isFalse,
+    );
+    expect(held.accounts.single.cloudDegraded, isTrue);
+    expect(
+      secrets2.data.values.any((String v) => v == 'tok-fresh'),
+      isTrue,
+    );
+    expect(
+      secrets2.data['third_party_connector.pending_cloud_deletes'],
+      isNull,
+    );
+    await _store(secrets2, api2).connectVerified(
+      thirdPartyDefById('github')!,
+      'tok-fresh',
+      label: 'me',
+      stableId: 'gh-42',
+    );
     expect(
       api2.vault.values.any((String v) => v.contains('tok-fresh')),
       isTrue,
@@ -1076,6 +1155,8 @@ void main() {
       final _FakeApi api = _FakeApi();
       final _MemorySecretStore secrets = _MemorySecretStore();
       _seedLocal(secrets, stableId: 'gh-42');
+      // #342 迁移: known-null marker 模拟服务端已知身份补推。
+      _seedKnownNullMarker(api, stableId: 'gh-42');
       final ThirdPartyConnectorStore store = _store(secrets, api);
       await store.listConnections();
       api.failPutNames.add('connector-tombstone.github.a1');
@@ -1259,10 +1340,26 @@ void main() {
       stableId: 'gh-42',
       version: 1000,
     );
+    // #342 迁移+新语义锁: Push 原语不链式删墓碑 (旧墓碑门
+    // 已删, 防并发 remove 墓碑被抹), 墓碑由下一轮保留格
+    // ClearTombstone fold 清除, 凭据不被误杀。
+    expect(
+      api.vault.containsKey('connector-tombstone.github.a1'),
+      isTrue,
+    );
+    final _MemorySecretStore secrets = _MemorySecretStore();
+    _seedLocal(
+      secrets,
+      key: 'tok-back',
+      stableId: 'gh-42',
+      cloudFingerprint: ConnectorCloudSync.fingerprintOf('tok-back'),
+    );
+    await _github(_store(secrets, api));
     expect(
       api.vault.containsKey('connector-tombstone.github.a1'),
       isFalse,
     );
+    expect(api.vault['connector.github.a1'], contains('tok-back'));
     // 留出: 凭据服务端戳缺失 -> 不删墓碑 (无法证明先后)。
     final _FakeApi api2 = _FakeApi();
     api2.vault['connector-tombstone.github.a1'] =
@@ -1531,6 +1628,11 @@ void main() {
           'connectorId': 'github',
           'accountId': wildcard ? '*' : 'a1',
           if (!wildcard) 'stableId': 'gh-42',
+          // #342 迁移: 新世界 delete 意图带 target 上下文,
+          // 遗留 target=null 对云非空按过期不误杀 (R-LEGACY)。
+          if (!wildcard)
+            'targetFingerprint':
+                ConnectorCloudSync.fingerprintOf('tok-old'),
         },
       ]);
       api.onPut = (String name) {
@@ -1580,6 +1682,8 @@ void main() {
         'connectorId': 'github',
         'accountId': 'a1',
         'stableId': 'gh-42',
+        'targetFingerprint':
+            ConnectorCloudSync.fingerprintOf('tok-1'),
       },
     ]);
     api.onPut = (String name) {
@@ -1593,12 +1697,16 @@ void main() {
             'connectorId': 'github',
             'accountId': 'a1',
             'stableId': 'gh-42',
+            'targetFingerprint':
+                ConnectorCloudSync.fingerprintOf('tok-1'),
           },
           <String, Object?>{
             'qid': 'q2',
             'connectorId': 'github',
             'accountId': 'a2',
             'stableId': 'gh-99',
+            'targetFingerprint':
+                ConnectorCloudSync.fingerprintOf('tok-2'),
           },
         ]);
       }
@@ -1640,12 +1748,16 @@ void main() {
         'connectorId': 'github',
         'accountId': 'a1',
         'stableId': 'gh-42',
+        'targetFingerprint':
+            ConnectorCloudSync.fingerprintOf('tok-1'),
       },
       <String, Object?>{
         'qid': 'q2',
         'connectorId': 'github',
         'accountId': 'a2',
         'stableId': 'gh-99',
+        'targetFingerprint':
+            ConnectorCloudSync.fingerprintOf('tok-2'),
       },
     ]);
     api2.onPut = (String name) {
@@ -1659,6 +1771,8 @@ void main() {
             'connectorId': 'github',
             'accountId': 'a1',
             'stableId': 'gh-42',
+            'targetFingerprint':
+                ConnectorCloudSync.fingerprintOf('tok-1'),
           },
         ]);
       }
@@ -1684,6 +1798,8 @@ void main() {
         'connectorId': 'github',
         'accountId': 'a1',
         'stableId': 'gh-42',
+        'targetFingerprint':
+            ConnectorCloudSync.fingerprintOf('tok-1'),
       },
     ]);
     api3.onPut = (String name) {
@@ -1696,6 +1812,8 @@ void main() {
             'connectorId': 'github',
             'accountId': 'a1',
             'stableId': 'gh-42',
+            'targetFingerprint':
+                ConnectorCloudSync.fingerprintOf('tok-1'),
           },
         ]);
       }
@@ -1738,6 +1856,10 @@ void main() {
           'connectorId': 'github',
           'accountId': wildcard ? '*' : 'a1',
           if (!wildcard) 'stableId': 'gh-42',
+          // #342 迁移: 新世界 delete 意图带 target 上下文。
+          if (!wildcard)
+            'targetFingerprint':
+                ConnectorCloudSync.fingerprintOf('tok-old'),
         },
       ]);
       api.onPut = (String name) {
@@ -1782,9 +1904,14 @@ void main() {
           await _github(_store(secrets, api));
       expect(api.vault['connector.github.a1'], contains('tok-back'),
           reason: 'wildcard=$wildcard repush converges next round');
+      // #342 迁移: Push 不链清墓碑, 下一轮保留格 fold 清除。
+      expect(
+          api.vault.containsKey('connector-tombstone.github.a1'), isTrue,
+          reason: 'wildcard=$wildcard push does not chain-clear');
+      await _github(_store(secrets, api));
       expect(
           api.vault.containsKey('connector-tombstone.github.a1'), isFalse,
-          reason: 'wildcard=$wildcard tombstone cleared by repush gate');
+          reason: 'wildcard=$wildcard tombstone cleared next round');
       expect(
         secrets.data['third_party_connector.pending_cloud_deletes'],
         isNull,
@@ -1815,14 +1942,19 @@ void main() {
         'connectorId': 'github',
         'accountId': 'a1',
         'stableId': 'gh-42',
+        // #342 迁移: 新世界 delete 意图带 target 上下文。
+        'targetFingerprint':
+            ConnectorCloudSync.fingerprintOf('tok-old'),
       },
     ]);
     api.onPut = (String name) {
       if (name == 'connector-tombstone.github.a1') {
         api.onPut = null;
         _seedLocal(secrets, key: 'tok-back', stableId: 'gh-42');
+        // #342 重校准: aftermath 救回重读 + 重跑采集各读
+        // 一次密钥, 第 3 次 (Push 执行前重查) 读空。
         secrets.nullAfterReads[
-            'third_party_connector.github.account.a1.key'] = 1;
+            'third_party_connector.github.account.a1.key'] = 2;
       }
     };
     final ThirdPartyConnection during =
@@ -1890,6 +2022,10 @@ void main() {
         'connectorId': 'github',
         'accountId': 'a1',
         'stableId': 'gh-42',
+        // #342 迁移: 新世界 delete 意图带 target 上下文,
+        // 遗留 target=null 对云非空过期不执行删除。
+        'targetFingerprint':
+            ConnectorCloudSync.fingerprintOf('tok-old'),
       },
     ]);
     api2.failDeleteNames.add('connector.github.a1');
@@ -1937,6 +2073,10 @@ void main() {
         'connectorId': 'github',
         'accountId': 'a1',
         'stableId': 'gh-42',
+        // #342 迁移: 新世界 delete 意图带 target 上下文,
+        // 遗留 target=null 对云非空过期不执行删除。
+        'targetFingerprint':
+            ConnectorCloudSync.fingerprintOf('tok-old'),
       },
     ]);
     api3.failDeleteNames.add('connector.github.a1');
@@ -2054,7 +2194,46 @@ void main() {
       isNull,
     );
     legitPushed++;
-    // dead 面: 只有墓碑, 意图自由补推恢复并清墓碑。
+    // #342 新语义锁: 遗留 repush observed=null 安全侧,
+    // 墓碑 eff 非空即过期判死零 Push, 不再 dead 面自由
+    // 补推 (行为变更 1); 新意图带 observed 才恢复 (下)。
+    final _FakeApi apiLegacy = _FakeApi();
+    final ConnectorCloudSync syncLegacy = ConnectorCloudSync(apiLegacy);
+    await syncLegacy.pushAccount(
+      connectorId: 'github',
+      accountId: 'a1',
+      key: 'tok-old',
+      stableId: 'gh-42',
+      version: 1000,
+    );
+    await syncLegacy.removeAccount('github', 'a1', stableId: 'gh-42');
+    final _MemorySecretStore secretsLegacy = _MemorySecretStore();
+    _seedLocal(secretsLegacy, key: 'tok-back', stableId: 'gh-42');
+    secretsLegacy.data['third_party_connector.pending_cloud_deletes'] =
+        jsonEncode(<Map<String, Object?>>[
+      <String, Object?>{
+        'qid': 'q1',
+        'kind': 'repush',
+        'connectorId': 'github',
+        'accountId': 'a1',
+        'stableId': 'gh-42',
+      },
+    ]);
+    final ThirdPartyConnection legacyHeld =
+        await _github(_store(secretsLegacy, apiLegacy));
+    expect(apiLegacy.vault.containsKey('connector.github.a1'), isFalse,
+        reason: 'legacy repush observed=null expires on tombstone');
+    expect(legacyHeld.accounts, isEmpty);
+    expect(
+      secretsLegacy.data['third_party_connector.github.account.a1.key'],
+      isNull,
+    );
+    expect(
+      secretsLegacy.data['third_party_connector.pending_cloud_deletes'],
+      isNull,
+    );
+    // dead 面: 只有墓碑, 新世界意图带 observed=eff 与
+    // origin 上下文补推恢复, 墓碑下一轮保留格清除。
     final _FakeApi api3 = _FakeApi();
     final ConnectorCloudSync sync3 = ConnectorCloudSync(api3);
     await sync3.pushAccount(
@@ -2075,11 +2254,20 @@ void main() {
         'connectorId': 'github',
         'accountId': 'a1',
         'stableId': 'gh-42',
+        // #342 迁移: 意图登记时已见墓碑 eff, observed 不过期。
+        'observedTombStamp': api3
+            .updatedAt['connector-tombstone.github.a1']!
+            .millisecondsSinceEpoch,
+        'origin': 'explicitSave',
       },
     ]);
     await _github(_store(secrets3, api3));
     expect(api3.vault['connector.github.a1'], contains('tok-back'),
-        reason: 'dead tombstone free repush restores');
+        reason: 'dead tombstone repush with observed restores');
+    // Push 不链清墓碑, 下一轮保留格 fold 清除。
+    expect(
+        api3.vault.containsKey('connector-tombstone.github.a1'), isTrue);
+    await _github(_store(secrets3, api3));
     expect(
         api3.vault.containsKey('connector-tombstone.github.a1'), isFalse);
     expect(
@@ -2140,8 +2328,8 @@ void main() {
       isNull,
       reason: 'intent settled after convergence',
     );
-    // 变体 b: 保存落在刷队列 remove 之后、裁决之前 (意图
-    // 不在 pending 快照), 判死前重读队列核到意图不误杀。
+    // 变体 b: 保存落在采集 snapshot 期间 (三读序后两读
+    // 见到本机+意图), explicitSave 意图不被待删误杀。
     final _FakeApi api2 = _FakeApi();
     await ConnectorCloudSync(api2).pushAccount(
       connectorId: 'github',
@@ -2158,23 +2346,37 @@ void main() {
         'connectorId': 'github',
         'accountId': 'a1',
         'stableId': 'gh-42',
+        // #342 迁移: 新世界 delete 意图带 target 上下文。
+        'targetFingerprint':
+            ConnectorCloudSync.fingerprintOf('tok-old'),
       },
     ]);
     int lists = 0;
     api2.onList = () {
       lists++;
-      if (lists == 2) {
-        // 刷后快照重读时保存落地: 本机条目 + push 失败
-        // 登记的意图 (pending 快照仍是刷尾空队列)。
+      if (lists == 1) {
+        // #342 迁移: 单一管线三读序 snapshot->本机->队列,
+        // 保存落在 snapshot 期间即被本机/队列读见到 (旧双
+        // 快照刷后重读时序已不存在); 意图带 origin 上下文,
+        // eff known-null 时 observed=null 不过期。
         _seedLocal(secrets2, key: 'tok-back', stableId: 'gh-42');
         secrets2.data['third_party_connector.pending_cloud_deletes'] =
             jsonEncode(<Map<String, Object?>>[
+          <String, Object?>{
+            'qid': 'q1',
+            'connectorId': 'github',
+            'accountId': 'a1',
+            'stableId': 'gh-42',
+            'targetFingerprint':
+                ConnectorCloudSync.fingerprintOf('tok-old'),
+          },
           <String, Object?>{
             'qid': 'q2',
             'kind': 'repush',
             'connectorId': 'github',
             'accountId': 'a1',
             'stableId': 'gh-42',
+            'origin': 'explicitSave',
           },
         ]);
         api2.failPutNames.add('connector.github.a1');
