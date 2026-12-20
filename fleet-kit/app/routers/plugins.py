@@ -36,7 +36,7 @@ def install_plugin(body: dict = Body(...),
         plugin_service.install, auth["tenant_id"], body.get("manifest"),
         acknowledge_risk=body.get("acknowledge_risk") is True,
         allow_downgrade=body.get("allow_downgrade") is True,
-        source=body.get("source"))
+        source=body["source"] if "source" in body else "")
     audit.record(auth["tenant_id"], "plugin.install", plugin["plugin_id"], {
         "principal": audit.principal(auth),
         "version": plugin["version"], "risk": plugin["risk"],
