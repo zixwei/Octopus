@@ -289,7 +289,7 @@ void main() {
   testWidgets('counts 挂起一键批准即时弹, gate 完成标题更新',
       (WidgetTester tester) async {
     final _ScriptedClient client = _ScriptedClient();
-    client.onApprove = (String id) async => _ap(id, 'granted');
+    client.bulkApproved = 2;
     client.pendingCountGate = Completer<int>();
     await tester.pumpWidget(_wrap(client));
     await tester.pump();
@@ -436,7 +436,7 @@ void main() {
   testWidgets('代次守卫: 旧 reload 后到不覆盖新结果',
       (WidgetTester tester) async {
     final _ScriptedClient client = _ScriptedClient();
-    client.bulkApproved = 2;
+    client.onApprove = (String id) async => _ap(id, 'granted');
     await tester.pumpWidget(_wrap(client));
     await tester.pump();
     client.approvalCalls.single
