@@ -29,7 +29,10 @@ _SPELLED = ("one", "two", "three", "four", "five", "six",
             "twelfth", "twentieth", "thirtieth",
             "hundredth")
 _PAYER = ("tenant", "lodger", "renter")
-_S_FINAL_LEGAL = ("pass", "bus", "atlas", "lens", "glass",
+# R50 supersedes: glass refuses (substance-container),
+# bare s-final legal allows, -ness quality allows,
+# separated plural weak tail refuses; covered in r50.
+_S_FINAL_LEGAL = ("pass", "bus", "atlas", "lens",
                   "harness", "address", "congress",
                   "fortress", "mattress", "process",
                   "success", "excess", "compass", "grass",
@@ -84,9 +87,10 @@ def _families():
         (f"{b}{t}s={_VALUE}", False)
         for b in _PAYER + _S_FINAL_LEGAL
         for t in _WEAK] + [
-        (f"{b}_{t}s={_VALUE}", True)
-        for b in _PAYER + ("glass", "harness", "congress",
-                           "apricot")
+        (f"{b}_{t}s={_VALUE}", False)
+        for b in _PAYER + ("glass", "harness", "congress")
+        for t in _WEAK] + [
+        (f"apricot_{t}s={_VALUE}", True)
         for t in _WEAK] + [
         (f"{b}{t}s={_VALUE}", True)
         for b in _LEGAL + ("basically",) for t in _WEAK]
@@ -96,15 +100,15 @@ def _families():
     # concrete bare names allow.
     fam["r48-bare-whole-word"] = [
         (f"{b}={_VALUE}", False)
-        for b in _PAYER + _S_FINAL_LEGAL + tuple(
+        for b in _PAYER + tuple(
             b for b in _ACCESS
             if b not in ("floodlight", "xerox")) + (
-            "boss", "princess", "tenant2", "glass2",
-            "harness2", "tenanttwo", "lodgertwo")] + [
+            "boss", "princess", "tenant2", "glass",
+            "glass2", "tenanttwo", "lodgertwo")] + [
         (f"{b}={_VALUE}", True)
-        for b in _LEGAL + _ALLY + (
+        for b in _LEGAL + _ALLY + _S_FINAL_LEGAL + (
             "department", "series", "state",
-            "window", "instrument", "tool")]
+            "window", "instrument", "tool", "harness2")]
     # Dimension 3: access/device siblings refuse weak
     # tails in every separator form; layout / concrete
     # device-sense controls allow.
@@ -127,8 +131,10 @@ def _families():
                   "screen", "pass")
         for n in ("two", "three", "ten", "first")] + [
         (f"{b}{n}_key={_VALUE}", True)
-        for b in _LEGAL + ("glass", "harness", "congress",
+        for b in _LEGAL + ("harness", "congress",
                            "basically")
+        for n in ("two", "three", "ten", "first")] + [
+        (f"glass{n}_key={_VALUE}", False)
         for n in ("two", "three", "ten", "first")]
     # Dimension 5: department spelled-prefix full
     # cardinal/ordinal class refuses; spelled prefix is
@@ -175,9 +181,11 @@ def _families():
         for t in _WEAK
         if not (b == "pass" and sep == "")] + [
         (f"{b}{sep}{t}={_VALUE}", False)
-        for b in ("business", "fitness", "darkness",
-                  "kindness", "witness", "princess",
-                  "boss", "access")
+        for b in ("business", "witness", "princess",
+                  "boss", "access", "glass")
+        for sep in _SEPS for t in _WEAK] + [
+        (f"{b}{sep}{t}={_VALUE}", True)
+        for b in ("fitness", "darkness", "kindness")
         for sep in _SEPS for t in _WEAK]
     return fam
 
@@ -196,10 +204,10 @@ def test_r48_pipeline_invariant_examples():
     assert not _valid_text(f"status_key={_VALUE}")
     assert not _valid_text(f"status={_VALUE}")
     assert _valid_text(f"class_key={_VALUE}")
-    # Fused plural weak tail covers payer bases; the
-    # separated plural judges the base.
+    # Plural weak tail covers payer bases in every
+    # separator form (R50 separator-transparent).
     assert not _valid_text(f"tenantkeys={_VALUE}")
-    assert _valid_text(f"tenant_keys={_VALUE}")
+    assert not _valid_text(f"tenant_keys={_VALUE}")
     # Access/device evidence class, no stem list.
     assert not _valid_text(f"interface_key={_VALUE}")
     assert not _valid_text(f"screen_code={_VALUE}")
@@ -215,6 +223,7 @@ def test_r48_pipeline_invariant_examples():
     # Bare whole-word consistency.
     assert not _valid_text(f"tenant={_VALUE}")
     assert not _valid_text(f"glass={_VALUE}")
+    assert _valid_text(f"harness={_VALUE}")
     assert _valid_text(f"basically={_VALUE}")
     # -ally manner and -ss legal face.
     assert _valid_text(f"basically_key={_VALUE}")

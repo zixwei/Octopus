@@ -3238,9 +3238,11 @@ def test_decision_a_round20_subject_grammar_matrix():
         assert not ok(manifest(
             description=f"{head}_{tail}={v}")), head
     # numbered organization / institution bases
+    # R50: office2 weak tail allows (workplace slot),
+    # covered in r50.
     org = (
         "department division branch zone site factory "
-        "office bank school hospital company corporation "
+        "bank school hospital company corporation "
         "enterprise agency bureau institution university "
         "college clinic terminal relay repeater extender"
     ).split()
@@ -3610,7 +3612,8 @@ def test_decision_a_round22_kinship_powered_activity_matrix():
         "garage garage2 "
         "museum2 theater2 barn2 henhouse2 "
         "bunkhouse2 outhouse2 dwellinghouse2 "
-        "telescope microscope periscope "
+        # R50: telescope/microscope/periscope operated
+        # surface heads refuse, covered in r50.
         "kaleidoscope horoscope watergun toygun "
         "hacksaw handsaw seesaw "
         "mother father "
@@ -3888,8 +3891,8 @@ def test_decision_a_round23_subject_grammar_matrix():
         "hacksaw handsaw seesaw "
         "copingsaw ripsaw crosscutsaw tenonsaw "
         "dovetailsaw backsaw framesaw bowsaw compasssaw "
-        "keyholesaw panelsaw pruningsaw magnifier "
-        "telescope microscope periscope kaleidoscope "
+        "keyholesaw panelsaw pruningsaw "
+        "kaleidoscope "
         "horoscope "
         # non-person -ee word class
         "marquee toffee guarantee banshee teepee"
@@ -4038,7 +4041,7 @@ def test_decision_a_round24_subject_grammar_matrix():
         "hacksaw handsaw copingsaw ripsaw "
         "crosscutsaw tenonsaw dovetailsaw backsaw framesaw "
         "bowsaw compasssaw keyholesaw panelsaw pruningsaw "
-        "seesaw telescope microscope periscope "
+        "seesaw "
         "kaleidoscope horoscope fishing hunting crabbing "
         "clamming whalewatching sailing mailing"
     ).split()

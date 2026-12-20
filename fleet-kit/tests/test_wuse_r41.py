@@ -117,7 +117,8 @@ _LEGAL = (
     "company cottage coffee collect correct connect commit "
     "common control copilot coeducation subway submarine "
     "cooperate coordinate relationship championship steamship "
-    "fellowship scholarship privacy agency currency emergency"
+    "fellowship scholarship privacy agency currency emergency "
+    "meadow apricot"
 ).split()
 
 # Design v2.4 supersedes legal baseline for person /
@@ -125,6 +126,9 @@ _LEGAL = (
 _LEGAL = [h for h in _LEGAL if h not in {
     "policemen", "craftsmen", "fishermen", "firemen",
     "ironcutter", "license", "licenses", "copilot",
+    # R50 supersedes: conveyance operated-surface heads
+    # (submarine / steamship kin) refuse, covered in r50.
+    "submarine", "steamship",
     "control", "sanctuary", "company", "agency", "library", "university", "mortuary"} and not h.endswith("cutter")]
 
 

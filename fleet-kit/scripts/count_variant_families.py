@@ -183,6 +183,19 @@ def main():
             1 for text, want in cases
             if r48._valid_text(text) != want))
 
+    # Attempt43 (B-TEST-R50) adds the generation
+    # dimensions attempt42 lacked: separated plural
+    # weak tails, compound spelled prefixes, tail
+    # iteration depth>=3, access/device novel
+    # siblings, -ness novel stems, bare -ss legal
+    # whole words, -ically manner, plus an
+    # independent holdout family.
+    r50 = load("test_wuse_r50")
+    for fam, cases in r50._families().items():
+        add(fam, len(cases), sum(
+            1 for text, want in cases
+            if r50._valid_text(text) != want))
+
     print("| family | cases | bad |")
     print("|---|---|---|")
     for fam, cases, bad in rows:

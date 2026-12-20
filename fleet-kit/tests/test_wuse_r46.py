@@ -38,8 +38,10 @@ _PERSON_LY = ("secretly", "masterly", "soldierly",
               "emperorly", "friarly", "sovereignly",
               "nunly")
 _PROTOCOL = ("2fa", "3des", "8021x", "5g", "4k", "3d")
+# R50 supersedes: glass (substance-primary container
+# sense) refuses like its bare form, covered in r50.
 _S_FINAL_LEGAL = ("pass", "atlas", "bus", "lens",
-                  "compass", "canvas", "glass", "grass",
+                  "compass", "canvas", "grass",
                   "dress", "cross")
 _S_FINAL_SUBJECT = ("princess", "boss", "access",
                     "status", "business")

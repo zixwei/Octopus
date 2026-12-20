@@ -112,7 +112,8 @@ def main(src: Path, out: Path) -> None:
                 "peace", "prevention", "override", "right",
                 "judicial_decision", "condemnation", "lawsuit"}:
             bits |= 262144
-        return bits, a, syn[off][2] if off in syn else -1
+        return bits, a, syn[off][2] if off in syn else -1, \
+            syn[off][0] if off in syn else []
 
     words = {}
     known = set()
@@ -126,9 +127,9 @@ def main(src: Path, out: Path) -> None:
         offs = p[-int(p[2]):]
         per = [sense_bits(o) for o in offs]
         bits = 0
-        for b, _a, _f in per:
+        for b, _a, _f, _w in per:
             bits |= b
-        if any(not (b & 61) for b, _a, _f in per):
+        if any(not (b & 61) for b, _a, _f, _w in per):
             bits |= 64
         if per and not (per[0][0] & 61):
             bits |= 128
@@ -220,7 +221,7 @@ def main(src: Path, out: Path) -> None:
                         "engine", "motor", "turbine",
                         "jet-propelled_plane",
                         "propulsion", "propellant"}
-                   for _b, a, _f in per):
+                   for _b, a, _f, _w in per):
                 bits |= 2147483648
             if a0 & {"parent", "mother", "father", "son",
                      "daughter", "brother", "sister",
@@ -228,7 +229,7 @@ def main(src: Path, out: Path) -> None:
                      "grandmother", "grandfather"}:
                 bits |= 134217728
             if any(f in (3, 5, 6, 8, 13, 15, 17, 20, 27)
-                   for _b, _a, f in per):
+                   for _b, _a, f, _w in per):
                 bits |= 33554432
             if a0 & {"administration", "governance",
                      "government_officials", "officialdom",
@@ -237,13 +238,13 @@ def main(src: Path, out: Path) -> None:
                      "lawfulness", "subjugation",
                      "subjection", "custody"}:
                 bits |= 137438953472
-            if any("phenomenon" in a for _b, a, _f in per):
+            if any("phenomenon" in a for _b, a, _f, _w in per):
                 bits |= 1099511627776
             if any(a & {"electric_battery",
                         "electrical_converter",
                         "electric_motor",
                         "electrical_device"}
-                   for _b, a, _f in per):
+                   for _b, a, _f, _w in per):
                 bits |= 536870912
             if a0 & {"motion", "movement"}:
                 bits |= 8589934592
@@ -278,8 +279,60 @@ def main(src: Path, out: Path) -> None:
                         "questioning", "withdrawal",
                         "inquiry", "examination",
                         "protection", "refuge"}
-                   for _b, a, _f in per):
+                   for _b, a, _f, _w in per):
                 bits |= 2199023255552
+            # R50 evidence classes (B2/B4-R50), ancestry
+            # classes only, no per-word judgment table:
+            # generic dweller-occupancy primary synset
+            # (occupant/resident kin, payer legal face);
+            # organization-subdivision primary sense
+            # (department kin); operated-surface primary
+            # sense and service-surface any-sense
+            # (access/device novel siblings); generic
+            # workplace-establishment primary sense
+            # (office kin); substance-primary container
+            # sense (glass kin).
+            if set(per[0][3]) <= {
+                    "resident", "occupant", "occupier",
+                    "inhabitant", "habitant", "dweller",
+                    "denizen", "indweller"} and a0 & {
+                    "dweller", "inhabitant", "denizen"}:
+                bits |= 1125899906842624
+            if "division" in a0 and \
+                    "administrative_unit" in a0:
+                bits |= 2251799813685248
+            if a0 & {"electronic_equipment",
+                     "telephone", "telephone_set",
+                     "scientific_instrument", "magnifier",
+                     "optical_instrument", "booth",
+                     "cubicle", "stall"} or (
+                    "electrical_device" in a0
+                    and "circuit" not in a0) or (
+                    "conveyance" in a0 and not a0 & {
+                        "automotive_vehicle", "motorcar",
+                        "car", "auto"}) or (
+                    "equipment" in a0 and not a0 & {
+                        "clothing", "garment",
+                        "headdress", "covering", "material",
+                        "sports_equipment"}):
+                bits |= 4503599627370496
+            if any(("counter" in a and "furniture" in a)
+                   or "lifting_device" in a
+                   for _b, a, _f, _w in per) or (
+                    "part" in a0 and any(
+                        a & {"center", "centre"}
+                        and "location" in a
+                        for _b, a, _f, _w in per)):
+                bits |= 9007199254740992
+            if "business_establishment" in a0 and not a0 & {
+                    "mercantile_establishment",
+                    "retail_store"}:
+                bits |= 18014398509481984
+            if a0 & {"solid", "matter"} \
+                    and per[0][2] == 27 and any(
+                        "container" in a
+                        for _b, a, _f, _w in per):
+                bits |= 36028797018963968
         known.add(p[0].replace("-", ""))
         if bits & (63 | 256 | 512 | 1024 | 2048 | 4096
                    | 8192 | 16384 | 32768 | 65536 | 131072 | 262144 | 524288 | 1048576 | 2097152
@@ -291,6 +344,9 @@ def main(src: Path, out: Path) -> None:
                    | 134217728 | 33554432 | 8388608 | 4194304
                    | 16777216 | 140737488355328
                    | 281474976710656
+                   | 1125899906842624 | 2251799813685248
+                   | 4503599627370496 | 9007199254740992
+                   | 18014398509481984 | 36028797018963968
                    | (31 << 42)):
             words[p[0].replace("-", "")] = bits
     exc = {}
