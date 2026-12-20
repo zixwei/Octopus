@@ -159,7 +159,7 @@ List<ConnectableAgentDef> get connectableAgentCatalog =>
         tr('本体连接引导: 点下方「添加成员」生成连接码, 把连接码发给 Cue ') +
         tr('agent 本体 (聊天或其邮箱), 由它凭连接码 redeem 自报 Cue ') +
         tr('产品, 连上即 Active, 再按 docs/cue-connect.md 盯收件箱回复。\n\n') +
-        tr('如实标注: Cue 专属连接器界面官方未公开 (UNKNOWN), 现走同一 ') +
+        tr('如实标注: Cue 专属工具界面官方未公开 (UNKNOWN), 现走同一 ') +
         tr('Manus 账号的 Connectors / Custom MCP; Hub 没有握手绑定 Cue ') +
         tr('agent 身份, 历史会话/任务同步与权限审计未接, 补齐前不称') +
         tr('已适配本体。'),

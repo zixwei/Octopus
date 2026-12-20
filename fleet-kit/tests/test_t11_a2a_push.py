@@ -29,7 +29,7 @@ from app.identity.keyhash import hash_key, hash_key_map
 
 OPERATOR_KEY = "op-key-t11-0123456789abcdef"
 TENANT_KEYS = {"key-a": "tenant-a", "key-b": "tenant-b"}
-AGENT_KEYS = {"key-worker": {"agent_id": "worker", "tenant_id": "tenant-a"}}
+AGENT_KEYS = {"key-worker": {"agent_id": "worker-a", "tenant_id": "tenant-a"}}
 ADMIN = {"X-API-Key": "key-a"}
 
 BEARER_TOKEN = "bearer-token-1"
@@ -59,14 +59,14 @@ def client():
     from app.main import app
 
     c = TestClient(app)
-    r = c.post("/agents", json={"agent_id": "worker", "name": "w", "endpoint": "http://w"}, headers=ADMIN)
+    r = c.post("/agents", json={"agent_id": "worker-a", "name": "w", "endpoint": "http://w"}, headers=ADMIN)
     assert r.status_code == 200, r.text
-    admit_agent(c, "key-a", "worker")
+    admit_agent(c, "key-a", "worker-a")
     return c
 
 
 def _make_task(c):
-    r = c.post("/tasks", json={"agent_id": "worker", "title": "t"}, headers=ADMIN)
+    r = c.post("/tasks", json={"agent_id": "worker-a", "title": "t"}, headers=ADMIN)
     assert r.status_code == 200, r.text
     return r.json()["task_id"]
 

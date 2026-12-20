@@ -80,7 +80,7 @@ async def main() -> int:
         "AI_FLEET_PORT": str(port),
         "DATABASE_URL": "sqlite:///" + str(Path(tmp) / "hub.db"),
         "AI_FLEET_TENANT_SEND_AS": json.dumps(
-            {"load-tenant": ["console", "orchestrator", "worker"]}),
+            {"load-tenant": ["console", "orchestrator-a", "worker-a"]}),
     })
     # Seed Active agents directly in the DB (same as start_hub demo seed;
     # POST /agents creates Pending, which cannot receive tasks).
@@ -89,7 +89,7 @@ async def main() -> int:
     from app import storage as db
     from app.messaging import now_iso
     db.init_db()
-    for agent_id in ("console", "orchestrator", "worker"):
+    for agent_id in ("console", "orchestrator-a", "worker-a"):
         if db.get_agent(agent_id, tenant_id="load-tenant") is None:
             db.insert_agent(agent_id, "load-tenant", agent_id,
                             f"http://127.0.0.1:9/{agent_id}", [],
@@ -97,7 +97,8 @@ async def main() -> int:
 
     proc = subprocess.Popen(
         [sys.executable, "-m", "uvicorn", "app.main:app",
-         "--host", "127.0.0.1", "--port", str(port), "--log-level", "warning"],
+         "--host", "127.0.0.1", "--port", str(port), "--log-level", "warning",
+         "--timeout-keep-alive", "75"],
         cwd=ROOT, env=env,
         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     headers = {"X-API-Key": tenant_key}
@@ -143,7 +144,7 @@ async def main() -> int:
 
             async def create(i: int):
                 r = await timed(lambda: client.post("/tasks", json={
-                    "agent_id": "worker", "title": f"load-{i}",
+                    "agent_id": "worker-a", "title": f"load-{i}",
                     "body": "load check",
                     "client_idempotency_key": f"load-{i}-{secrets.token_hex(4)}",
                 }), lat, err)

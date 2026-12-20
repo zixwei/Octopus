@@ -12,13 +12,16 @@ tenant admin key):
 - the agent that created the task: cancelled only
 - any other agent credential: nothing (403)
 """
+import logging
 import os
 import uuid
 from datetime import datetime, timedelta, timezone
 
 from app import identity
-from app.messaging import now_iso
+from app.messaging import clean_surrogates, now_iso
 from app import storage as db
+
+logger = logging.getLogger("agent_fleet_hub.orchestration")
 
 VALID_TRANSITIONS = {
     "submitted": {"working", "cancelled"},
@@ -153,6 +156,12 @@ def create_task(
     the task. With client_idempotency_key, a retry within 7 days returns
     the original task with stored=False instead of creating a second one.
     """
+    # F6r phase 2: clean at the creation boundary so the stored
+    # row, envelope, audit detail and returned dict all agree
+    # (pool bind cleaning is the backstop, not the echo fix).
+    title = clean_surrogates(title)
+    acceptance_criteria = clean_surrogates(acceptance_criteria or "")
+    body = clean_surrogates(body) if body else body
     agent = db.get_agent(agent_id, tenant_id=tenant_id)
     if not agent:
         raise ValueError(f"agent {agent_id} not found")
@@ -233,9 +242,11 @@ def get_task(task_id: str):
 
 
 def list_tasks(tenant_id: str | None = None, group_id: str | None = None,
-               participant_agent_id: str | None = None, project_id: str | None = None):
+               participant_agent_id: str | None = None, project_id: str | None = None,
+               limit: int | None = 200):
     return db.list_tasks(tenant_id, group_id=group_id,
-                         participant_agent_id=participant_agent_id, project_id=project_id)
+                         participant_agent_id=participant_agent_id,
+                         project_id=project_id, limit=limit)
 
 
 def can_request_status(task: dict, auth: dict, status: str) -> bool:
@@ -327,7 +338,7 @@ def _inferred_parent(tenant_id: str, creator_agent_id: str):
     does not chain: dispatching out of owner-assigned work is a root
     dispatch (depth 1)."""
     held = [
-        t for t in db.list_tasks(tenant_id)
+        t for t in db.list_tasks(tenant_id, limit=None)
         if t.get("agent_id") == creator_agent_id
         and t.get("status") == "working"
         and int(t.get("dispatch_depth") or 0) >= 1
@@ -418,6 +429,14 @@ def transition(
 ) -> tuple[str, dict]:
     """Like set_status, but also returns the status the compare-and-set
     actually moved from (what the audit entry must record as "from")."""
+    # F6r-residual: clean before the CAS bind + ledger/outbox writes;
+    # a raw lone surrogate 400s on the sqlite codec after the grant
+    # was consumed, burning it. Binding already hashes the cleaned
+    # form (payload_target/confirm_target), so this is unchanged.
+    reason = clean_surrogates(reason)
+    task_id = clean_surrogates(task_id)
+    status = clean_surrogates(status)
+    acting_agent_id = clean_surrogates(acting_agent_id)
     task = db.get_task(task_id)
     if not task:
         raise ValueError(f"task {task_id} not found")
@@ -528,4 +547,28 @@ def fleet_lease_sweep():
     result = fleet.sweep_all()
     # Delivery retries also cover tenants with no fleet board yet.
     ledger.retry_due()
+    _prune_deliveries_hourly()
     return result
+
+
+_last_delivery_prune = -3600.0  # first sweep prunes at once
+
+
+def _prune_deliveries_hourly():
+    # Terminal delivery rows past retention (acked/notice 30d,
+    # undelivered 90d); hourly is plenty and keeps sweep cheap.
+    global _last_delivery_prune
+    import time as _time
+
+    from app import storage as _db
+
+    now = _time.monotonic()
+    if now - _last_delivery_prune < 3600:
+        return
+    _last_delivery_prune = now
+    try:
+        _db.prune_deliveries()
+    except Exception:
+        # Never silent (M3): with savepoint semantics the failure
+        # rolls back only prune's own writes, but it must be visible.
+        logger.exception("hourly delivery prune failed")

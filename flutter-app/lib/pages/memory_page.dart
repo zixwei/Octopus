@@ -163,6 +163,40 @@ class _MemoryPageState extends ConsumerState<MemoryPage> {
     }
   }
 
+  Future<void> _reject(MemoryEntry entry) async {
+    if (_busyIds.contains(entry.memoryId)) return;
+    setState(() => _busyIds.add(entry.memoryId));
+    try {
+      await ref.read(apiClientProvider).rejectMemory(entry.memoryId);
+      if (!mounted) return;
+      _snack(tr('已拒绝, 这条写入不会生效'));
+      await _load();
+    } on ApiException catch (e) {
+      if (mounted) _snack(trf('拒绝失败: {0}', <Object?>[e.message]));
+    } catch (_) {
+      if (mounted) _snack(tr('拒绝失败, 请重试'));
+    } finally {
+      if (mounted) setState(() => _busyIds.remove(entry.memoryId));
+    }
+  }
+
+  Future<void> _undo(MemoryEntry entry) async {
+    if (_busyIds.contains(entry.memoryId)) return;
+    setState(() => _busyIds.add(entry.memoryId));
+    try {
+      await ref.read(apiClientProvider).undoMemory(entry.memoryId);
+      if (!mounted) return;
+      _snack(tr('已撤销最近一次写入'));
+      await _load();
+    } on ApiException catch (e) {
+      if (mounted) _snack(trf('撤销失败: {0}', <Object?>[e.message]));
+    } catch (_) {
+      if (mounted) _snack(tr('撤销失败, 请重试'));
+    } finally {
+      if (mounted) setState(() => _busyIds.remove(entry.memoryId));
+    }
+  }
+
   Future<void> _delete(MemoryEntry entry) async {
     final bool? ok = await showDialog<bool>(
       context: context,
@@ -301,6 +335,7 @@ class _MemoryPageState extends ConsumerState<MemoryPage> {
         trf('有效期至 {0}', <Object?>[_formatTime(entry.validUntil!)]),
       if (entry.expired) tr('已过期'),
       if (entry.status == 'pending') tr('待确认'),
+      if (entry.status == 'rejected') tr('已拒绝'),
       if (entry.status == 'archived') tr('已归档'),
       if (entry.important) tr('重要'),
     ];
@@ -350,10 +385,21 @@ class _MemoryPageState extends ConsumerState<MemoryPage> {
               ],
             ),
           ),
-          if (entry.status == 'pending')
+          if (entry.status == 'pending') ...<Widget>[
             FilledButton(
               onPressed: busy ? null : () => _confirm(entry),
               child: Text(tr('确认')),
+            ),
+            TextButton(
+              onPressed: busy ? null : () => _reject(entry),
+              child: Text(tr('拒绝')),
+            ),
+          ],
+          if (entry.status == 'active')
+            IconButton(
+              tooltip: tr('撤销最近写入'),
+              onPressed: busy ? null : () => _undo(entry),
+              icon: const Icon(Icons.undo_outlined),
             ),
           IconButton(
             tooltip: tr('编辑'),

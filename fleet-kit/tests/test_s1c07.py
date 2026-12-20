@@ -31,7 +31,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 TENANT_KEY = "key-a"
 ORCH_KEY = "agent-key-orch"
-WORKER_KEY = "agent-key-worker"
+WORKER_KEY = "agent-key-worker-a"
 
 
 @pytest.fixture(autouse=True)
@@ -49,11 +49,11 @@ def _fresh_db(tmp_path, monkeypatch):
             hash_key_map(
                 {
                     "agent-key-orch": {
-                        "agent_id": "orchestrator",
+                        "agent_id": "orchestrator-a",
                         "tenant_id": "tenant-a",
                     },
-                    "agent-key-worker": {
-                        "agent_id": "worker",
+                    "agent-key-worker-a": {
+                        "agent_id": "worker-a",
                         "tenant_id": "tenant-a",
                     },
                 }
@@ -62,7 +62,7 @@ def _fresh_db(tmp_path, monkeypatch):
     )
     monkeypatch.setenv(
         "AI_FLEET_TASK_DELEGATION",
-        json.dumps({"tenant-a": {"orchestrator": ["worker"]}}),
+        json.dumps({"tenant-a": {"orchestrator-a": ["worker-a"]}}),
     )
 
 
@@ -94,8 +94,8 @@ def _register_and_approve(client: TestClient, name: str) -> str:
 def agents(client):
     """Registered + approved orchestrator and worker; returns their ids."""
     return {
-        "orchestrator": _register_and_approve(client, "orchestrator"),
-        "worker": _register_and_approve(client, "worker"),
+        "orchestrator-a": _register_and_approve(client, "orchestrator-a"),
+        "worker-a": _register_and_approve(client, "worker-a"),
     }
 
 
@@ -103,7 +103,7 @@ def agents(client):
 def mcp_as_orch(monkeypatch, agents):
     """mcp_server authenticated as orchestrator, talking to the in-process app."""
     monkeypatch.setattr(mcp_server, "AGENT_KEY", ORCH_KEY)
-    monkeypatch.setattr(mcp_server, "AGENT_ID", "orchestrator")
+    monkeypatch.setattr(mcp_server, "AGENT_ID", "orchestrator-a")
     monkeypatch.setattr(
         mcp_server,
         "_client",
@@ -140,7 +140,7 @@ def _find(obj: Any, *keys: str) -> Any:
 
 def _create_task(agents) -> str:
     result = json.loads(
-        _unwrap(mcp_server.create_task)(agents["worker"], "Do the thing")
+        _unwrap(mcp_server.create_task)(agents["worker-a"], "Do the thing")
     )
     assert result["ok"] is True and result["status"] == 200, result
     task_id = _find(result["data"], "task_id", "id")
@@ -181,14 +181,14 @@ def test_receipt_as_recipient(mcp_as_orch, monkeypatch):
             task_id,
             "note",
             '{"text": "hi"}',
-            recipient_agent_id="worker",
+            recipient_agent_id="worker-a",
         )
     )
     message_id = _find(posted["data"], "message_id", "id")
     assert message_id, posted
     # The message is addressed to the worker, so only the worker can receipt it.
     monkeypatch.setattr(mcp_server, "AGENT_KEY", WORKER_KEY)
-    monkeypatch.setattr(mcp_server, "AGENT_ID", "worker")
+    monkeypatch.setattr(mcp_server, "AGENT_ID", "worker-a")
     result = json.loads(_unwrap(mcp_server.receipt)(task_id, message_id))
     assert result["ok"] is True and result["status"] == 200, result
     assert _find(result["data"], "stored") is True
@@ -243,7 +243,7 @@ async def _stdio_probe() -> dict[str, Any]:
         {
             "FLEET_HUB_URL": "http://127.0.0.1:9",
             "FLEET_AGENT_API_KEY": ORCH_KEY,
-            "FLEET_AGENT_ID": "orchestrator",
+            "FLEET_AGENT_ID": "orchestrator-a",
         }
     )
     params = StdioServerParameters(

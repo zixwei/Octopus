@@ -16,7 +16,7 @@ import hashlib
 import json
 
 from app import storage as db
-from app.messaging import now_iso
+from app.messaging import clean_surrogates, clean_surrogates_deep, now_iso
 
 
 def _entry_hash(prev_hash, created_at, actor, action, target, detail) -> str:
@@ -27,7 +27,13 @@ def _entry_hash(prev_hash, created_at, actor, action, target, detail) -> str:
 
 
 def record(actor: str, action: str, target: str, detail: dict | None = None) -> dict:
-    detail = detail or {}
+    # F6r phase 2: a surrogate hub_task_id/target/detail crashed
+    # the entry-hash utf-8 encode (and the sqlite bind). Clean
+    # once here so hash, stored row and echo all agree.
+    actor = clean_surrogates(actor)
+    action = clean_surrogates(action)
+    target = clean_surrogates(target)
+    detail = clean_surrogates_deep(detail or {})
 
     def build(prev_hash):
         created_at = now_iso()

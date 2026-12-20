@@ -117,8 +117,8 @@ def main() -> None:
     must(code == 200 and health.get("status") == "ok",
          f"health {code} {health}")
 
-    for agent_id, name in (("orchestrator", "Orchestrator"),
-                           ("worker", "Worker")):
+    for agent_id, name in (("orchestrator-a", "Orchestrator"),
+                           ("worker-a", "Worker")):
         code, _ = req("POST", "/agents", TENANT_KEY, {
             "agent_id": agent_id, "name": name,
             "endpoint": f"http://{agent_id}.local",
@@ -129,7 +129,7 @@ def main() -> None:
     # 1. Dispatch: tenant creates the fleet task for the worker.
     code, body = req("POST", "/fleet/tasks", TENANT_KEY, {
         "task_id": TASK_ID, "title": "Buildathon demo: timeline walk",
-        "reviewer": "orchestrator", "assignee": "worker"})
+        "reviewer": "orchestrator-a", "assignee": "worker-a"})
     must(code == 200, f"dispatch {TASK_ID} ({code} {body})")
     tl = timeline()
     checkpoint("1. dispatched (delivery pending ACK)", tl)
@@ -144,7 +144,7 @@ def main() -> None:
     tl = timeline()
     checkpoint("2. claimed: ACK landed, lease active, first beat", tl)
     must(tl["ack_summary"]["acked"] >= 1, "claim ACKed the dispatch")
-    must(tl["lease"]["holder"] == "worker"
+    must(tl["lease"]["holder"] == "worker-a"
          and tl["lease"]["lease_state"] == "active", "lease active")
     must([b["progress"] for b in tl["heartbeat_history"]] == ["claimed"],
          "claim beat in history")

@@ -49,6 +49,10 @@ final GroupChat _normal = GroupChat(
 );
 
 class _GroupFakeApiClient extends ApiClient {
+  @override
+  Future<BootstrapSnapshot> fetchBootstrap() async =>
+      const BootstrapSnapshot();
+
 
   @override
   Future<List<ProjectItem>> listProjects({bool includeArchived = false}) async => const <ProjectItem>[];
@@ -136,7 +140,7 @@ class _GroupFakeApiClient extends ApiClient {
       ];
 
   @override
-  Future<List<Approval>> listApprovals() async => <Approval>[];
+  Future<List<Approval>> listApprovals({String? status, int limit = 200, int offset = 0}) async => <Approval>[];
 
   @override
   Future<Map<String, dynamic>> getAgentSubscription(String agentId) async =>

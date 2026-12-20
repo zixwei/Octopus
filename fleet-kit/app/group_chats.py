@@ -41,8 +41,12 @@ creates nothing.
 Long-term memory is not shared (principle 3): the only shared thing is the
 group context rendered into a newly dispatched task's body.
 """
+import copy
+import functools
 import hashlib
 import json
+import threading
+import time
 import uuid
 
 from app import artifacts as artifact_service
@@ -52,7 +56,7 @@ from app import observability as audit
 from app import orchestration
 from app import storage as db
 from app.mentions import expand_all, has_all_mention, is_all_alias
-from app.messaging import build_envelope
+from app.messaging import build_envelope, clean_surrogates, clean_surrogates_deep
 from app.messaging.bus import bus
 
 # Limits (spec §2, [Q定] 3).
@@ -133,12 +137,15 @@ def _display_name(agent_id, agent=None):
 def _clean_name(name):
     if name is None:
         return ""
-    return name.strip()
+    # F6r phase 2: surrogate name must degrade, not crash the
+    # insert_group_chat bind / echo render (create + rename).
+    return clean_surrogates(name).strip()
 
 
 def _default_name(member_ids):
     """Member names in join order, joined; clipped to NAME_MAX_LENGTH."""
-    joined = "、".join(_display_name(a) for a in member_ids)
+    joined = clean_surrogates(
+        "、".join(_display_name(a) for a in member_ids))
     return joined[:NAME_MAX_LENGTH] or "群聊"
 
 
@@ -218,18 +225,20 @@ def chat_view(chat, timeline=None):
     dialog shows it), last activity and a preview of the latest entry."""
     chat_id = chat["chat_id"]
     rows = db.list_group_chat_members(chat_id)
+    agents = db.get_agents_for([r["agent_id"] for r in rows])
     members, removed = [], []
     for row in rows:
-        view = _member_view(row, db.get_agent(row["agent_id"]))
+        view = _member_view(row, agents.get(row["agent_id"]))
         (members if row["status"] == "member" else removed).append(view)
     mappings = db.list_group_chat_tasks(chat_id)
-    open_count = 0
-    for m in mappings:
-        task = db.get_task(m["task_id"])
-        if task and task["status"] in OPEN_STATUSES:
-            open_count += 1
+    tasks = db.get_tasks_for([m["task_id"] for m in mappings])
+    open_count = sum(
+        1 for m in mappings
+        if (t := tasks.get(m["task_id"])) and t["status"] in OPEN_STATUSES)
     if timeline is None:
-        timeline = _timeline_entries(chat)
+        # Preview needs only the latest entry; never materialize the
+        # whole history for it (2026-12-20 latency root fix).
+        timeline, _total = _timeline_entries(chat, tail_limit=1)
     last_activity_at = chat["created_at"]
     preview = None
     if timeline:
@@ -254,6 +263,141 @@ def chat_view(chat, timeline=None):
     }
 
 
+def _chat_views_batch(chats):
+    """chat_view for many chats with O(1) queries. Output dicts
+    identical to [chat_view(c) for c in chats]."""
+    if not chats:
+        return []
+
+    chat_ids = [c["chat_id"] for c in chats]
+
+    members_by_chat = {}
+    for row in db.list_group_chat_members_for(chat_ids):
+        members_by_chat.setdefault(row["chat_id"], []).append(row)
+    mappings_by_chat = {}
+    for row in db.list_group_chat_tasks_for(chat_ids):
+        mappings_by_chat.setdefault(row["chat_id"], []).append(row)
+    entries_by_chat = db.last_group_entries_for(chat_ids)
+
+    # Collect every agent id we will need: member rows + preview entries.
+    agent_ids = set()
+    for rows in members_by_chat.values():
+        for row in rows:
+            aid = row.get("agent_id")
+            if aid is not None:
+                agent_ids.add(aid)
+    for chat_id in chat_ids:
+        entry = entries_by_chat.get(chat_id)
+        if entry:
+            kind = entry.get("kind")
+            if kind == "message":
+                sid = entry.get("sender_agent_id")
+                if sid is not None:
+                    agent_ids.add(sid)
+            elif kind in ("reply", "system"):
+                aid = entry.get("agent_id")
+                if aid is not None:
+                    agent_ids.add(aid)
+
+    agents = db.get_agents_for(list(agent_ids)) if agent_ids else {}
+
+    # Collect every task id referenced by a mapping.
+    task_ids = set()
+    for mappings in mappings_by_chat.values():
+        for m in mappings:
+            tid = m.get("task_id")
+            if tid is not None:
+                task_ids.add(tid)
+
+    tasks = db.get_tasks_for(list(task_ids)) if task_ids else {}
+
+    views = []
+    for chat in chats:
+        chat_id = chat["chat_id"]
+        member_rows = members_by_chat.get(chat_id, [])
+        mappings = mappings_by_chat.get(chat_id, [])
+        entry = entries_by_chat.get(chat_id)
+
+        members = []
+        removed_members = []
+        for row in member_rows:
+            agent = agents.get(row.get("agent_id"))
+            view = _member_view(row, agent or {"name": row.get("agent_id"),
+                                              "product": "", "status": None})
+            if row.get("status") == "member":
+                members.append(view)
+            else:
+                removed_members.append(view)
+
+        chat_task_ids = []
+        open_count = 0
+        for m in mappings:
+            tid = m.get("task_id")
+            chat_task_ids.append(tid)
+            task = tasks.get(tid)
+            if task is not None and task.get("status") in OPEN_STATUSES:
+                open_count += 1
+
+        last_activity_at = chat["created_at"]
+        preview = None
+        if entry:
+            kind = entry.get("kind")
+            if kind == "message":
+                sender = entry.get("sender_agent_id")
+                sender_agent = agents.get(sender) if sender else None
+                sender_name = (
+                    _display_name(sender, sender_agent)
+                    if sender_agent else sender
+                )
+                preview = _preview({
+                    "kind": "message",
+                    "sender_name": sender_name,
+                    "text": entry.get("text") or "",
+                    "created_at": entry.get("created_at"),
+                })
+            elif kind == "reply":
+                aid = entry.get("agent_id")
+                agent = agents.get(aid)
+                agent_name = _display_name(aid, agent) if agent else aid
+                preview = _preview({
+                    "kind": "reply",
+                    "agent_name": agent_name,
+                    "text": _message_text(entry.get("payload")),
+                    "created_at": entry.get("created_at"),
+                })
+            elif kind == "system":
+                aid = entry.get("agent_id")
+                agent = agents.get(aid)
+                agent_name = _display_name(aid, agent) if agent else aid
+                preview = _preview({
+                    "kind": "system",
+                    "agent_name": agent_name,
+                    "status": entry.get("status"),
+                    "created_at": entry.get("created_at"),
+                })
+            entry_created = entry.get("created_at")
+            if entry_created and entry_created > last_activity_at:
+                last_activity_at = entry_created
+
+        views.append({
+            "chat_id": chat["chat_id"],
+            "name": chat["name"],
+            "status": chat["status"],
+            "pinned_at": chat["pinned_at"],
+            "created_by": chat["created_by"],
+            "created_at": chat["created_at"],
+            "updated_at": chat["updated_at"],
+            "members": members,
+            "removed_members": removed_members,
+            "task_ids": chat_task_ids,
+            "open_task_count": open_count,
+            "last_activity_at": last_activity_at,
+            "last_message_preview": preview,
+        })
+
+    return views
+
+
 def _preview(entry):
     if entry["kind"] == "message":
         who = entry.get("sender_name") or "我"
@@ -272,6 +416,8 @@ def _preview(entry):
 
 
 def _message_view(row):
+    # Tolerate stored poison in JSON columns on the read path.
+    row = clean_surrogates_deep(row)
     return {
         "group_message_id": row["group_message_id"],
         "chat_id": row["chat_id"],
@@ -286,14 +432,93 @@ def _message_view(row):
 # --- chats -----------------------------------------------------------------
 
 
+
+# --- list cache (Hub hemostasis round 3) -----------------------------------
+# GET /group-chats is the fleet's hottest read: every listener and the
+# app poll it. A 1.5s per-(tenant, agent) cache collapses that fan-in.
+# Correctness pipeline (single mechanism, no per-mutation patches):
+# - tenant generation counter: every list-view write bumps it (storage
+#   hooks cover chat/member/message/mapping/task-status writes,
+#   including bypass writers like github_link; service mutations also
+#   invalidate on entry and exit);
+# - a rebuild captures the generation at start and stores only if it
+#   is unchanged at the end, else discards and rebuilds -- a write
+#   landing mid-rebuild can never be overwritten by a stale snapshot;
+# - per-key single-flight lock with double-check: N concurrent misses
+#   cause exactly one rebuild.
+_LIST_CACHE_TTL = 1.5
+_list_cache = {}
+_list_cache_gen = {}
+_list_cache_lock = threading.Lock()
+_list_key_locks = {}
+
+
+def _invalidate_list_cache(tenant_id):
+    if not tenant_id:
+        return
+    with _list_cache_lock:
+        _list_cache_gen[tenant_id] = _list_cache_gen.get(tenant_id, 0) + 1
+        for key in [k for k in _list_cache if k[0] == tenant_id]:
+            del _list_cache[key]
+
+
+db.register_list_view_hook(_invalidate_list_cache)
+
+
+def _invalidates_list(fn):
+    @functools.wraps(fn)
+    def wrapper(tenant_id, *args, **kwargs):
+        _invalidate_list_cache(tenant_id)
+        try:
+            return fn(tenant_id, *args, **kwargs)
+        finally:
+            _invalidate_list_cache(tenant_id)
+    return wrapper
+
+
+def _list_cache_hit(cache_key):
+    with _list_cache_lock:
+        hit = _list_cache.get(cache_key)
+        if hit is not None and time.monotonic() - hit[0] < _LIST_CACHE_TTL:
+            return copy.deepcopy(hit[1])
+    return None
+
+
 def list_chats(tenant_id, agent_id=None):
+    cache_key = (tenant_id, agent_id)
+    hit = _list_cache_hit(cache_key)
+    if hit is not None:
+        return hit
+    with _list_cache_lock:
+        key_lock = _list_key_locks.setdefault(cache_key, threading.Lock())
+    with key_lock:
+        while True:
+            hit = _list_cache_hit(cache_key)
+            if hit is not None:
+                return hit
+            with _list_cache_lock:
+                gen = _list_cache_gen.get(tenant_id, 0)
+            result = _list_chats_uncached(tenant_id, agent_id)
+            with _list_cache_lock:
+                if _list_cache_gen.get(tenant_id, 0) != gen:
+                    continue  # write landed mid-rebuild: discard, rebuild
+                _list_cache[cache_key] = (time.monotonic(),
+                                          copy.deepcopy(result))
+            return result
+
+
+def _list_chats_uncached(tenant_id, agent_id=None):
     """Not-deleted chats of the tenant: pinned first (pinned_at desc), the
     rest by last_activity_at desc. With an agent key, only the chats that
     agent is a current member of."""
     chats = db.list_group_chats(tenant_id)
     if agent_id is not None:
-        chats = [c for c in chats if agent_id in _current_member_ids(c["chat_id"])]
-    views = [chat_view(c) for c in chats]
+        member_rows = db.list_group_chat_members_for(
+            [c["chat_id"] for c in chats])
+        mine = {r["chat_id"] for r in member_rows
+                if r["agent_id"] == agent_id and r["status"] == "member"}
+        chats = [c for c in chats if c["chat_id"] in mine]
+    views = _chat_views_batch(chats)
     pinned = sorted((v for v in views if v["pinned_at"]),
                     key=lambda v: v["pinned_at"], reverse=True)
     rest = sorted((v for v in views if not v["pinned_at"]),
@@ -305,6 +530,7 @@ def get_chat(tenant_id, chat_id, agent_id=None):
     return chat_view(_get_chat_or_404(tenant_id, chat_id, agent_id))
 
 
+@_invalidates_list
 def create_chat(tenant_id, name, agent_ids, client_key, auth):
     """POST /group-chats (tenant key, or an agent key -- the creator
     joins automatically). A retry with the same key (tenant-scoped) returns
@@ -367,6 +593,7 @@ def create_chat(tenant_id, name, agent_ids, client_key, auth):
     return view, stored
 
 
+@_invalidates_list
 def rename_chat(tenant_id, chat_id, name, auth):
     """Empty name falls back to the default (member names, join order), the
     same rule as creation. The same name again is a no-op (no event)."""
@@ -389,6 +616,7 @@ def rename_chat(tenant_id, chat_id, name, auth):
     return chat_view(db.get_group_chat(chat_id))
 
 
+@_invalidates_list
 def set_pinned(tenant_id, chat_id, pinned, auth):
     """Pin / unpin. Pinning a pinned chat (or unpinning an unpinned one) is
     a no-op and emits no event (spec §3.1)."""
@@ -407,6 +635,7 @@ def set_pinned(tenant_id, chat_id, pinned, auth):
     return chat_view(db.get_group_chat(chat_id))
 
 
+@_invalidates_list
 def add_member(tenant_id, chat_id, agent_id, auth):
     """Already a member: no-op (no event). A 9th member: 409, nothing
     written. A removed member coming back only flips its status."""
@@ -425,6 +654,7 @@ def add_member(tenant_id, chat_id, agent_id, auth):
     return chat_view(db.get_group_chat(chat_id))
 
 
+@_invalidates_list
 def remove_member(tenant_id, chat_id, agent_id, auth):
     """Removing the last member is 409 and changes nothing (a chat keeps at
     least one agent). Removing does not cancel the member's open group
@@ -447,6 +677,7 @@ def remove_member(tenant_id, chat_id, agent_id, auth):
     return chat_view(db.get_group_chat(chat_id))
 
 
+@_invalidates_list
 def delete_chat(tenant_id, chat_id, cancel_open_tasks, auth):
     """Soft delete (spec §4). Tasks, messages, artifacts and audit stay.
     cancel_open_tasks=False (default): open group tasks keep running and
@@ -491,6 +722,7 @@ def delete_chat(tenant_id, chat_id, cancel_open_tasks, auth):
 # --- messages --------------------------------------------------------------
 
 
+@_invalidates_list
 def send_message(tenant_id, chat_id, text, mentions, client_key, auth, level=None, allow_urgent=True):
     """POST /group-chats/{id}/messages (spec §3.2; tenant key, or a
     member agent key -- non-members get 404, the sender is never a
@@ -510,6 +742,11 @@ def send_message(tenant_id, chat_id, text, mentions, client_key, auth, level=Non
     delivered members resolve to the same task / message (derived keys),
     missing ones are delivered now. A retry never adds a group message, a
     task, a task body or a group.message event."""
+    # F6r-residual: degrade before validation/persistence; the
+    # approval target already hashes the cleaned form.
+    text = clean_surrogates(text)
+    mentions = clean_surrogates_deep(mentions)
+    client_key = clean_surrogates(client_key)
     sender_agent_id = _acting_agent_id(auth)
     chat = _get_chat_or_404(tenant_id, chat_id, sender_agent_id)
     existing = db.get_group_message_by_key(chat_id, client_key)
@@ -748,7 +985,7 @@ def render_dispatch_body(chat, message, agent_id):
         f"{_display_name(a)} ({a})" for a in _current_member_ids(chat_id)
     ]
     history = []
-    for entry in _timeline_entries(chat):
+    for entry in _timeline_entries(chat)[0]:
         if entry["kind"] not in ("message", "reply"):
             continue
         if entry.get("group_message_id") == message["group_message_id"] and entry["kind"] == "message":
@@ -787,7 +1024,7 @@ def render_dispatch_body(chat, message, agent_id):
 # --- timeline & files -------------------------------------------------------
 
 
-def _timeline_entries(chat):
+def _timeline_entries(chat, tail_limit=None):
     """Merged timeline, oldest first (spec §3.4). Three kinds only:
     - message: a group message (owner or member; once, not its per-task
       copies), carrying sender_agent_id (None for the owner);
@@ -797,7 +1034,20 @@ def _timeline_entries(chat):
     - system: a mapped task that is failed/cancelled (with failure_reason).
     Not included: the task.body copies on mapped tasks,
     and messages other agents post on someone else's group task. A reply
-    of a member removed since stays, flagged member_removed."""
+    of a member removed since stays, flagged member_removed.
+
+    Returns (entries, total_count). With tail_limit, only the last
+    tail_limit entries are materialized (reply payloads parsed) while
+    total_count still counts the whole timeline, so callers keep exact
+    has_more / preview semantics without paying full-history parse.
+
+    Latency root fix (2026-12-20): this used to borrow a pool
+    connection per mapped task twice (get_task + list_messages) plus
+    per agent, parsing every payload + receipt, then slice the tail
+    in Python -- a 55-task chat took 6-36s live and starved the board
+    pane sharing the pool. Now O(1) borrows: members, group messages,
+    mappings, tasks_for, assignee replies_for, agents_for.
+    """
     chat_id = chat["chat_id"]
     members = {m["agent_id"]: m for m in db.list_group_chat_members(chat_id)}
     group_messages = db.list_group_messages(chat_id)
@@ -808,27 +1058,30 @@ def _timeline_entries(chat):
             if d.get("task_id") and d.get("mode") in (MODE_DISPATCHED, MODE_APPENDED):
                 delivered.setdefault(d["task_id"], []).append(
                     (gm["created_at"], gm["group_message_id"]))
-    names = {}
+    tasks = db.get_tasks_for([m["task_id"] for m in mappings])
+    replies_by_task = db.list_assignee_reply_messages_for(
+        [m["task_id"] for m in mappings if m["task_id"] in tasks])
+    agent_ids = {t["agent_id"] for t in tasks.values()}
+    agent_ids.update(gm["sender_agent_id"] for gm in group_messages
+                     if gm.get("sender_agent_id"))
+    agents = db.get_agents_for(sorted(agent_ids))
 
     def name_of(agent_id):
-        if agent_id not in names:
-            names[agent_id] = _display_name(agent_id)
-        return names[agent_id]
+        agent = agents.get(agent_id)
+        if agent and agent.get("name"):
+            return agent["name"]
+        return agent_id
 
     entries = []
     replied = set()
-    tasks = {}
     for mapping in mappings:
-        task = db.get_task(mapping["task_id"])
+        task = tasks.get(mapping["task_id"])
         if not task:
             continue
-        tasks[task["task_id"]] = task
         assignee = task["agent_id"]
         removed = members.get(assignee, {}).get("status") == "removed"
         targets = sorted(delivered.get(task["task_id"], []))
-        for msg in db.list_messages(task["task_id"]):
-            if msg["sender_agent_id"] != assignee:
-                continue
+        for msg in replies_by_task.get(task["task_id"], []):
             in_reply_to = None
             for created_at, gm_id in targets:
                 if created_at <= msg["created_at"]:
@@ -846,8 +1099,7 @@ def _timeline_entries(chat):
                 "task_kind": mapping["kind"],
                 "task_status": task["status"],
                 "event_type": msg["event_type"],
-                "text": _message_text(msg["payload"]),
-                "payload": msg["payload"],
+                "_payload_raw": msg["payload_raw"],
                 "in_reply_to": in_reply_to,
             })
         if task["status"] in SYSTEM_ROW_STATUSES:
@@ -894,17 +1146,25 @@ def _timeline_entries(chat):
         })
     order = {"message": 0, "reply": 1, "system": 2}
     entries.sort(key=lambda e: (e["created_at"], order[e["kind"]]))
-    return entries
+    total = len(entries)
+    if tail_limit is not None:
+        entries = entries[-tail_limit:] if tail_limit > 0 else []
+    for e in entries:
+        raw = e.pop("_payload_raw", None)
+        if e["kind"] == "reply":
+            e["payload"] = db.parse_message_payload(raw)
+            e["text"] = _message_text(e["payload"])
+    return entries, total
 
 
 def timeline(tenant_id, chat_id, limit=TIMELINE_DEFAULT_LIMIT, agent_id=None):
     chat = _get_chat_or_404(tenant_id, chat_id, agent_id)
     limit = max(1, min(int(limit), TIMELINE_MAX_LIMIT))
-    entries = _timeline_entries(chat)
+    entries, total = _timeline_entries(chat, tail_limit=limit)
     return {
         "chat_id": chat_id,
-        "entries": entries[-limit:],
-        "has_more": len(entries) > limit,
+        "entries": entries,
+        "has_more": total > limit,
     }
 
 

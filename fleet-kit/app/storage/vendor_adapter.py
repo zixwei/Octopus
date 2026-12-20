@@ -6,6 +6,7 @@ callers keep them in the Hub process environment only.
 """
 import json
 
+from app.messaging import loads_stored_json
 from app.storage import connect
 
 
@@ -155,6 +156,6 @@ def list_vendor_events(tenant_id, run_id, limit=200):
     out = []
     for row in rows:
         item = dict(row)
-        item["payload"] = json.loads(item.pop("payload_json") or "{}")
+        item["payload"] = loads_stored_json(item.pop("payload_json"), {})
         out.append(item)
     return out

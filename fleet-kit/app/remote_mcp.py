@@ -31,6 +31,7 @@ from app import runners as runner_service
 from app import storage as db
 from app import wake_notify
 from app.identity import require_api_key
+from app.messaging import loads_stored_json
 from app.messaging.bus import bus
 from app import orchestration as orchestrator
 from app import registry
@@ -554,7 +555,7 @@ def _validate_confirm_args(name: str, args: dict, auth: dict) -> None:
         for mention in mentions:
             clean = mention.strip()
             if clean and clean.lower().lstrip("@") not in (
-                    "all", "everyone", "全体") and clean not in members:
+                    "all", "everyone", "全体", "所有人") and clean not in members:
                 raise ValueError(
                     f"agent {clean} is not a member of this group chat")
 
@@ -568,10 +569,10 @@ def _enforce_mcp_policy(name: str, args: dict, auth: dict) -> dict:
     target, exact requester); the approval is consumed here, exactly
     once, after argument validation and before execution, and stays
     spent if the handler then fails (it may have landed a partial
-    effect; refunding would duplicate it on retry). Mention variants
-    (post_blackboard/group_send) downgrade to normal without a grant
-    and return the pending approval for the urgent variant in the
-    context. Returns the policy context for _call_tool.
+    effect; refunding would duplicate it on retry). Internal
+    communication (send/group/mention/urgent) is ALLOW and never
+    reaches here; CONFIRM is only cancel / pinned rule. Returns the
+    policy context for _call_tool.
     """
     ctx = {"consumed_approval_id": None, "downgrade": None,
            "mention_level": "urgent", "allow_urgent": True}
@@ -616,28 +617,6 @@ def _enforce_mcp_policy(name: str, args: dict, auth: dict) -> dict:
     # CONFIRM: validate first so invalid calls burn nothing.
     _validate_confirm_args(name, args, auth)
     reason = mcp_policy.confirm_reason(name, args, caller_agent)
-    pinned_rule = (
-        name == "post_blackboard"
-        and (_s(args, "kind", "fact") or "fact") == "rule"
-        and args.get("pinned") is True)
-    if name in ("post_blackboard", "group_send") and not pinned_rule:
-        consumed, pending_id = policy_gate.try_consume_confirm(
-            tenant_id=tenant_id, requested_by=requested_by, tool=name,
-            operation=operation, target=target, reason=reason,
-            approval_id=args.get("approval_id"))
-        ctx["consumed_approval_id"] = consumed
-        if consumed is None:
-            ctx["mention_level"] = "normal"
-            ctx["allow_urgent"] = False
-            ctx["downgrade"] = {
-                "policy_downgraded_to": "normal",
-                "approval_id": pending_id,
-                "detail": "mention dispatch downgraded to normal; a "
-                          "human may grant this approval, then retry "
-                          "the same call with approval_id (and a new "
-                          "client_idempotency_key) for urgent dispatch",
-            }
-        return ctx
     try:
         ctx["consumed_approval_id"] = policy_gate.enforce_confirm(
             tenant_id=tenant_id, requested_by=requested_by, tool=name,
@@ -861,6 +840,7 @@ def _call_tool(name: str, args: dict, auth: dict, policy_ctx: dict | None = None
                 for t in db.list_tasks(
                     tenant_id=tenant_id,
                     participant_agent_id=caller_agent,
+                    limit=None,
                 )
             ]
             if not task_ids:
@@ -876,7 +856,9 @@ def _call_tool(name: str, args: dict, auth: dict, policy_ctx: dict | None = None
             {
                 "seq": r["tenant_seq"],
                 "event_type": r["event_type"],
-                "envelope": json.loads(r["envelope_json"]),
+                "envelope": mcp_policy.clean_surrogates_deep(
+                    loads_stored_json(r["envelope_json"],
+                    {"_unparseable_envelope": True})),
             }
             for r in rows
         ]

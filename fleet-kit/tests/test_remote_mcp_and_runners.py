@@ -52,12 +52,21 @@ def hub(tmp_path, monkeypatch):
             ("antigravity", "Antigravity"),
             ("gemini", "Gemini"),
         ):
-            r = client.post(
-                "/agents",
-                headers=ADMIN,
-                json={"agent_id": aid, "name": name, "endpoint": f"http://{aid}"},
-            )
-            assert r.status_code == 200, r.text
+            if aid == "console":
+                # Reserved system sender: seeded directly, never
+                # minted via POST /agents (F1r).
+                from app.messaging import now_iso
+
+                storage.insert_agent(aid, "tenant-a", name,
+                                     f"http://{aid}", [], "Pending",
+                                     now_iso())
+            else:
+                r = client.post(
+                    "/agents",
+                    headers=ADMIN,
+                    json={"agent_id": aid, "name": name, "endpoint": f"http://{aid}"},
+                )
+                assert r.status_code == 200, r.text
             admit_agent(client, "tkey-a", aid, account_ref=f"rmcp-{aid}")
         yield client
 
@@ -299,22 +308,11 @@ def _call_tool_raw(client, name, arguments=None, headers=None, req_id=20):
 
 def test_send_task_dispatches_and_respects_delegation(hub, monkeypatch):
     # Tenant credential dispatches as console at effective urgent
-    # (omitted level): CONFIRM tier, so grant first, then it lands.
-    is_err, payload = _call_tool_raw(
-        hub,
-        "send_task",
-        {"agent_id": "antigravity", "title": "MCP 派单", "body": "做完回报"},
-        headers=ADMIN,
-    )
-    assert is_err is True and payload["error"] == "approval_required"
-    r = hub.post(f"/approvals/{payload['approval_id']}/approve",
-                 headers=ADMIN, json={})
-    assert r.status_code == 200, r.text
+    # (omitted level): internal dispatch is ALLOW (2026-12-19).
     sent = _call_tool(
         hub,
         "send_task",
-        {"agent_id": "antigravity", "title": "MCP 派单", "body": "做完回报",
-         "approval_id": payload["approval_id"]},
+        {"agent_id": "antigravity", "title": "MCP 派单", "body": "做完回报"},
         headers=ADMIN,
     )
     assert sent["ok"] is True

@@ -264,4 +264,29 @@ void main() {
     expect(deriveAgentState(staleOnly, const [], const [], now: now),
         AgentState.idle);
   });
+
+  test('member self-report labels: runtime and model, unreported honest', () {
+    const cloud = Agent(
+      agentId: 'guse',
+      runtimeLocation: 'cloud',
+      modelName: 'Muse Spark',
+      modelProvider: 'Meta',
+    );
+    expect(cloud.runtimeLabel, '云端常驻');
+    expect(cloud.modelLabel, 'Muse Spark · Meta');
+    const local = Agent(agentId: 'cursor', runtimeLocation: 'local');
+    expect(local.runtimeLabel, '本地');
+    expect(local.modelLabel, '未上报');
+    const silent = Agent(agentId: 'old');
+    expect(silent.runtimeLabel, '未上报');
+    expect(silent.modelLabel, '未上报');
+    final parsed = Agent.fromJson(<String, dynamic>{
+      'agent_id': 'guse',
+      'runtime_location': 'cloud',
+      'model_name': 'Muse Spark',
+      'model_provider': 'Meta',
+    });
+    expect(parsed.runtimeLocation, 'cloud');
+    expect(parsed.modelName, 'Muse Spark');
+  });
 }

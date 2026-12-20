@@ -30,7 +30,7 @@ def fresh_db(tmp_path, monkeypatch):
     )
     monkeypatch.setenv(
         "AI_FLEET_AGENT_API_KEYS",
-        json.dumps(hash_key_map({"key-worker": {"agent_id": "worker", "tenant_id": "tenant-a"}})),
+        json.dumps(hash_key_map({"key-worker": {"agent_id": "worker-a", "tenant_id": "tenant-a"}})),
     )
     monkeypatch.setenv("AI_FLEET_OPERATOR_API_KEY", hash_key("operator-key"))
 
@@ -101,10 +101,10 @@ def test_register_without_capabilities_defaults_to_empty_list(client):
 
 
 def test_heartbeat_sets_presence_online(client):
-    _register(client, "worker", capabilities=["summarize"])
-    _approve(client, "worker")
+    _register(client, "worker-a", capabilities=["summarize"])
+    _approve(client, "worker-a")
 
-    resp = client.post("/agents/worker/heartbeat", headers=WORKER_HEADERS)
+    resp = client.post("/agents/worker-a/heartbeat", headers=WORKER_HEADERS)
     assert resp.status_code == 200
     body = resp.json()
     assert body["presence"] == "online"
@@ -134,10 +134,10 @@ def test_stale_last_seen_is_offline(client):
 
 
 def test_presence_transitions_online_to_offline(client):
-    _register(client, "worker")
-    _approve(client, "worker")
+    _register(client, "worker-a")
+    _approve(client, "worker-a")
 
-    resp = client.post("/agents/worker/heartbeat", headers=WORKER_HEADERS)
+    resp = client.post("/agents/worker-a/heartbeat", headers=WORKER_HEADERS)
     assert resp.json()["presence"] == "online"
 
     from app import storage as db
@@ -146,9 +146,9 @@ def test_presence_transitions_online_to_offline(client):
 
     stale = (datetime.now(timezone.utc)
              - timedelta(seconds=ONLINE_THRESHOLD_SECONDS + 61)).isoformat()
-    db.set_agent_last_seen("worker", stale, tenant_id="tenant-a")
+    db.set_agent_last_seen("worker-a", stale, tenant_id="tenant-a")
 
-    resp = client.get("/agents/worker", headers=TENANT_HEADERS)
+    resp = client.get("/agents/worker-a", headers=TENANT_HEADERS)
     assert resp.json()["presence"] == "offline"
 
 
@@ -156,23 +156,23 @@ def test_heartbeat_unregistered_agent_returns_401(client):
     # No agent registered: the key-worker's credential is dead until its
     # agent is registered and Active (identity._check_client_key), so auth
     # refuses 401 before the route's 404 branch can run.
-    resp = client.post("/agents/worker/heartbeat", headers=WORKER_HEADERS)
+    resp = client.post("/agents/worker-a/heartbeat", headers=WORKER_HEADERS)
     assert resp.status_code == 401
 
 
 def test_heartbeat_for_another_agent_returns_403(client):
     _register(client, "agent-9")
-    _register(client, "worker")
-    _approve(client, "worker")
+    _register(client, "worker-a")
+    _approve(client, "worker-a")
 
     resp = client.post("/agents/agent-9/heartbeat", headers=WORKER_HEADERS)
     assert resp.status_code == 403
 
 
 def test_heartbeat_with_tenant_key_returns_401(client):
-    _register(client, "worker")
+    _register(client, "worker-a")
 
-    resp = client.post("/agents/worker/heartbeat", headers=TENANT_HEADERS)
+    resp = client.post("/agents/worker-a/heartbeat", headers=TENANT_HEADERS)
     assert resp.status_code == 401
 
 

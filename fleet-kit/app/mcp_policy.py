@@ -58,6 +58,7 @@ an explicit ``level=urgent``).
 """
 import hashlib
 import json
+import math
 import os
 import re
 import unicodedata
@@ -329,13 +330,76 @@ def _clean_list(value) -> list[str]:
     return [v.strip() for v in value if isinstance(v, str) and v.strip()]
 
 
+def clean_surrogates(value):
+    """Lone surrogates -> U+FFFD, valid pairs combine (F6r, same
+    degradation as octopus.fleet.models.clean_surrogates; duplicated
+    here because mcp_policy must not depend on the fleet package
+    being on sys.path yet). Bytes (BLOB-class poison in a text
+    field, PR310 round 9) coerce to tolerant text."""
+    if isinstance(value, (bytes, bytearray, memoryview)):
+        try:
+            value = bytes(value).decode("utf-8", "surrogatepass")
+        except UnicodeDecodeError:
+            return bytes(value).decode("utf-8", "replace")
+    if not isinstance(value, str):
+        return value
+    if not any(0xD800 <= ord(ch) <= 0xDFFF for ch in value):
+        return value
+    out = []
+    i = 0
+    while i < len(value):
+        code = ord(value[i])
+        if 0xD800 <= code <= 0xDBFF and i + 1 < len(value) \
+                and 0xDC00 <= ord(value[i + 1]) <= 0xDFFF:
+            out.append(chr(0x10000 + ((code - 0xD800) << 10)
+                           + (ord(value[i + 1]) - 0xDC00)))
+            i += 2
+        elif 0xD800 <= code <= 0xDFFF:
+            out.append("\ufffd")
+            i += 1
+        else:
+            out.append(value[i])
+            i += 1
+    return "".join(out)
+
+
+def clean_surrogates_deep(value):
+    """clean_surrogates over str/bytes/dict keys+values/list/tuple.
+    Round 11 B1-R1 sibling: non-finite floats degrade to None (same
+    degradation as app.messaging.clean_surrogates_deep) so a NaN in a
+    request payload / error detail can never 500 the render or the
+    canonical-JSON hash."""
+    if isinstance(value, float):
+        return value if math.isfinite(value) else None
+    if isinstance(value, (str, bytes, bytearray, memoryview)):
+        return clean_surrogates(value)
+    if isinstance(value, dict):
+        return {(clean_surrogates(k)
+                 if isinstance(k, (str, bytes, bytearray, memoryview))
+                 else clean_surrogates_deep(k)):
+                clean_surrogates_deep(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [clean_surrogates_deep(v) for v in value]
+    if isinstance(value, tuple):
+        return tuple(clean_surrogates_deep(v) for v in value)
+    return value
+
+
 def payload_target(prefix: str, payload: dict) -> str:
     """Approval target binding one exact effective payload.
 
     Full SHA-256 (not truncated) of the canonical JSON payload, so a
     grant for one title/body/mentions set cannot be spent on another.
+
+    F6r: the payload is surrogate-cleaned before hashing. A lone
+    surrogate in a request field (list[str] items and free-form
+    payload text accept them) must not crash the strict UTF-8 encode
+    into an untyped HTTP 500; cleaning to U+FFFD matches how stored
+    state degrades, so distinct storable payloads stay distinct and
+    clean-payload targets are byte-identical to before.
     """
-    canonical = json.dumps(payload, ensure_ascii=False, sort_keys=True,
+    canonical = json.dumps(clean_surrogates_deep(payload),
+                           ensure_ascii=False, sort_keys=True,
                            separators=(",", ":"))
     digest = hashlib.sha256(canonical.encode("utf-8")).hexdigest()
     return f"{prefix}:{digest}"
@@ -352,7 +416,7 @@ def effective_send_task_level(args: dict, caller_agent) -> str:
 
 
 _MENTION_RE = re.compile(
-    r"(?:^|[\s(\[（【，。、：:,;])@([A-Za-z0-9_.-]+|全体)")
+    r"(?:^|[\s(\[（【，。、：:,;])@([A-Za-z0-9_.-]+|全体|所有人)")
 
 
 def text_mentions(text) -> list[str]:
@@ -484,31 +548,28 @@ def confirm_reason(tool_name: str, args: dict, caller_agent=None) -> str:
 # post_blackboard/group_send mention variants are CONFIRM for the
 # *urgent* dispatch: without a grant they downgrade to normal instead
 # of blocking the post/message (see module docstring).
+# Owner decision 2026-12-19: internal agent communication never
+# needs human approval. Messaging, group send, task dispatch
+# (urgent level and mentions included), relay and fleet add are
+# ALLOW. CONFIRM stays only for destructive/governance variants:
+# cancelling a task, pinning a blackboard rule.
 CONFIRM_TOOLS = frozenset({
-    "send_task", "update_task_status", "post_blackboard", "group_send",
+    "update_task_status", "post_blackboard",
 })
 
 
 def _is_confirm_variant(tool_name: str, args: dict, caller_agent) -> bool:
-    if tool_name == "send_task":
-        return effective_send_task_level(args, caller_agent) == "urgent"
     if tool_name == "update_task_status":
-        # Exact handler spelling only: "Cancelled" is rejected by the
-        # handler as an unknown status and must never reach the gate
-        # (it would otherwise burn a grant on a call that cannot run).
-        return args.get("status") == "cancelled"
+        # Same normalization pipeline as the handler (_s strips):
+        # " cancelled " executes as a cancel there, so it must gate
+        # here (B3 whitespace bypass). Case variants ("Cancelled")
+        # stay ALLOW: the handler rejects them as unknown status,
+        # zero bypass, and gating them would burn a grant on a call
+        # that cannot run. Non-strings clean to "" (handler rejects).
+        return _clean(args.get("status")) == "cancelled"
     if tool_name == "post_blackboard":
         kind = _clean(args.get("kind")) or "fact"
-        if kind == "rule" and args.get("pinned") is True:
-            return True
-        return has_mentions(args, text_key="content")
-    if tool_name == "group_send":
-        if has_mentions(args, text_key="text"):
-            return True
-        # A plain group message from the tenant/console identity is
-        # delivered urgent to every member (owner-sent default), so it
-        # is the same urgent-dispatch variant with no explicit mention.
-        return caller_agent in (None, "console")
+        return kind == "rule" and args.get("pinned") is True
     return False
 
 

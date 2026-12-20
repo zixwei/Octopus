@@ -47,7 +47,7 @@ def fresh_db(tmp_path, monkeypatch):
             hash_key_map(
                 {
                     "agent-key-orch": {"agent_id": "orch", "tenant_id": "tenant-a"},
-                    "agent-key-worker": {"agent_id": "worker", "tenant_id": "tenant-a"},
+                    "agent-key-worker-a": {"agent_id": "worker-a", "tenant_id": "tenant-a"},
                     "agent-key-helper": {"agent_id": "helper", "tenant_id": "tenant-a"},
                 }
             )
@@ -103,8 +103,8 @@ def _limit_set_approval_ids():
 
 def test_request_creates_pending(fresh_db):
     client = fresh_db
-    _register_agent(client, "worker")
-    approval = _request_approval(client, _agent_headers("worker"))
+    _register_agent(client, "worker-a")
+    approval = _request_approval(client, _agent_headers("worker-a"))
     assert approval["status"] == "pending"
     assert approval["approval_id"]
     assert approval["operation"] == "budget.limit.set"
@@ -123,13 +123,13 @@ def test_request_creates_pending(fresh_db):
 
 def test_agent_cannot_approve(fresh_db):
     client = fresh_db
-    _register_agent(client, "worker")
-    approval = _request_approval(client, _agent_headers("worker"))
+    _register_agent(client, "worker-a")
+    approval = _request_approval(client, _agent_headers("worker-a"))
 
     r = client.post(
         f"/approvals/{approval['approval_id']}/approve",
         json={},
-        headers=_agent_headers("worker"),
+        headers=_agent_headers("worker-a"),
     )
     assert r.status_code == 403, r.text
 
@@ -140,8 +140,8 @@ def test_agent_cannot_approve(fresh_db):
 
 def test_tenant_approves_and_deny_paths(fresh_db):
     client = fresh_db
-    _register_agent(client, "worker")
-    approval = _request_approval(client, _agent_headers("worker"))
+    _register_agent(client, "worker-a")
+    approval = _request_approval(client, _agent_headers("worker-a"))
 
     approved = _approve(client, approval["approval_id"], _tenant_headers())
     assert approved["status"] == "granted"
@@ -154,7 +154,7 @@ def test_tenant_approves_and_deny_paths(fresh_db):
     )
     assert r.status_code == 400, r.text
 
-    denied = _request_approval(client, _agent_headers("worker"))
+    denied = _request_approval(client, _agent_headers("worker-a"))
     r = client.post(
         f"/approvals/{denied['approval_id']}/deny",
         json={},
@@ -174,8 +174,8 @@ def test_tenant_approves_and_deny_paths(fresh_db):
 
 def test_approve_unknown_and_cross_tenant(fresh_db):
     client = fresh_db
-    _register_agent(client, "worker")
-    approval = _request_approval(client, _agent_headers("worker"))
+    _register_agent(client, "worker-a")
+    approval = _request_approval(client, _agent_headers("worker-a"))
 
     r = client.post(
         "/approvals/does-not-exist/approve", json={}, headers=_tenant_headers()
@@ -195,7 +195,7 @@ def test_approve_unknown_and_cross_tenant(fresh_db):
 
 def test_limit_change_requires_approval(fresh_db):
     client = fresh_db
-    _register_agent(client, "worker")
+    _register_agent(client, "worker-a")
 
     r = client.put(
         "/budgets/tenant-a/limit",
@@ -209,7 +209,7 @@ def test_limit_change_requires_approval(fresh_db):
     assert r.status_code == 200, r.text
     assert r.json().get("limit_cents") is None
 
-    pending = _request_approval(client, _agent_headers("worker"))
+    pending = _request_approval(client, _agent_headers("worker-a"))
     r = client.put(
         "/budgets/tenant-a/limit",
         json={"limit_cents": 5000, "approval_id": pending["approval_id"]},
@@ -217,7 +217,7 @@ def test_limit_change_requires_approval(fresh_db):
     )
     assert r.status_code == 403, r.text
 
-    denied = _request_approval(client, _agent_headers("worker"))
+    denied = _request_approval(client, _agent_headers("worker-a"))
     r = client.post(
         f"/approvals/{denied['approval_id']}/deny", json={}, headers=_tenant_headers()
     )
@@ -230,7 +230,7 @@ def test_limit_change_requires_approval(fresh_db):
     assert r.status_code == 403, r.text
 
     other = _request_approval(
-        client, _agent_headers("worker"), operation="something.else", target="tenant-a"
+        client, _agent_headers("worker-a"), operation="something.else", target="tenant-a"
     )
     _approve(client, other["approval_id"], _tenant_headers())
     r = client.put(
@@ -254,8 +254,8 @@ def test_limit_change_requires_approval(fresh_db):
 
 def test_granted_approval_allows_one_change(fresh_db):
     client = fresh_db
-    _register_agent(client, "worker")
-    approval = _request_approval(client, _agent_headers("worker"))
+    _register_agent(client, "worker-a")
+    approval = _request_approval(client, _agent_headers("worker-a"))
     _approve(client, approval["approval_id"], _tenant_headers())
 
     r = client.put(
@@ -289,8 +289,8 @@ def test_operator_approves_and_keeps_direct_access(fresh_db):
     # to the limit route (T10 acceptance: "operator can"). The gate binds
     # tenant keys; the operator is the platform's human authority.
     client = fresh_db
-    _register_agent(client, "worker")
-    approval = _request_approval(client, _agent_headers("worker"))
+    _register_agent(client, "worker-a")
+    approval = _request_approval(client, _agent_headers("worker-a"))
     granted = _approve(client, approval["approval_id"], _operator_headers())
     assert granted["status"] == "granted"
 

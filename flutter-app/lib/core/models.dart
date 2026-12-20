@@ -55,6 +55,9 @@ class Agent {
     this.disconnectedAt,
     this.nativeHandshakeState = '',
     this.nativeHubCanWake = false,
+    this.runtimeLocation = '',
+    this.modelName = '',
+    this.modelProvider = '',
   });
 
   final String agentId;
@@ -91,6 +94,27 @@ class Agent {
   /// Hub 能否经官方 runner 主动触发该本体 (Codex/Grok/Cursor);
   /// ChatGPT/Grok Bot 为 false, 只能等产品会话自己调用。
   final bool nativeHubCanWake;
+
+  /// 队员自报的运行位置 (Hub agents.runtime_location): 'cloud' =
+  /// 云端常驻, 'local' = 本地 agent; 空 = 未上报, 不猜。Octopus
+  /// 不支持任何模型, 模型只是队员属性, 由队员心跳自报。
+  final String runtimeLocation;
+
+  /// 队员自报的本体模型名/厂商 (Hub agents.model_name /
+  /// model_provider); 空 = 未上报。
+  final String modelName;
+  final String modelProvider;
+
+  String get runtimeLabel => switch (runtimeLocation) {
+        'cloud' => tr('云端常驻'),
+        'local' => tr('本地'),
+        _ => tr('未上报'),
+      };
+
+  String get modelLabel {
+    if (modelName.isEmpty) return tr('未上报');
+    return modelProvider.isEmpty ? modelName : '$modelName · $modelProvider';
+  }
 
   bool get isNativePending => nativeHandshakeState == 'pending';
   bool get isNativeVerified => nativeHandshakeState == 'verified';
@@ -169,6 +193,9 @@ class Agent {
           : '',
       nativeHubCanWake: json['native_handshake'] is Map &&
           json['native_handshake']['hub_can_wake'] == true,
+      runtimeLocation: readString(json, 'runtime_location') ?? '',
+      modelName: readString(json, 'model_name') ?? '',
+      modelProvider: readString(json, 'model_provider') ?? '',
     );
   }
 
@@ -1669,6 +1696,36 @@ class Approval {
         'created_at': createdAt?.toIso8601String(),
         'decided_at': decidedAt?.toIso8601String(),
       };
+}
+
+/// 始终允许授权: 某申请人+某动作类型以后自动放行, 可撤销。
+class ApprovalGrant {
+  const ApprovalGrant({
+    required this.grantId,
+    this.tenantId = '',
+    this.requestedBy = '',
+    this.operation = '',
+    this.createdBy = '',
+    this.createdAt,
+  });
+
+  final String grantId;
+  final String tenantId;
+  final String requestedBy;
+  final String operation;
+  final String createdBy;
+  final DateTime? createdAt;
+
+  factory ApprovalGrant.fromJson(Map<String, dynamic> json) {
+    return ApprovalGrant(
+      grantId: readString(json, 'grant_id') ?? '',
+      tenantId: readString(json, 'tenant_id') ?? '',
+      requestedBy: readString(json, 'requested_by') ?? '',
+      operation: readString(json, 'operation') ?? '',
+      createdBy: readString(json, 'created_by') ?? '',
+      createdAt: _parseDateTime(json['created_at']),
+    );
+  }
 }
 
 /// 租户预算摘要 (GET /budgets/{tenant_id}: 金额一律整数分, 未设限额时 limit/remaining 为 null)。

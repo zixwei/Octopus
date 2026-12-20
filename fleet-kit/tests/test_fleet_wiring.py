@@ -192,7 +192,7 @@ def test_claim_heartbeat_lease_lost_backup_and_stale_delivery(client, clock, fre
 
 def test_lease_limits_and_cas_claim(client):
     _add(client, "T-002")
-    assert _claim(client, "T-002", CODER, lease_minutes=241).status_code == 409   # > 4 h
+    assert _claim(client, "T-002", CODER, lease_minutes=241).status_code == 422   # > 4 h cap (S-F2)
     assert client.post("/fleet/tasks/T-002/claim", json={"lease_minutes": 0},
                        headers=CODER).status_code == 422
     v = _task(_board(client), "T-002")["version"]

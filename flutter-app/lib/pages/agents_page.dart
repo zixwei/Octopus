@@ -17,12 +17,16 @@ import '../core/errors.dart';
 import '../core/event_stream.dart';
 import '../core/event_stream_fallback.dart';
 import '../core/models.dart';
+import '../core/quota_display.dart';
 import '../core/subscription_status.dart';
 import '../core/third_party_connectors.dart';
 import '../core/tunnel.dart';
 import '../core/vendor_logos.dart';
 import '../theme/app_theme.dart';
+import '../widgets/chat_bubble_row.dart';
+import '../widgets/nav_badge.dart';
 import '../widgets/password_field.dart';
+import '../widgets/quota_snapshot_row.dart';
 import 'global_board_pane.dart';
 import 'group_chat_pane.dart';
 import 'project_dialog.dart';
@@ -292,6 +296,9 @@ class _AgentsPageState extends ConsumerState<AgentsPage> {
   // P0 舰队心跳表 (GET /fleet/board): 单独拉, 失败不挡成员列表。
   FleetBoard _fleet = FleetBoard.empty;
   Map<String, Map<String, dynamic>> _quota = <String, Map<String, dynamic>>{};
+  // 卡4: #303 官方额度快照逐账号行 (只读展示, 失败保持空)。
+  Map<String, List<QuotaSnapshotView>> _dispatchQuota =
+      <String, List<QuotaSnapshotView>>{};
   Map<String, String> _vendorMap = <String, String>{};
   Map<String, String> _roleMap = <String, String>{};
   final Map<String, String> _subscriptionVendor = <String, String>{};
@@ -372,13 +379,8 @@ class _AgentsPageState extends ConsumerState<AgentsPage> {
         );
     _eventStream = stream;
     _eventSubscription = stream.events.listen((HubEvent event) {
-      if (event.type.startsWith('agent.') ||
-          event.type.startsWith('task.') ||
-          event.type.startsWith('approval.') ||
-          event.type.startsWith('group.') ||
-          event.type.startsWith('blackboard.') ||
-          event.type.startsWith('fleet.') ||
-          event.type == 'resync') {
+      // 与侧栏角标共用同一触发集 (badgeRefreshOnEvent), 防漂移。
+      if (badgeRefreshOnEvent(event.type)) {
         _scheduleRefresh();
       }
     });
@@ -390,6 +392,8 @@ class _AgentsPageState extends ConsumerState<AgentsPage> {
   }
 
   void _scheduleRefresh() {
+    // SSE event = server state changed; cached GETs are stale.
+    ref.read(apiClientProvider).invalidateGetCache();
     _refreshDebounce?.cancel();
     _refreshDebounce = Timer(const Duration(milliseconds: 300), () {
       if (!mounted) return;
@@ -406,16 +410,15 @@ class _AgentsPageState extends ConsumerState<AgentsPage> {
     }
     try {
       final ApiClient api = ref.read(apiClientProvider);
-      final List<Object> results = await Future.wait<Object>(<Future<Object>>[
-        api.listAgents(),
-        api.listTasks(),
-        api.listApprovals(),
-      ]);
+      // B4-R3: bootstrap 单次短超时探针与 listApprovals 并发
+      // (同一 Future.wait), 分区为 null 逐区回退单端点;
+      // Hub 不可达时批准列表与回退不被探针重试链拖住。
+      final AgentsHomeData home = await api.loadAgentsHome();
       if (!mounted) return;
       setState(() {
-        _agents = results[0] as List<Agent>;
-        _tasks = results[1] as List<TaskItem>;
-        _approvals = results[2] as List<Approval>;
+        _agents = home.agents;
+        _tasks = home.tasks;
+        _approvals = home.approvals;
         _loading = false;
         _error = null;
         _refreshTick++;
@@ -430,6 +433,7 @@ class _AgentsPageState extends ConsumerState<AgentsPage> {
     unawaited(_refreshProjects());
       unawaited(_refreshFleet());
       unawaited(_refreshQuota());
+      unawaited(_refreshDispatchQuota());
       unawaited(_refreshUnread());
     } catch (e) {
       if (!mounted) return;
@@ -455,6 +459,20 @@ class _AgentsPageState extends ConsumerState<AgentsPage> {
       if (mounted) setState(() => _quota = out);
     } catch (_) {
       // 保持现有额度显示。
+    }
+  }
+
+  /// 卡4 官方额度单独拉: #303 未合入的 Hub 无 /dispatch/quota,
+  /// 失败保持空表不挡成员列表, 也不显假未知行。
+  Future<void> _refreshDispatchQuota() async {
+    try {
+      final Map<String, dynamic> data =
+          await ref.read(apiClientProvider).getDispatchQuota();
+      final Map<String, List<QuotaSnapshotView>> out =
+          quotaByAgent(parseQuotaSnapshots(data));
+      if (mounted) setState(() => _dispatchQuota = out);
+    } catch (_) {
+      // 旧 Hub 无此接口时保持无官方额度显示。
     }
   }
 
@@ -1076,6 +1094,7 @@ class _AgentsPageState extends ConsumerState<AgentsPage> {
         Offset.zero & overlay.size,
       ),
       items: <PopupMenuEntry<String>>[
+        PopupMenuItem<String>(value: 'status', child: Text(tr('队员状态'))),
         PopupMenuItem<String>(value: 'edit', child: Text(tr('编辑成员'))),
         PopupMenuItem<String>(value: 'main', child: Text(tr('设为主聊'))),
         PopupMenuItem<String>(value: 'wake', child: Text(tr('唤醒方式'))),
@@ -1089,11 +1108,71 @@ class _AgentsPageState extends ConsumerState<AgentsPage> {
     if (choice == 'disconnect' && mounted) await _disconnectMember(agent);
     if (choice == 'main') await _setMainSlot(agent.agentId);
     if (choice == 'wake' && mounted) await _openWakeChannel(agent);
+    if (choice == 'status' && mounted) _showMemberStatus(agent);
     if (choice == 'edit' && mounted) await _openEditMember(agent);
     if (choice == 'unread' && mounted) {
       await ref.read(apiClientProvider).markUnread(agent.agentId);
       await _refreshUnread();
     }
+  }
+
+
+  /// 队员状态卡 (合并版): 名单管理并入工作台后, 点队员右键看
+  /// 状态。运行位置与本体模型由队员心跳自报, 未报显示未上报,
+  /// Octopus 不猜也不推理。
+  void _showMemberStatus(Agent agent) {
+    final Iterable<TaskItem> doing = _tasks.where(
+      (TaskItem t) => t.agentId == agent.agentId && t.status == 'working',
+    );
+    final String currentTask = doing.isEmpty
+        ? tr('无')
+        : (doing.first.title.isEmpty
+            ? doing.first.taskId
+            : doing.first.title);
+    final DateTime? heartbeat = agent.heartbeatAt ?? agent.lastSeenAt;
+    Widget row(String label, String value) => Padding(
+          padding: const EdgeInsets.symmetric(vertical: 3),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: <Widget>[
+              SizedBox(width: 110, child: Text(label)),
+              Expanded(child: Text(value)),
+            ],
+          ),
+        );
+    showDialog<void>(
+      context: context,
+      builder: (BuildContext dialogContext) => AlertDialog(
+        title: Text(agent.displayName),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: <Widget>[
+            row(tr('状态'), _statusLine(agent)),
+            row(tr('运行位置'), agent.runtimeLabel),
+            row(tr('本体模型'), agent.modelLabel),
+            row(tr('当前任务'), currentTask),
+            row(tr('最近心跳'),
+                heartbeat?.toLocal().toString() ?? tr('未上报')),
+            row(tr('可派活给其他成员'),
+                agent.canDispatch ? tr('是') : tr('否')),
+            if ((_dispatchQuota[agent.agentId] ??
+                    const <QuotaSnapshotView>[])
+                .isNotEmpty) ...<Widget>[
+              const SizedBox(height: 8),
+              QuotaSnapshotList(
+                  views: _dispatchQuota[agent.agentId]!),
+            ],
+          ],
+        ),
+        actions: <Widget>[
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(),
+            child: Text(tr('关闭')),
+          ),
+        ],
+      ),
+    );
   }
 
   /// 成员右键菜单「唤醒方式」: 看/改该成员登记的唤醒邮箱与 webhook。
@@ -2730,6 +2809,8 @@ class _ConversationPaneState extends ConsumerState<_ConversationPane> {
                       children: <Widget>[
                         for (final TaskMessage m in _messages)
                           _MessageBubble(
+                            teammateVendor: widget.vendor,
+                            teammateName: name,
                             message: m,
                             fromUser: m.senderAgentId == 'console',
                           ),
@@ -2880,8 +2961,10 @@ class _LocalSendBubble extends StatelessWidget {
     return Align(
       alignment: Alignment.centerRight,
       child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 520),
-        child: Container(
+        constraints: const BoxConstraints(maxWidth: 560),
+        child: ChatBubbleRow(
+          isOwn: true,
+          child: Container(
           margin: const EdgeInsets.only(bottom: AppSpacing.sm),
           padding: const EdgeInsets.all(AppSpacing.md),
           decoration: BoxDecoration(
@@ -2925,6 +3008,7 @@ class _LocalSendBubble extends StatelessWidget {
                 ],
               ),
             ],
+          ),
           ),
         ),
       ),
@@ -2984,10 +3068,16 @@ class _PendingReplyHint extends StatelessWidget {
 /// 消息气泡: 正文取 payload.text, 其余字段按 Hub 返回原样列出;
 /// 步骤数 / 时长: Hub meta 字段 (真实计数), 无 meta 不显示。
 class _MessageBubble extends StatelessWidget {
-  const _MessageBubble({required this.message, required this.fromUser});
+  const _MessageBubble(
+      {required this.message,
+      required this.fromUser,
+      this.teammateVendor,
+      this.teammateName = ''});
 
   final TaskMessage message;
   final bool fromUser;
+  final String? teammateVendor;
+  final String teammateName;
 
   @override
   Widget build(BuildContext context) {
@@ -3000,8 +3090,14 @@ class _MessageBubble extends StatelessWidget {
     return Align(
       alignment: fromUser ? Alignment.centerRight : Alignment.centerLeft,
       child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 520),
-        child: Container(
+        constraints: const BoxConstraints(maxWidth: 560),
+        child: ChatBubbleRow(
+          isOwn: fromUser,
+          teammateVendor: teammateVendor,
+          teammateName: teammateName.isEmpty
+              ? message.senderAgentId
+              : teammateName,
+          child: Container(
           margin: const EdgeInsets.only(bottom: AppSpacing.sm),
           padding: const EdgeInsets.all(AppSpacing.md),
           decoration: BoxDecoration(
@@ -3031,6 +3127,7 @@ class _MessageBubble extends StatelessWidget {
               if (!fromUser && message.metaLine != null)
                 Text(message.metaLine!, style: theme.textTheme.labelMedium),
             ],
+          ),
           ),
         ),
       ),

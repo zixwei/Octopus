@@ -39,8 +39,8 @@ def fresh_db(tmp_path, monkeypatch):
             hash_key_map(
                 {
                     "agent-key-orch": {"agent_id": "orch", "tenant_id": "tenant-a"},
-                    "agent-key-worker": {
-                        "agent_id": "worker",
+                    "agent-key-worker-a": {
+                        "agent_id": "worker-a",
                         "tenant_id": "tenant-a",
                     },
                     "agent-key-helper": {
@@ -78,13 +78,13 @@ def _task_id(task):
 def _create_batch(client):
     # Batch creation validates assignees (unknown assignee -> 400), so
     # both agents must be registered + approved first.
-    _register_agent(client, "worker")
+    _register_agent(client, "worker-a")
     _register_agent(client, "helper")
     r = client.post(
         "/tasks/batch",
         json={
             "tasks": [
-                {"agent_id": "worker", "title": "a", "task_class": "REQUIRED"},
+                {"agent_id": "worker-a", "title": "a", "task_class": "REQUIRED"},
                 {"agent_id": "helper", "title": "b", "task_class": "REQUIRED"},
             ]
         },
@@ -253,10 +253,10 @@ def test_route_member_denied_other_group_and_audited(fresh_db):
 
 def test_route_single_task_denied_shared_path(fresh_db):
     client = fresh_db
-    _register_agent(client, "worker")
+    _register_agent(client, "worker-a")
     r = client.post(
         "/tasks",
-        json={"agent_id": "worker", "title": "t", "task_class": "REQUIRED"},
+        json={"agent_id": "worker-a", "title": "t", "task_class": "REQUIRED"},
         headers=_tenant_headers(),
     )
     assert r.status_code == 200, r.text
@@ -272,7 +272,7 @@ def test_route_single_task_denied_shared_path(fresh_db):
     assert decision["boundary"] == "fs"
 
 
-def _create_task(client, agent_id="worker"):
+def _create_task(client, agent_id="worker-a"):
     _register_agent(client, agent_id)
     r = client.post(
         "/tasks",
@@ -442,7 +442,7 @@ def test_read_unknown_artifact_404(fresh_db):
 
 def test_read_other_task_artifact_404(fresh_db):
     client = fresh_db
-    task1_id = _create_task(client, agent_id="worker")
+    task1_id = _create_task(client, agent_id="worker-a")
     # Use a different agent for the second task so _create_task does not
     # re-register the same agent.
     task2_id = _create_task(client, agent_id="helper")
@@ -521,7 +521,7 @@ def test_upload_completeness_then_read(fresh_db):
 
 def test_handover_artifact_still_readable(fresh_db):
     client = fresh_db
-    task_id = _create_task(client, agent_id="worker")
+    task_id = _create_task(client, agent_id="worker-a")
     data = b"handover payload"
     artifact_id = _upload_completed_artifact(client, task_id, data)
 

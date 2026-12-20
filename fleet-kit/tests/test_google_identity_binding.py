@@ -50,16 +50,16 @@ def fresh_db(tmp_path, monkeypatch):
     db.init_db()
     tenant_keys = hash_key_map({TENANT_KEY: TENANT, OTHER_KEY: OTHER_TENANT})
     agent_keys = hash_key_map({
-        WORKER_KEY: {"agent_id": "worker", "tenant_id": TENANT},
+        WORKER_KEY: {"agent_id": "worker-a", "tenant_id": TENANT},
         WORKER2_KEY: {"agent_id": "worker2", "tenant_id": TENANT},
     })
     monkeypatch.setenv("AI_FLEET_TENANT_API_KEYS", json.dumps(tenant_keys))
     monkeypatch.setenv("AI_FLEET_AGENT_API_KEYS", json.dumps(agent_keys))
     monkeypatch.setenv("AI_FLEET_OPERATOR_API_KEY", hash_key("gid-operator-key-plaintext"))
-    monkeypatch.setenv("AI_FLEET_TENANT_SEND_AS", json.dumps({TENANT: ["worker"]}))
+    monkeypatch.setenv("AI_FLEET_TENANT_SEND_AS", json.dumps({TENANT: ["worker-a"]}))
     monkeypatch.setenv(
         "AI_FLEET_TASK_DELEGATION",
-        json.dumps({TENANT: {"worker": ["worker"], "worker2": ["worker2"]}}),
+        json.dumps({TENANT: {"worker-a": ["worker-a"], "worker2": ["worker2"]}}),
     )
     monkeypatch.setattr(config, "SUBSCRIPTION_ENFORCE_UNRECORDED", False)
     yield
@@ -137,64 +137,64 @@ def _admitted(client, agent_id, account_ref):
 
 
 def test_bind_without_subscription_409_and_member_untouched(client):
-    _register(client, "worker")
-    r = _bind(client, "worker")
+    _register(client, "worker-a")
+    r = _bind(client, "worker-a")
     assert r.status_code == 409
     assert r.json()["detail"] == "subscription_missing"
-    assert db.get_agent("worker")["status"] == "Pending"
-    assert _get(client, "worker").json()["binding_status"] == "none"
+    assert db.get_agent("worker-a")["status"] == "Pending"
+    assert _get(client, "worker-a").json()["binding_status"] == "none"
 
 
 def test_bind_pending_declaration_409(client):
-    _register(client, "worker")
-    _attach(client, "worker", "acct-1")
-    r = _bind(client, "worker")
+    _register(client, "worker-a")
+    _attach(client, "worker-a", "acct-1")
+    r = _bind(client, "worker-a")
     assert r.status_code == 409 and r.json()["detail"] == "subscription_missing"
 
 
 def test_bind_expired_subscription_409(client):
-    _admitted(client, "worker", "acct-1")
+    _admitted(client, "worker-a", "acct-1")
     with db.connect() as conn:
         conn.execute(
             "UPDATE subscriptions SET expires_at = '2020-01-01T00:00:00Z' "
-            "WHERE tenant_id = ? AND agent_id = 'worker' AND status = 'valid'",
+            "WHERE tenant_id = ? AND agent_id = 'worker-a' AND status = 'valid'",
             (TENANT,),
         )
         conn.commit()
-    r = _bind(client, "worker")
+    r = _bind(client, "worker-a")
     assert r.status_code == 409 and r.json()["detail"] == "subscription_expired"
 
 
 def test_binding_does_not_admit_or_skip_owner_confirmation(client):
     """A verified, bound member is still Pending and approve still demands
     the owner confirmation: login is not an admission path."""
-    _register(client, "worker")
-    _attach(client, "worker", "acct-1")
-    assert _verify(client, "worker").status_code == 200
-    r = _bind(client, "worker")
+    _register(client, "worker-a")
+    _attach(client, "worker-a", "acct-1")
+    assert _verify(client, "worker-a").status_code == 200
+    r = _bind(client, "worker-a")
     assert r.status_code == 200, r.text
-    assert db.get_agent("worker")["status"] == "Pending"
-    r = client.post("/agents/worker/approve", json={}, headers=_h(TENANT_KEY))
+    assert db.get_agent("worker-a")["status"] == "Pending"
+    r = client.post("/agents/worker-a/approve", json={}, headers=_h(TENANT_KEY))
     assert r.status_code == 403 and r.json()["detail"] == "admission_not_confirmed"
 
 
 def test_unbound_member_is_admitted_and_works_as_before(client):
     """Owner never signed in ("skip, use locally"): admission and the
     member's agent key are exactly as before this change."""
-    agent = _admitted(client, "worker", "acct-1")
+    agent = _admitted(client, "worker-a", "acct-1")
     assert agent["status"] == "Active" and agent["subscription_status"] == "valid"
-    r = client.post("/tasks", json={"agent_id": "worker", "title": "t"},
+    r = client.post("/tasks", json={"agent_id": "worker-a", "title": "t"},
                     headers=_h(WORKER_KEY))
     assert r.status_code == 200, r.text
-    assert _get(client, "worker").json()["binding_status"] == "none"
+    assert _get(client, "worker-a").json()["binding_status"] == "none"
 
 
 # --- happy path, metadata only ---------------------------------------------
 
 
 def test_bind_ok_metadata_only_and_audited(client):
-    _admitted(client, "worker", "acct-1")
-    r = _bind(client, "worker")
+    _admitted(client, "worker-a", "acct-1")
+    r = _bind(client, "worker-a")
     assert r.status_code == 200, r.text
     body = r.json()
     assert body["created"] is True and body["binding_status"] == "bound"
@@ -202,7 +202,7 @@ def test_bind_ok_metadata_only_and_audited(client):
     assert binding["vendor"] == "google"
     assert binding["account_ref_hash"] == OWNER
     assert binding["status"] == "bound"
-    sub = db.get_subscription(TENANT, "worker")
+    sub = db.get_subscription(TENANT, "worker-a")
     assert binding["subscription_id"] == sub["subscription_id"]
     # Only metadata columns exist: nothing to put a token or email into.
     with db.connect() as conn:
@@ -212,17 +212,17 @@ def test_bind_ok_metadata_only_and_audited(client):
     # The raw Google sub is nowhere in the response.
     assert GOOGLE_SUB not in r.text
     assert "identity.bound" in _actions()
-    got = _get(client, "worker").json()
+    got = _get(client, "worker-a").json()
     assert got["binding_status"] == "bound"
     assert got["binding"]["binding_id"] == binding["binding_id"]
     # Member status unchanged by binding.
-    assert db.get_agent("worker")["status"] == "Active"
+    assert db.get_agent("worker-a")["status"] == "Active"
 
 
 def test_bind_is_idempotent_for_same_identity(client):
-    _admitted(client, "worker", "acct-1")
-    first = _bind(client, "worker").json()
-    r = _bind(client, "worker")
+    _admitted(client, "worker-a", "acct-1")
+    first = _bind(client, "worker-a").json()
+    r = _bind(client, "worker-a")
     assert r.status_code == 200
     assert r.json()["created"] is False
     assert r.json()["binding"]["binding_id"] == first["binding"]["binding_id"]
@@ -236,32 +236,32 @@ def test_bind_is_idempotent_for_same_identity(client):
 
 
 def test_second_identity_on_same_subscription_409(client):
-    _admitted(client, "worker", "acct-1")
-    assert _bind(client, "worker").status_code == 200
-    r = _bind(client, "worker", account_ref_hash=OTHER_OWNER)
+    _admitted(client, "worker-a", "acct-1")
+    assert _bind(client, "worker-a").status_code == 200
+    r = _bind(client, "worker-a", account_ref_hash=OTHER_OWNER)
     assert r.status_code == 409
     assert r.json()["detail"] == "identity_bound_to_other"
     # The response does not reveal who holds it.
     assert OWNER not in r.text
-    got = _get(client, "worker").json()
+    got = _get(client, "worker-a").json()
     assert got["binding"]["account_ref_hash"] == OWNER
 
 
 def test_one_identity_owns_several_members(client):
-    _admitted(client, "worker", "acct-1")
+    _admitted(client, "worker-a", "acct-1")
     _admitted(client, "worker2", "acct-2")
-    assert _bind(client, "worker").status_code == 200
+    assert _bind(client, "worker-a").status_code == 200
     assert _bind(client, "worker2").status_code == 200
     r = _list(client)
     assert r.status_code == 200
-    assert [b["agent_id"] for b in r.json()["bindings"]] == ["worker", "worker2"]
+    assert [b["agent_id"] for b in r.json()["bindings"]] == ["worker-a", "worker2"]
 
 
 def test_paid_subscription_claimed_once_hub_wide(client):
     """The same paid subscription cannot be in force in two tenants
     (existing #c98gun rule), so tenant-b's member cannot be bound to it."""
-    _admitted(client, "worker", "acct-shared")
-    assert _bind(client, "worker").status_code == 200
+    _admitted(client, "worker-a", "acct-shared")
+    assert _bind(client, "worker-a").status_code == 200
     _register(client, "intruder", key=OTHER_KEY)
     _attach(client, "intruder", "acct-shared", key=OTHER_KEY)
     r = _verify(client, "intruder", key=OTHER_KEY)
@@ -271,32 +271,32 @@ def test_paid_subscription_claimed_once_hub_wide(client):
 
 
 def test_bindings_are_tenant_isolated(client):
-    _admitted(client, "worker", "acct-1")
-    assert _bind(client, "worker").status_code == 200
+    _admitted(client, "worker-a", "acct-1")
+    assert _bind(client, "worker-a").status_code == 200
     assert _list(client, key=OTHER_KEY).json()["bindings"] == []
     # Another tenant cannot read or bind this tenant's member (404, no leak).
-    assert _get(client, "worker", key=OTHER_KEY).status_code == 404
-    assert _bind(client, "worker", key=OTHER_KEY).status_code == 404
+    assert _get(client, "worker-a", key=OTHER_KEY).status_code == 404
+    assert _bind(client, "worker-a", key=OTHER_KEY).status_code == 404
 
 
 # --- stale after the subscription changes ------------------------------------
 
 
 def test_renewal_makes_binding_stale_and_rebind_replaces_it(client):
-    _admitted(client, "worker", "acct-1")
-    old = _bind(client, "worker").json()["binding"]
-    _attach(client, "worker", "acct-1-renewed")
+    _admitted(client, "worker-a", "acct-1")
+    old = _bind(client, "worker-a").json()["binding"]
+    _attach(client, "worker-a", "acct-1-renewed")
     # Pending renewal: the old row is still the effective one.
-    assert _get(client, "worker").json()["binding_status"] == "bound"
-    assert _verify(client, "worker").status_code == 200
-    got = _get(client, "worker").json()
+    assert _get(client, "worker-a").json()["binding_status"] == "bound"
+    assert _verify(client, "worker-a").status_code == 200
+    got = _get(client, "worker-a").json()
     assert got["binding_status"] == "stale"
     assert _list(client).json()["bindings"] == []
-    r = _bind(client, "worker")
+    r = _bind(client, "worker-a")
     assert r.status_code == 200 and r.json()["created"] is True
     new = r.json()["binding"]
     assert new["subscription_id"] != old["subscription_id"]
-    assert _get(client, "worker").json()["binding_status"] == "bound"
+    assert _get(client, "worker-a").json()["binding_status"] == "bound"
     with db.connect() as conn:
         rows = conn.execute(
             "SELECT status FROM identity_bindings ORDER BY created_at, rowid"
@@ -308,14 +308,14 @@ def test_renewal_makes_binding_stale_and_rebind_replaces_it(client):
 
 
 def test_revoke_makes_binding_stale_member_suspended_as_before(client):
-    _admitted(client, "worker", "acct-1")
-    assert _bind(client, "worker").status_code == 200
-    r = client.post("/agents/worker/subscription/revoke", json={"notes": "refund"},
+    _admitted(client, "worker-a", "acct-1")
+    assert _bind(client, "worker-a").status_code == 200
+    r = client.post("/agents/worker-a/subscription/revoke", json={"notes": "refund"},
                     headers=_h(TENANT_KEY))
     assert r.status_code == 200
     assert r.json()["agent_suspended"] is True
-    assert _get(client, "worker").json()["binding_status"] == "stale"
-    r = _bind(client, "worker")
+    assert _get(client, "worker-a").json()["binding_status"] == "stale"
+    r = _bind(client, "worker-a")
     assert r.status_code == 409 and r.json()["detail"] == "subscription_missing"
 
 
@@ -323,18 +323,18 @@ def test_revoke_makes_binding_stale_member_suspended_as_before(client):
 
 
 def test_release_then_release_again(client):
-    _admitted(client, "worker", "acct-1")
-    assert _bind(client, "worker").status_code == 200
-    r = client.post("/agents/worker/identity/release", headers=_h(TENANT_KEY))
+    _admitted(client, "worker-a", "acct-1")
+    assert _bind(client, "worker-a").status_code == 200
+    r = client.post("/agents/worker-a/identity/release", headers=_h(TENANT_KEY))
     assert r.status_code == 200 and r.json()["released"] == 1
-    got = _get(client, "worker").json()
+    got = _get(client, "worker-a").json()
     assert got["binding"] is None and got["binding_status"] == "none"
-    assert db.get_agent("worker")["status"] == "Active"
+    assert db.get_agent("worker-a")["status"] == "Active"
     assert "identity.released" in _actions()
-    r = client.post("/agents/worker/identity/release", headers=_h(TENANT_KEY))
+    r = client.post("/agents/worker-a/identity/release", headers=_h(TENANT_KEY))
     assert r.status_code == 409 and r.json()["detail"] == "identity_not_bound"
     # After release another identity may take the subscription.
-    assert _bind(client, "worker", account_ref_hash=OTHER_OWNER).status_code == 200
+    assert _bind(client, "worker-a", account_ref_hash=OTHER_OWNER).status_code == 200
 
 
 # --- input and credential checks --------------------------------------------
@@ -349,8 +349,8 @@ def test_release_then_release_again(client):
     ("google", GOOGLE_SUB, "account_ref_hash must be 64 lowercase hex"),
 ])
 def test_bind_rejects_bad_input(client, vendor, ref, detail):
-    _admitted(client, "worker", "acct-1")
-    r = _bind(client, "worker", account_ref_hash=ref, vendor=vendor)
+    _admitted(client, "worker-a", "acct-1")
+    r = _bind(client, "worker-a", account_ref_hash=ref, vendor=vendor)
     assert r.status_code == 400
     assert r.json()["detail"] == detail
 
@@ -363,19 +363,19 @@ def test_unknown_member_404(client):
 
 
 def test_agent_key_cannot_bind_or_release_but_can_read_self(client):
-    _admitted(client, "worker", "acct-1")
+    _admitted(client, "worker-a", "acct-1")
     _admitted(client, "worker2", "acct-2")
-    assert _bind(client, "worker", key=WORKER_KEY).status_code == 403
-    r = client.post("/agents/worker/identity/release", headers=_h(WORKER_KEY))
+    assert _bind(client, "worker-a", key=WORKER_KEY).status_code == 403
+    r = client.post("/agents/worker-a/identity/release", headers=_h(WORKER_KEY))
     assert r.status_code == 403
     assert _list(client, key=WORKER_KEY).status_code == 403
-    assert _get(client, "worker", key=WORKER_KEY).status_code == 200
+    assert _get(client, "worker-a", key=WORKER_KEY).status_code == 200
     assert _get(client, "worker2", key=WORKER_KEY).status_code == 403
 
 
 def test_no_credential_401(client):
-    _admitted(client, "worker", "acct-1")
-    r = client.post("/agents/worker/identity",
+    _admitted(client, "worker-a", "acct-1")
+    r = client.post("/agents/worker-a/identity",
                     json={"vendor": "google", "account_ref_hash": OWNER})
     assert r.status_code == 401
 
@@ -387,13 +387,13 @@ def test_concurrent_binds_one_winner(client):
     """Several identities racing for one subscription: exactly one binds,
     the others get identity_conflict (BEGIN IMMEDIATE + partial unique
     index), and there is one bound row."""
-    _admitted(client, "worker", "acct-1")
+    _admitted(client, "worker-a", "acct-1")
     owners = [hashlib.sha256(f"sub-{i}".encode()).hexdigest() for i in range(6)]
     outcomes = []
     lock = threading.Lock()
 
     def run(owner):
-        outcome, _row, _rel = db.bind_login_identity(TENANT, "worker", "google", owner)
+        outcome, _row, _rel = db.bind_login_identity(TENANT, "worker-a", "google", owner)
         with lock:
             outcomes.append(outcome)
 

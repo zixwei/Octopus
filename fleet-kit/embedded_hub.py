@@ -554,6 +554,8 @@ def main(argv=None) -> int:
         port=port,
         access_log=False,
         timeout_graceful_shutdown=3,
+        # client idleTimeout 60s < server keep-alive 75s
+        timeout_keep_alive=75,
     )
     server = uvicorn.Server(config)
     stopper.server = server

@@ -23,13 +23,15 @@ def request_approval(tenant_id, operation, target, requested_by, reason="",
     request body): the one agent allowed to decide a workflow review."""
     approval_id = uuid.uuid4().hex
     created_at = now_iso()
+    # F6r: reason excerpts caller text; a lone surrogate in it must
+    # degrade, not crash the sqlite insert into HTTP 500.
     db.insert_approval(
         approval_id,
         tenant_id,
-        operation,
-        target,
-        requested_by,
-        reason,
+        mcp_policy.clean_surrogates(operation),
+        mcp_policy.clean_surrogates(target),
+        mcp_policy.clean_surrogates(requested_by),
+        mcp_policy.clean_surrogates(reason),
         "pending",
         created_at,
         reviewer_agent_id=reviewer_agent_id,
@@ -41,8 +43,13 @@ def get_approval(approval_id, tenant_id=None):
     return db.get_approval(approval_id, tenant_id=tenant_id)
 
 
-def list_approvals(tenant_id=None):
-    return db.list_approvals(tenant_id=tenant_id)
+def list_approvals(tenant_id=None, status=None, limit=None, offset=0):
+    return db.list_approvals(tenant_id=tenant_id, status=status,
+                             limit=limit, offset=offset)
+
+
+def approval_counts(tenant_id):
+    return db.approval_counts(tenant_id)
 
 
 def decide_approval(tenant_id, approval_id, granted, decided_by, reason=""):
@@ -63,9 +70,9 @@ def decide_approval(tenant_id, approval_id, granted, decided_by, reason=""):
     db.set_approval_decision(
         approval_id,
         status,
-        decided_by,
+        mcp_policy.clean_surrogates(decided_by),
         now_iso(),
-        reason,
+        mcp_policy.clean_surrogates(reason),
         tenant_id=tenant_id,
     )
     return get_approval(approval_id, tenant_id=tenant_id)
@@ -80,6 +87,76 @@ def unconsume_approval(approval_id):
     (policy_gate.refund_no_effect_confirm). Handler failures never
     refund: the grant stays spent."""
     return db.unconsume_approval(approval_id)
+
+
+# --- Standing "always allow" grants ---
+#
+# A tenant admin may pre-authorize a specific requester for a specific
+# routine CONFIRM operation, so repeated calls stop requiring a human
+# click per effect. Eligibility is deliberately narrow: only the
+# messaging/status operations, never action cards, budget changes,
+# workflow steps, or anything on the DENY blacklist (spend/delete).
+
+ALWAYS_ALLOW_OPERATIONS = frozenset({
+    "rest.send_task",
+    "rest.send_message",
+    "rest.group_send",
+    "rest.post_blackboard",
+    "rest.update_task_status",
+    "mcp.send_task",
+    "mcp.send_message",
+    "mcp.group_send",
+    "mcp.post_blackboard",
+    "mcp.update_task_status",
+})
+
+
+def always_allow_eligible(operation) -> bool:
+    """True when an operation may carry a standing grant: a normalized
+    always-allow operation that is not on the DENY blacklist."""
+    normalized = mcp_policy.normalize_operation(operation)
+    return (normalized in ALWAYS_ALLOW_OPERATIONS
+            and not mcp_policy.is_blacklisted(normalized))
+
+
+def create_standing_grant(tenant_id, requested_by, operation, created_by):
+    if not always_allow_eligible(operation):
+        raise ValueError("operation_not_always_allow_eligible")
+    if not isinstance(requested_by, str) or not requested_by.strip():
+        # Malformed requester fails closed with ValueError, never a
+        # NOT NULL crash at the storage layer (M4/M8).
+        raise ValueError("requested_by_required")
+    return db.insert_approval_grant(
+        uuid.uuid4().hex,
+        tenant_id,
+        mcp_policy.clean_surrogates(requested_by),
+        mcp_policy.normalize_operation(operation),
+        mcp_policy.clean_surrogates(created_by),
+        now_iso(),
+    )
+
+
+def list_standing_grants(tenant_id):
+    return db.list_approval_grants(tenant_id)
+
+
+def revoke_standing_grant(tenant_id, grant_id) -> bool:
+    return db.delete_approval_grant(grant_id, tenant_id)
+
+
+def standing_grant_for(tenant_id, requested_by, operation):
+    """The standing grant matching this exact requester+operation, or
+    None. Ineligible operations never match, even if a row exists."""
+    if not always_allow_eligible(operation):
+        return None
+    if not isinstance(requested_by, str) or not requested_by:
+        return None
+    # M8: clean symmetrically with create (which stores cleaned), so a
+    # surrogate-bearing requester matches its own grant instead of
+    # silently never matching.
+    return db.get_approval_grant(
+        tenant_id, mcp_policy.clean_surrogates(requested_by),
+        mcp_policy.normalize_operation(operation))
 
 
 # --- P0 action cards (octopus.fleet) ride on this approval flow ---
@@ -143,3 +220,28 @@ def card_for_approval(row):
     if link is None or link["tenant_id"] != row["tenant_id"]:
         return None
     return link["card_id"]
+
+
+# --- Internal-messaging backlog void ---
+# Owner decision 2026-12-19: internal agent communication never needs
+# human approval. Approvals requested before that exemption landed
+# (rest.send_message / rest.group_send urgent variants) are stale:
+# the message already landed at normal level, so granting now would
+# authorize nothing useful and denying one by one is pure toil
+# (2647 pending rows on 2026-12-20). Void them in bulk at startup;
+# only these internal messaging operations, only while pending.
+INTERNAL_MESSAGING_OPERATIONS = frozenset({
+    "rest.send_message", "mcp.send_message",
+    "rest.group_send", "mcp.group_send",
+    "rest.send_task", "mcp.send_task",
+})
+
+
+def void_pending_internal_messaging() -> int:
+    """Deny every still-pending internal-messaging approval; returns
+    the number voided. Idempotent: a second run voids zero."""
+    return db.void_pending_approvals(
+        sorted(INTERNAL_MESSAGING_OPERATIONS),
+        decided_by="system:internal-messaging-void",
+        decided_at=now_iso(),
+    )

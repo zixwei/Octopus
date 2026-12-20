@@ -32,9 +32,17 @@ def hub(tmp_path, monkeypatch):
     from app.main import app
     with TestClient(app) as client:
         for aid in ("console", "muse", "wuse"):
-            r = client.post("/agents", headers=ADMIN, json={
-                "agent_id": aid, "name": aid, "endpoint": f"http://{aid}"})
-            assert r.status_code == 200, r.text
+            if aid == "console":
+                # Reserved system sender (PR310 F1r): seeded directly,
+                # POST /agents refuses reserved ids.
+                from app.messaging import now_iso
+                storage.insert_agent(aid, "tenant-a", aid,
+                                     f"http://{aid}", [], "Pending",
+                                     now_iso())
+            else:
+                r = client.post("/agents", headers=ADMIN, json={
+                    "agent_id": aid, "name": aid, "endpoint": f"http://{aid}"})
+                assert r.status_code == 200, r.text
             admit_agent(client, "tkey-a", aid, account_ref=f"tier-{aid}")
         yield client
 
@@ -66,18 +74,21 @@ def test_classify_tiers(monkeypatch):
                                known=True)[0] == "allow"
     assert mcp_policy.classify("send_task", {"level": "normal"},
                                read_only=False, known=True)[0] == "allow"
-    tier, op, target = mcp_policy.classify(
+    # Owner 2026-12-19: urgent dispatch is internal communication,
+    # never approval-gated.
+    assert mcp_policy.classify(
         "send_task", {"level": "urgent", "agent_id": "wuse",
                       "title": "x"},
+        read_only=False, known=True)[0] == "allow"
+    assert mcp_policy.classify(
+        "group_send", {"text": "@wuse hi", "mentions": ["wuse"]},
+        read_only=False, known=True, caller_agent="muse")[0] == "allow"
+    # Cancelling a task stays CONFIRM, target binds exact payload.
+    tier, op, target = mcp_policy.classify(
+        "update_task_status", {"task_id": "t1", "status": "cancelled"},
         read_only=False, known=True)
-    assert (tier, op) == ("confirm", "mcp.send_task")
-    # Target binds the exact payload (full SHA-256), not just the agent.
-    assert target.startswith("task:") and len(target) == len("task:") + 64
-    _, _, other = mcp_policy.classify(
-        "send_task", {"level": "urgent", "agent_id": "wuse",
-                      "title": "swapped"},
-        read_only=False, known=True)
-    assert other != target
+    assert (tier, op) == ("confirm", "mcp.update_task_status")
+    assert len(target.split(":")[-1]) == 64
     assert mcp_policy.classify("delete_account", {}, read_only=False,
                                known=False)[0] == "deny"
     monkeypatch.setenv("OCTOPUS_MCP_EMERGENCY_STOP", "1")
@@ -89,45 +100,10 @@ def test_classify_tiers(monkeypatch):
 
 # --- end to end through /mcp -------------------------------------------
 
-def test_confirm_urgent_dispatch_needs_granted_single_use_approval(hub):
+def test_urgent_dispatch_needs_no_approval(hub):
     err, payload = _call(hub, "send_task", {
         "agent_id": "wuse", "title": "urgent thing", "level": "urgent"})
-    assert err is True
-    assert payload["error"] == "approval_required"
-    assert payload["tier"] == "confirm"
-    approval_id = payload["approval_id"]
-    # Nothing was dispatched while pending, and a retry reuses the
-    # same pending approval instead of flooding the table.
-    err2, payload2 = _call(hub, "send_task", {
-        "agent_id": "wuse", "title": "urgent thing", "level": "urgent"})
-    assert err2 is True and payload2["approval_id"] == approval_id
-    # Agent cannot approve its own request; tenant (human) can.
-    assert hub.post(f"/approvals/{approval_id}/approve",
-                    headers=MUSE_REST, json={}).status_code == 403
-    r = hub.post(f"/approvals/{approval_id}/approve", headers=ADMIN, json={})
-    assert r.status_code == 200, r.text
-    err3, payload3 = _call(hub, "send_task", {
-        "agent_id": "wuse", "title": "urgent thing", "level": "urgent",
-        "approval_id": approval_id})
-    assert err3 is False, payload3
-    # Single use: replaying the spent approval is refused.
-    err4, payload4 = _call(hub, "send_task", {
-        "agent_id": "wuse", "title": "again", "level": "urgent",
-        "approval_id": approval_id})
-    assert err4 is True and payload4["error"] == "approval_required"
-    assert payload4["approval_id"] != approval_id
-
-
-def test_confirm_approval_is_bound_to_target(hub):
-    _, payload = _call(hub, "send_task", {
-        "agent_id": "wuse", "title": "x", "level": "urgent"})
-    approval_id = payload["approval_id"]
-    hub.post(f"/approvals/{approval_id}/approve", headers=ADMIN, json={})
-    # Grant was for wuse; spending it on another agent must not execute.
-    err, payload2 = _call(hub, "send_task", {
-        "agent_id": "muse", "title": "x", "level": "urgent",
-        "approval_id": approval_id})
-    assert err is True and payload2["error"] == "approval_required"
+    assert err is False, payload
 
 
 def test_allow_normal_dispatch_unchanged(hub):
@@ -163,7 +139,7 @@ def test_tools_list_advertises_tier(hub):
     tiers = {t["name"]: t["_meta"]["octopus/approvalTier"]
              for t in r.json()["result"]["tools"]}
     assert tiers["get_task"] == "allow"
-    assert tiers["send_task"] == "confirm"
+    assert tiers["send_task"] == "allow"
     assert tiers["update_task_status"] == "confirm"
     assert tiers["post_blackboard"] == "confirm"
-    assert tiers["group_send"] == "confirm"
+    assert tiers["group_send"] == "allow"

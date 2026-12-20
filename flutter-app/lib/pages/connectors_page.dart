@@ -75,6 +75,7 @@ class _ConnectorsPageState extends ConsumerState<ConnectorsPage> {
   }
 
   void _scheduleRefresh() {
+    ref.read(apiClientProvider).invalidateGetCache();
     _refreshDebounce?.cancel();
     _refreshDebounce = Timer(const Duration(milliseconds: 300), () {
       if (!mounted) return;
@@ -111,7 +112,7 @@ class _ConnectorsPageState extends ConsumerState<ConnectorsPage> {
     if (error is ApiException) {
       return error.message;
     }
-    return tr('加载连接器列表失败, 请重试');
+    return tr('加载工具列表失败, 请重试');
   }
 
   Future<bool> _confirm(String title, String content) async {
@@ -139,8 +140,8 @@ class _ConnectorsPageState extends ConsumerState<ConnectorsPage> {
 
   Future<void> _enable(Connector connector) async {
     final bool confirmed = await _confirm(
-      tr('启用连接器'),
-      trf('确认启用连接器「{0}」({1}) 吗?', <Object?>[connector.vendor, connector.connectorId]),
+      tr('启用工具'),
+      trf('确认启用工具「{0}」({1}) 吗?', <Object?>[connector.vendor, connector.connectorId]),
     );
     if (!confirmed) return;
     await _runAction(connector.connectorId, () async {
@@ -151,8 +152,8 @@ class _ConnectorsPageState extends ConsumerState<ConnectorsPage> {
 
   Future<void> _disable(Connector connector) async {
     final bool confirmed = await _confirm(
-      tr('停用连接器'),
-      trf('确认停用连接器「{0}」({1}) 吗?', <Object?>[connector.vendor, connector.connectorId]),
+      tr('停用工具'),
+      trf('确认停用工具「{0}」({1}) 吗?', <Object?>[connector.vendor, connector.connectorId]),
     );
     if (!confirmed) return;
     await _runAction(connector.connectorId, () async {
@@ -213,7 +214,7 @@ class _ConnectorsPageState extends ConsumerState<ConnectorsPage> {
               padding: const EdgeInsets.fromLTRB(
                   AppSpacing.lg, AppSpacing.lg, AppSpacing.lg, AppSpacing.md),
               child: PageHeader(
-                title: tr('连接器'),
+                title: tr('工具'),
                 titleTrailing: _fallbackPolling
                     ? Text(tr('离线-轮询中'),
                         style: Theme.of(context).textTheme.labelMedium)
@@ -222,7 +223,7 @@ class _ConnectorsPageState extends ConsumerState<ConnectorsPage> {
                   FilledButton.icon(
                     onPressed: _openCreateDialog,
                     icon: const Icon(Icons.add),
-                    label: Text(tr('新建连接器')),
+                    label: Text(tr('新建工具')),
                   ),
                 ],
               ),
@@ -262,7 +263,7 @@ class _ConnectorsPageState extends ConsumerState<ConnectorsPage> {
         children: <Widget>[
           const ThirdPartyConnectorsSection(),
           const SizedBox(height: 16),
-          Text(tr('Hub 连接器'), style: Theme.of(context).textTheme.titleSmall),
+          Text(tr('Hub 工具'), style: Theme.of(context).textTheme.titleSmall),
           const SizedBox(height: 12),
           _buildHubConnectors(context),
         ],
@@ -298,7 +299,7 @@ class _ConnectorsPageState extends ConsumerState<ConnectorsPage> {
     }
     if (_connectors.isEmpty) {
       return Center(
-        child: EmptyState(icon: Icons.hub_outlined, title: tr('暂无连接器'), hint: tr('添加连接器后, agent 就能用第三方应用')),
+        child: EmptyState(icon: Icons.hub_outlined, title: tr('暂无工具'), hint: tr('添加工具后, 队员就能用第三方应用; 工具不会回复, 只能被队员调用')),
       );
     }
     return Column(
@@ -401,7 +402,7 @@ class _ConnectorCard extends StatelessWidget {
                   const SizedBox(height: 8),
                   _DetailRow(label: tr('SDK 版本'), value: connector.sdkVersion),
                   const SizedBox(height: 8),
-                  _DetailRow(label: tr('连接器版本'), value: connector.connectorVersion),
+                  _DetailRow(label: tr('工具版本'), value: connector.connectorVersion),
                   const SizedBox(height: 8),
                   _DetailRow(label: tr('认证方式'), value: connector.authMethod),
                   const SizedBox(height: 8),
@@ -560,7 +561,7 @@ class _CreateConnectorDialogState extends State<_CreateConnectorDialog> {
   @override
   Widget build(BuildContext context) {
     return AlertDialog(
-      title: Text(tr('新建连接器')),
+      title: Text(tr('新建工具')),
       content: SizedBox(
         width: 420,
         child: Form(
@@ -573,7 +574,7 @@ class _CreateConnectorDialogState extends State<_CreateConnectorDialog> {
                   controller: _connectorIdController,
                   decoration: InputDecoration(
                     labelText: tr('名称 *'),
-                    hintText: tr('给连接器起个名字, 如 my-connector'),
+                    hintText: tr('给工具起个名字, 如 my-tool'),
                   ),
                   validator: _requiredValidator,
                 ),
@@ -629,7 +630,7 @@ class _CreateConnectorDialogState extends State<_CreateConnectorDialog> {
                     TextFormField(
                       controller: _connectorVersionController,
                       decoration: InputDecoration(
-                        labelText: tr('连接器版本'),
+                        labelText: tr('工具版本'),
                         hintText: tr('不填默认 0.1.0'),
                       ),
                     ),

@@ -38,8 +38,8 @@ def fresh_db(tmp_path, monkeypatch):
             hash_key_map(
                 {
                     "agent-key-orch": {"agent_id": "orch", "tenant_id": "tenant-a"},
-                    "agent-key-worker": {
-                        "agent_id": "worker",
+                    "agent-key-worker-a": {
+                        "agent_id": "worker-a",
                         "tenant_id": "tenant-a",
                     },
                     "agent-key-helper": {
@@ -70,7 +70,7 @@ def _register_agent(client, agent_id):
     admit_agent(client, "key-a", agent_id, account_ref=f"test-subscription-{agent_id}")
 
 
-def _create_task(client, agent_id="worker", title="Source task",
+def _create_task(client, agent_id="worker-a", title="Source task",
                  task_class="REQUIRED"):
     r = client.post(
         "/tasks",
@@ -152,14 +152,14 @@ def _upload_uploading_artifact(client, task_id, data):
 
 
 def _completed_source_with_artifacts(client, n=2):
-    _register_agent(client, "worker")
+    _register_agent(client, "worker-a")
     _register_agent(client, "helper")
-    source = _create_task(client, agent_id="worker", title="Source task")
+    source = _create_task(client, agent_id="worker-a", title="Source task")
     arts = [
         _upload_completed_artifact(client, source["task_id"], f"payload-{i}".encode())
         for i in range(n)
     ]
-    _complete_task(client, source["task_id"], "worker")
+    _complete_task(client, source["task_id"], "worker-a")
     return source, arts
 
 
@@ -197,12 +197,12 @@ def test_relay_happy_path(fresh_db):
 
 def test_relay_does_not_carry_uploading_artifact(fresh_db):
     client = fresh_db
-    _register_agent(client, "worker")
+    _register_agent(client, "worker-a")
     _register_agent(client, "helper")
-    source = _create_task(client, agent_id="worker", title="Source task")
+    source = _create_task(client, agent_id="worker-a", title="Source task")
     done = _upload_completed_artifact(client, source["task_id"], b"done")
     _upload_uploading_artifact(client, source["task_id"], b"partial")
-    _complete_task(client, source["task_id"], "worker")
+    _complete_task(client, source["task_id"], "worker-a")
     r = client.post(
         f"/tasks/{source['task_id']}/relay",
         json={"agent_id": "helper"},
@@ -217,10 +217,10 @@ def test_relay_does_not_carry_uploading_artifact(fresh_db):
 
 def test_relay_working_source_returns_400_and_creates_nothing(fresh_db):
     client = fresh_db
-    _register_agent(client, "worker")
+    _register_agent(client, "worker-a")
     _register_agent(client, "helper")
-    source = _create_task(client, agent_id="worker", title="Source task")
-    _set_status(client, source["task_id"], "working", "worker")
+    source = _create_task(client, agent_id="worker-a", title="Source task")
+    _set_status(client, source["task_id"], "working", "worker-a")
     r = client.post(
         f"/tasks/{source['task_id']}/relay",
         json={"agent_id": "helper"},
@@ -232,9 +232,9 @@ def test_relay_working_source_returns_400_and_creates_nothing(fresh_db):
 
 def test_relay_submitted_source_returns_400_and_creates_nothing(fresh_db):
     client = fresh_db
-    _register_agent(client, "worker")
+    _register_agent(client, "worker-a")
     _register_agent(client, "helper")
-    source = _create_task(client, agent_id="worker", title="Source task")
+    source = _create_task(client, agent_id="worker-a", title="Source task")
     r = client.post(
         f"/tasks/{source['task_id']}/relay",
         json={"agent_id": "helper"},
@@ -272,13 +272,13 @@ def test_relay_agent_can_dispatch_off_returns_403(fresh_db):
     # #qsbm6z: same-tenant relay is allowed by default; the owner's
     # can_dispatch switch is the gate (old whitelist superseded).
     _register_agent(client, "orch")
-    _register_agent(client, "worker")
+    _register_agent(client, "worker-a")
     _register_agent(client, "helper")
     r = client.patch("/agents/orch", headers=_tenant_headers(),
                      json={"can_dispatch": False})
     assert r.status_code == 200, r.text
-    source = _create_task(client, agent_id="worker", title="Source task")
-    _complete_task(client, source["task_id"], "worker")
+    source = _create_task(client, agent_id="worker-a", title="Source task")
+    _complete_task(client, source["task_id"], "worker-a")
     r = client.post(
         f"/tasks/{source['task_id']}/relay",
         json={"agent_id": "helper"},
@@ -327,7 +327,7 @@ def test_relay_chain_carries_only_immediate_source_artifacts(fresh_db):
     _complete_task(client, f1["task_id"], "helper")
     r = client.post(
         f"/tasks/{f1['task_id']}/relay",
-        json={"agent_id": "worker"},
+        json={"agent_id": "worker-a"},
         headers=_tenant_headers(),
     )
     assert r.status_code == 200, r.text
@@ -343,12 +343,12 @@ def test_relay_chain_carries_only_immediate_source_artifacts(fresh_db):
 
 def test_relay_title_and_task_class_defaults(fresh_db):
     client = fresh_db
-    _register_agent(client, "worker")
+    _register_agent(client, "worker-a")
     _register_agent(client, "helper")
     source = _create_task(
-        client, agent_id="worker", title="Original", task_class="REQUIRED"
+        client, agent_id="worker-a", title="Original", task_class="REQUIRED"
     )
-    _complete_task(client, source["task_id"], "worker")
+    _complete_task(client, source["task_id"], "worker-a")
     r = client.post(
         f"/tasks/{source['task_id']}/relay",
         json={"agent_id": "helper"},
@@ -362,15 +362,15 @@ def test_relay_title_and_task_class_defaults(fresh_db):
 
 def test_single_and_batch_create_relayed_from_none(fresh_db):
     client = fresh_db
-    _register_agent(client, "worker")
+    _register_agent(client, "worker-a")
     _register_agent(client, "helper")
-    single = _create_task(client, agent_id="worker", title="Single")
+    single = _create_task(client, agent_id="worker-a", title="Single")
     assert single["relayed_from_task_id"] is None
     # Real batch shape (S1C10): {"tasks": [TaskIn, ...]} -> {"group_id", "tasks"}.
     r = client.post(
         "/tasks/batch",
         json={"tasks": [
-            {"agent_id": "worker", "title": "Batch 1", "task_class": "REQUIRED"},
+            {"agent_id": "worker-a", "title": "Batch 1", "task_class": "REQUIRED"},
             {"agent_id": "helper", "title": "Batch 2", "task_class": "REQUIRED"},
         ]},
         headers=_tenant_headers(),

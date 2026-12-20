@@ -39,7 +39,7 @@ ROOT = Path(__file__).resolve().parent.parent
 
 OPERATOR_KEY = "op-key-0123456789abcdef-xyz"
 TENANT_KEYS = {"key-a": "tenant-a", "key-b": "tenant-b"}
-AGENT_KEYS = {"key-worker": {"agent_id": "worker", "tenant_id": "tenant-a"}}
+AGENT_KEYS = {"key-worker": {"agent_id": "worker-a", "tenant_id": "tenant-a"}}
 ADMIN = {"X-API-Key": "key-a"}
 ADMIN_B = {"X-API-Key": "key-b"}
 WORKER = {"X-API-Key": "key-worker"}
@@ -271,9 +271,9 @@ def client(fresh_db, clock):
     from app.main import app
 
     c = TestClient(app)
-    r = c.post("/agents", json={"agent_id": "worker", "name": "w", "endpoint": "http://w"}, headers=ADMIN)
+    r = c.post("/agents", json={"agent_id": "worker-a", "name": "w", "endpoint": "http://w"}, headers=ADMIN)
     assert r.status_code == 200, r.text
-    admit_agent(c, "key-a", "worker")
+    admit_agent(c, "key-a", "worker-a")
     return c
 
 
@@ -305,12 +305,12 @@ def test_hashed_config_starts(fresh_db):
 
 
 def test_suspended_agent_key_rejected_and_success_resets_backoff(client):
-    assert client.post("/agents/worker/suspend", headers=ADMIN).status_code == 200
+    assert client.post("/agents/worker-a/suspend", headers=ADMIN).status_code == 200
     for _ in range(4):
         assert client.get("/tasks", headers=WORKER).status_code == 401
-    admit_agent(client, "key-a", "worker")
+    admit_agent(client, "key-a", "worker-a")
     assert client.get("/tasks", headers=WORKER).status_code == 200  # resets the count
-    assert client.post("/agents/worker/suspend", headers=ADMIN).status_code == 200
+    assert client.post("/agents/worker-a/suspend", headers=ADMIN).status_code == 200
     for _ in range(5):
         assert client.get("/tasks", headers=WORKER).status_code == 401
     assert client.get("/tasks", headers=WORKER).status_code == 429
@@ -389,7 +389,7 @@ def test_case_only_duplicate_hash_refused_at_startup(fresh_db, monkeypatch, var)
             var,
             json.dumps(
                 {
-                    lower: {"agent_id": "worker", "tenant_id": "tenant-a"},
+                    lower: {"agent_id": "worker-a", "tenant_id": "tenant-a"},
                     upper: {"agent_id": "other", "tenant_id": "tenant-b"},
                 }
             ),
@@ -506,7 +506,7 @@ def test_plaintext_key_config_refused_at_startup(fresh_db, monkeypatch, var):
     if var == "AI_FLEET_TENANT_API_KEYS":
         monkeypatch.setenv(var, json.dumps({PLAINTEXT_SECRET: "tenant-a"}))
     elif var == "AI_FLEET_AGENT_API_KEYS":
-        monkeypatch.setenv(var, json.dumps({PLAINTEXT_SECRET: {"agent_id": "worker", "tenant_id": "tenant-a"}}))
+        monkeypatch.setenv(var, json.dumps({PLAINTEXT_SECRET: {"agent_id": "worker-a", "tenant_id": "tenant-a"}}))
     elif var == "AI_FLEET_API_KEY":
         monkeypatch.setattr(config, "API_KEY", PLAINTEXT_SECRET)  # frozen at import
     else:
@@ -700,9 +700,9 @@ def test_demo_keys_are_fresh_random_and_hub_accepts_them(fresh_db, monkeypatch):
     assert identity.validate_key_config() == []
     c = TestClient(app)
     tenant = {"X-API-Key": first["FLEET_API_KEY"]}
-    r = c.post("/agents", json={"agent_id": "orchestrator", "name": "o", "endpoint": "http://o"}, headers=tenant)
+    r = c.post("/agents", json={"agent_id": "orchestrator-a", "name": "o", "endpoint": "http://o"}, headers=tenant)
     assert r.status_code == 200 and r.json()["tenant_id"] == "demo-tenant"
-    admit_agent(c, first["FLEET_API_KEY"], "orchestrator")
+    admit_agent(c, first["FLEET_API_KEY"], "orchestrator-a")
     assert c.get("/tasks", headers={"X-API-Key": first["FLEET_AGENT_A_KEY"]}).status_code == 200
     assert c.get("/agents", headers={"X-API-Key": first["FLEET_OTHER_TENANT_KEY"]}).json() == []
 

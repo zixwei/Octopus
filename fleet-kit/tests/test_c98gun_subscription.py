@@ -40,16 +40,16 @@ def fresh_db(tmp_path, monkeypatch):
     db.init_db()
     tenant_keys = hash_key_map({TENANT_KEY: TENANT, DEMO_KEY: DEMO_TENANT})
     agent_keys = hash_key_map({
-        WORKER_KEY: {"agent_id": "worker", "tenant_id": TENANT},
+        WORKER_KEY: {"agent_id": "worker-a", "tenant_id": TENANT},
         WORKER2_KEY: {"agent_id": "worker2", "tenant_id": TENANT},
     })
     monkeypatch.setenv("AI_FLEET_TENANT_API_KEYS", json.dumps(tenant_keys))
     monkeypatch.setenv("AI_FLEET_AGENT_API_KEYS", json.dumps(agent_keys))
     monkeypatch.setenv("AI_FLEET_OPERATOR_API_KEY", hash_key(OPERATOR_KEY))
-    monkeypatch.setenv("AI_FLEET_TENANT_SEND_AS", json.dumps({TENANT: ["worker"]}))
+    monkeypatch.setenv("AI_FLEET_TENANT_SEND_AS", json.dumps({TENANT: ["worker-a"]}))
     monkeypatch.setenv(
         "AI_FLEET_TASK_DELEGATION",
-        json.dumps({TENANT: {"worker": ["worker"], "worker2": ["worker2"]}}),
+        json.dumps({TENANT: {"worker-a": ["worker-a"], "worker2": ["worker2"]}}),
     )
     monkeypatch.setattr(config, "SUBSCRIPTION_ENFORCE_UNRECORDED", False)
     yield
@@ -195,81 +195,81 @@ def _expire_valid_row_in_db(agent_id, expires_at):
 
 
 def test_a1_approve_without_subscription_403(client):
-    _register(client, "worker")
-    r = _approve(client, "worker")
+    _register(client, "worker-a")
+    r = _approve(client, "worker-a")
     assert r.status_code == 403
     assert r.json()["detail"] == "subscription_missing"
-    assert _status("worker") == "Pending"
+    assert _status("worker-a") == "Pending"
     denied = [e for e in _audit() if e["action"] == "agent.admit_denied"]
     assert denied and denied[-1]["detail"]["reason"] == "subscription_missing"
 
 
 def test_a2_unverified_declaration_403_and_confirmation_not_burned(client):
-    _register(client, "worker")
-    assert _attach(client, "worker").status_code == 200
-    approval_id = _confirm(client, "worker")
-    r = _approve(client, "worker", approval_id)
+    _register(client, "worker-a")
+    assert _attach(client, "worker-a").status_code == 200
+    approval_id = _confirm(client, "worker-a")
+    r = _approve(client, "worker-a", approval_id)
     assert r.status_code == 403
     assert r.json()["detail"] == "subscription_missing"
-    assert _status("worker") == "Pending"
+    assert _status("worker-a") == "Pending"
     assert db.get_approval(approval_id)["used"] == 0
 
 
 def test_a3_full_flow_admits_and_agent_key_works(client):
-    _register(client, "worker")
-    agent = admit_agent(client, TENANT_KEY, "worker")
+    _register(client, "worker-a")
+    agent = admit_agent(client, TENANT_KEY, "worker-a")
     assert agent["status"] == "Active"
     assert agent["subscription_status"] == "valid"
     assert agent["is_demo"] is False
-    assert _task_with_key(client, WORKER_KEY, "worker").status_code == 200
+    assert _task_with_key(client, WORKER_KEY, "worker-a").status_code == 200
 
 
 def test_a3_confirmation_rules(client):
-    _register(client, "worker")
-    assert _attach(client, "worker").status_code == 200
-    assert _verify(client, "worker").status_code == 200
+    _register(client, "worker-a")
+    assert _attach(client, "worker-a").status_code == 200
+    assert _verify(client, "worker-a").status_code == 200
     # No body / no approval_id -> 403, not 422.
-    r = _approve(client, "worker")
+    r = _approve(client, "worker-a")
     assert r.status_code == 403 and r.json()["detail"] == "admission_not_confirmed"
     # Granted, but for another operation -> 403.
     r = client.post("/approvals", json={"operation": "budget.limit.set",
-                                        "target": "worker"}, headers=_h(TENANT_KEY))
+                                        "target": "worker-a"}, headers=_h(TENANT_KEY))
     other_id = r.json()["approval_id"]
     client.post(f"/approvals/{other_id}/approve", json={}, headers=_h(TENANT_KEY))
-    r = _approve(client, "worker", other_id)
+    r = _approve(client, "worker-a", other_id)
     assert r.status_code == 403 and r.json()["detail"] == "admission_not_confirmed"
     # Unknown approval id -> 404 not_found.
-    r = _approve(client, "worker", "no-such-approval")
+    r = _approve(client, "worker-a", "no-such-approval")
     assert r.status_code == 404 and r.json()["detail"] == "not_found"
     # Agent key cannot grant a confirmation (existing rule).
     _register(client, "worker2")
     admit_agent(client, TENANT_KEY, "worker2", account_ref="acct-w2")
     r = client.post("/approvals", json={"operation": "agent.admit",
-                                        "target": "worker"}, headers=_h(TENANT_KEY))
+                                        "target": "worker-a"}, headers=_h(TENANT_KEY))
     pending_id = r.json()["approval_id"]
     r = client.post(f"/approvals/{pending_id}/approve", json={}, headers=_h(WORKER2_KEY))
     assert r.status_code == 403
     # Single use: a consumed confirmation does not admit a second time.
-    approval_id = _confirm(client, "worker")
-    assert _approve(client, "worker", approval_id).status_code == 200
+    approval_id = _confirm(client, "worker-a")
+    assert _approve(client, "worker-a", approval_id).status_code == 200
     assert db.get_approval(approval_id)["used"] == 1
     # Already Active: returns the member and consumes the presented
     # confirmation (Codex P2, PR #50 round 2: leaving it live would let
     # a later admission reuse it without fresh owner approval).
-    again = _confirm(client, "worker")
-    r = _approve(client, "worker", again)
+    again = _confirm(client, "worker-a")
+    r = _approve(client, "worker-a", again)
     assert r.status_code == 200 and r.json()["status"] == "Active"
     assert db.get_approval(again)["used"] == 1
 
 
 def test_attach_validates_hash_and_expiry(client):
-    _register(client, "worker")
-    r = client.post("/agents/worker/subscription", json={
+    _register(client, "worker-a")
+    r = client.post("/agents/worker-a/subscription", json={
         "vendor": "muse", "plan_label": "Muse Pro",
         "account_ref_hash": "ABC", "expires_at": FUTURE}, headers=_h(TENANT_KEY))
     assert r.status_code == 400
     assert r.json()["detail"] == "account_ref_hash must be 64 lowercase hex"
-    r = client.post("/agents/worker/subscription", json={
+    r = client.post("/agents/worker-a/subscription", json={
         "vendor": "muse", "plan_label": "Muse Pro",
         "account_ref_hash": "a" * 64, "expires_at": "next tuesday"},
         headers=_h(TENANT_KEY))
@@ -277,33 +277,33 @@ def test_attach_validates_hash_and_expiry(client):
     assert r.json()["detail"] == "expires_at must be ISO-8601"
     # Agent key may not attach (tenant admin only; a Pending agent's key
     # is already 401 before the admin gate).
-    r = client.post("/agents/worker/subscription", json={
+    r = client.post("/agents/worker-a/subscription", json={
         "vendor": "muse", "plan_label": "Muse Pro",
         "account_ref_hash": "a" * 64, "expires_at": FUTURE}, headers=_h(WORKER_KEY))
     assert r.status_code in (401, 403)
 
 
 def test_get_subscription_access_rules(client):
-    _register(client, "worker")
-    r = client.get("/agents/worker/subscription", headers=_h(TENANT_KEY))
+    _register(client, "worker-a")
+    r = client.get("/agents/worker-a/subscription", headers=_h(TENANT_KEY))
     assert r.status_code == 200
     assert r.json()["subscription"] is None
     assert r.json()["subscription_status"] == "missing"
-    admit_agent(client, TENANT_KEY, "worker")
+    admit_agent(client, TENANT_KEY, "worker-a")
     _register(client, "worker2")
     admit_agent(client, TENANT_KEY, "worker2", account_ref="acct-w2")
-    assert client.get("/agents/worker/subscription", headers=_h(WORKER_KEY)).status_code == 200
-    r = client.get("/agents/worker/subscription", headers=_h(WORKER2_KEY))
+    assert client.get("/agents/worker-a/subscription", headers=_h(WORKER_KEY)).status_code == 200
+    r = client.get("/agents/worker-a/subscription", headers=_h(WORKER2_KEY))
     assert r.status_code == 403
     assert r.json()["detail"] == "tenant admin credential required"
-    r = client.get("/agents/worker/subscription", headers=_h(DEMO_KEY))
+    r = client.get("/agents/worker-a/subscription", headers=_h(DEMO_KEY))
     assert r.status_code == 404 and r.json()["detail"] == "not_found"
 
 
 def test_a4_same_subscription_cannot_bind_a_second_member(client):
-    _register(client, "worker")
+    _register(client, "worker-a")
     _register(client, "worker2")
-    admit_agent(client, TENANT_KEY, "worker", account_ref="shared-seat")
+    admit_agent(client, TENANT_KEY, "worker-a", account_ref="shared-seat")
     assert _attach(client, "worker2", account_ref="shared-seat").status_code == 200
     r = _verify(client, "worker2")
     assert r.status_code == 403
@@ -311,59 +311,59 @@ def test_a4_same_subscription_cannot_bind_a_second_member(client):
     assert db.get_subscription(TENANT, "worker2")["status"] == "pending_verification"
     r = _approve(client, "worker2", _confirm(client, "worker2"))
     assert r.status_code == 403
-    assert _status("worker") == "Active"
+    assert _status("worker-a") == "Active"
     assert _status("worker2") == "Pending"
 
 
 def test_a5_expired_past_grace_suspends(client):
-    _register(client, "worker")
-    admit_agent(client, TENANT_KEY, "worker")
+    _register(client, "worker-a")
+    admit_agent(client, TENANT_KEY, "worker-a")
     # FUTURE + 4 days: past the 3-day grace.
     subscriptions.review_once(now="2030-01-05T00:00:01+00:00")
-    assert _status("worker") == "Suspended"
-    assert db.get_subscription(TENANT, "worker")["status"] == "expired"
+    assert _status("worker-a") == "Suspended"
+    assert db.get_subscription(TENANT, "worker-a")["status"] == "expired"
     assert client.get("/agents", headers=_h(WORKER_KEY)).status_code == 401
     events = client.get("/events?since=0&limit=500", headers=_h(TENANT_KEY)).json()["events"]
     assert any(
         e["event_type"] == "agent.status.changed"
-        and e["envelope"]["payload"] == {"agent_id": "worker", "from": "Active", "to": "Suspended"}
+        and e["envelope"]["payload"] == {"agent_id": "worker-a", "from": "Active", "to": "Suspended"}
         for e in events
     )
     expired = [e for e in _audit() if e["action"] == "subscription.expired"]
     assert len(expired) == 1
-    assert expired[0]["detail"]["agent_id"] == "worker"
+    assert expired[0]["detail"]["agent_id"] == "worker-a"
     assert expired[0]["detail"]["agent_suspended"] is True
 
 
 def test_a5b_inside_grace_only_reminds(client):
-    _register(client, "worker")
-    admit_agent(client, TENANT_KEY, "worker")
+    _register(client, "worker-a")
+    admit_agent(client, TENANT_KEY, "worker-a")
     # 1 day after expiry: inside the grace.
     subscriptions.review_once(now="2030-01-02T00:00:00+00:00")
-    assert _status("worker") == "Active"
-    assert db.get_subscription(TENANT, "worker")["status"] == "valid"
+    assert _status("worker-a") == "Active"
+    assert db.get_subscription(TENANT, "worker-a")["status"] == "valid"
     assert "subscription.expired" not in _actions()
     # 4 days before expiry: reminder only.
     subscriptions.review_once(now="2029-12-28T00:00:00+00:00")
     soon = [e for e in _audit() if e["action"] == "subscription.expiring_soon"]
     assert soon and soon[-1]["detail"]["days_left"] == 4
-    assert _status("worker") == "Active"
+    assert _status("worker-a") == "Active"
 
 
 def test_a6_resubscribe_and_reapprove_restores(client):
-    _register(client, "worker")
-    admit_agent(client, TENANT_KEY, "worker")
+    _register(client, "worker-a")
+    admit_agent(client, TENANT_KEY, "worker-a")
     subscriptions.review_once(now="2030-01-05T00:00:01+00:00")
-    assert _status("worker") == "Suspended"
-    agent = admit_agent(client, TENANT_KEY, "worker", account_ref="acct-renewed")
+    assert _status("worker-a") == "Suspended"
+    agent = admit_agent(client, TENANT_KEY, "worker-a", account_ref="acct-renewed")
     assert agent["status"] == "Active"
-    assert _task_with_key(client, WORKER_KEY, "worker").status_code == 200
+    assert _task_with_key(client, WORKER_KEY, "worker-a").status_code == 200
 
 
 def test_a7_revoke_suspends_and_kills_key(client):
-    _register(client, "worker")
-    admit_agent(client, TENANT_KEY, "worker")
-    r = client.post("/agents/worker/subscription/revoke", json={"notes": "refund"},
+    _register(client, "worker-a")
+    admit_agent(client, TENANT_KEY, "worker-a")
+    r = client.post("/agents/worker-a/subscription/revoke", json={"notes": "refund"},
                     headers=_h(TENANT_KEY))
     assert r.status_code == 200, r.text
     body = r.json()
@@ -377,16 +377,16 @@ def test_a7_revoke_suspends_and_kills_key(client):
     revoked = [e for e in _audit() if e["action"] == "subscription.revoked"]
     assert revoked and revoked[-1]["detail"]["notes"] == "refund"
     # Second revoke: nothing in force any more.
-    r = client.post("/agents/worker/subscription/revoke", json={}, headers=_h(TENANT_KEY))
+    r = client.post("/agents/worker-a/subscription/revoke", json={}, headers=_h(TENANT_KEY))
     assert r.status_code == 409 and r.json()["detail"] == "subscription_not_active"
 
 
 def test_a8_suspend_releases_subscription_for_a_new_member(client):
-    _register(client, "worker")
-    admit_agent(client, TENANT_KEY, "worker", account_ref="seat-1")
-    r = client.post("/agents/worker/suspend", headers=_h(TENANT_KEY))
+    _register(client, "worker-a")
+    admit_agent(client, TENANT_KEY, "worker-a", account_ref="seat-1")
+    r = client.post("/agents/worker-a/suspend", headers=_h(TENANT_KEY))
     assert r.status_code == 200 and r.json()["status"] == "Suspended"
-    assert db.get_subscription(TENANT, "worker")["status"] == "released"
+    assert db.get_subscription(TENANT, "worker-a")["status"] == "released"
     assert "subscription.released" in _actions()
     _register(client, "worker2")
     agent = admit_agent(client, TENANT_KEY, "worker2", account_ref="seat-1")
@@ -394,17 +394,17 @@ def test_a8_suspend_releases_subscription_for_a_new_member(client):
 
 
 def test_a8_suspend_pending_member_with_valid_subscription(client):
-    _register(client, "worker")
-    assert _attach(client, "worker").status_code == 200
-    assert _verify(client, "worker").status_code == 200
-    r = client.post("/agents/worker/suspend", headers=_h(TENANT_KEY))
+    _register(client, "worker-a")
+    assert _attach(client, "worker-a").status_code == 200
+    assert _verify(client, "worker-a").status_code == 200
+    r = client.post("/agents/worker-a/suspend", headers=_h(TENANT_KEY))
     assert r.status_code == 200 and r.json()["status"] == "Suspended"
-    assert db.get_subscription(TENANT, "worker")["status"] == "released"
+    assert db.get_subscription(TENANT, "worker-a")["status"] == "released"
 
 
 def test_a8_suspend_without_subscription_still_works(client):
-    _register(client, "worker")
-    r = client.post("/agents/worker/suspend", headers=_h(TENANT_KEY))
+    _register(client, "worker-a")
+    r = client.post("/agents/worker-a/suspend", headers=_h(TENANT_KEY))
     assert r.status_code == 200 and r.json()["status"] == "Suspended"
 
 
@@ -427,67 +427,67 @@ def test_a9_member_count_matches_subscription_status(client):
 
 
 def test_a9_pending_redeclaration_keeps_binding_visible(client):
-    _register(client, "worker")
-    admit_agent(client, TENANT_KEY, "worker", account_ref="old-seat")
-    assert _attach(client, "worker", account_ref="new-seat").status_code == 200
-    row = client.get("/agents/worker", headers=_h(TENANT_KEY)).json()
+    _register(client, "worker-a")
+    admit_agent(client, TENANT_KEY, "worker-a", account_ref="old-seat")
+    assert _attach(client, "worker-a", account_ref="new-seat").status_code == 200
+    row = client.get("/agents/worker-a", headers=_h(TENANT_KEY)).json()
     assert row["status"] == "Active"
     assert row["subscription_status"] == "valid"
-    r = _verify(client, "worker")
+    r = _verify(client, "worker-a")
     assert r.status_code == 200
     assert "subscription.superseded" in _actions()
     statuses = sorted(s["status"] for s in db.list_subscriptions(TENANT))
     assert statuses == ["superseded", "valid"]
-    assert _status("worker") == "Active"
+    assert _status("worker-a") == "Active"
 
 
 def test_ruling2_approve_judges_effective_row_not_pending_redeclaration(client):
-    _register(client, "worker")
-    assert _attach(client, "worker", account_ref="seat-old").status_code == 200
-    assert _verify(client, "worker").status_code == 200
-    assert _attach(client, "worker", account_ref="seat-new").status_code == 200
-    assert db.get_subscription(TENANT, "worker")["status"] == "pending_verification"
-    r = _approve(client, "worker", _confirm(client, "worker"))
+    _register(client, "worker-a")
+    assert _attach(client, "worker-a", account_ref="seat-old").status_code == 200
+    assert _verify(client, "worker-a").status_code == 200
+    assert _attach(client, "worker-a", account_ref="seat-new").status_code == 200
+    assert db.get_subscription(TENANT, "worker-a")["status"] == "pending_verification"
+    r = _approve(client, "worker-a", _confirm(client, "worker-a"))
     assert r.status_code == 200, r.text
     assert r.json()["status"] == "Active"
     assert r.json()["subscription_status"] == "valid"
 
 
 def test_ruling2_expired_valid_row_falls_back_to_latest_and_still_expires(client):
-    _register(client, "worker")
-    admit_agent(client, TENANT_KEY, "worker", account_ref="seat-old")
-    assert _attach(client, "worker", account_ref="seat-new").status_code == 200
-    _expire_valid_row_in_db("worker", "2020-01-01T00:00:00Z")
+    _register(client, "worker-a")
+    admit_agent(client, TENANT_KEY, "worker-a", account_ref="seat-old")
+    assert _attach(client, "worker-a", account_ref="seat-new").status_code == 200
+    _expire_valid_row_in_db("worker-a", "2020-01-01T00:00:00Z")
     # No effective row any more: status is judged on the latest row.
-    row = client.get("/agents/worker", headers=_h(TENANT_KEY)).json()
+    row = client.get("/agents/worker-a", headers=_h(TENANT_KEY)).json()
     assert row["status"] == "Active"
     assert row["subscription_status"] == "pending_verification"
     # The old valid row still follows the normal expiry path (brief §4.2).
     subscriptions.review_once()
-    assert _status("worker") == "Suspended"
+    assert _status("worker-a") == "Suspended"
     statuses = sorted(s["status"] for s in db.list_subscriptions(TENANT))
     assert statuses == ["expired", "pending_verification"]
     assert "subscription.expired" in _actions()
 
 
 def test_ruling3_naive_expires_at_is_utc_and_stored_verbatim(client):
-    _register(client, "worker")
-    assert _attach(client, "worker", expires_at="2030-01-01T00:00:00").status_code == 200
-    assert _verify(client, "worker").status_code == 200
-    assert _approve(client, "worker", _confirm(client, "worker")).status_code == 200
-    assert db.get_subscription(TENANT, "worker")["expires_at"] == "2030-01-01T00:00:00"
-    row = client.get("/agents/worker", headers=_h(TENANT_KEY)).json()
+    _register(client, "worker-a")
+    assert _attach(client, "worker-a", expires_at="2030-01-01T00:00:00").status_code == 200
+    assert _verify(client, "worker-a").status_code == 200
+    assert _approve(client, "worker-a", _confirm(client, "worker-a")).status_code == 200
+    assert db.get_subscription(TENANT, "worker-a")["expires_at"] == "2030-01-01T00:00:00"
+    row = client.get("/agents/worker-a", headers=_h(TENANT_KEY)).json()
     assert row["subscription_status"] == "valid"
     subscriptions.review_once(now="2030-01-02T00:00:00+00:00")
-    assert _status("worker") == "Active"
+    assert _status("worker-a") == "Active"
     subscriptions.review_once(now="2030-01-05T00:00:01+00:00")
-    assert _status("worker") == "Suspended"
+    assert _status("worker-a") == "Suspended"
 
 
 def test_a10_audit_trail_is_complete(client):
-    _register(client, "worker")
-    admit_agent(client, TENANT_KEY, "worker", account_ref="a10-w1")        # attached, verified
-    client.post("/agents/worker/subscription/revoke", json={}, headers=_h(TENANT_KEY))
+    _register(client, "worker-a")
+    admit_agent(client, TENANT_KEY, "worker-a", account_ref="a10-w1")        # attached, verified
+    client.post("/agents/worker-a/subscription/revoke", json={}, headers=_h(TENANT_KEY))
     _register(client, "worker2")
     admit_agent(client, TENANT_KEY, "worker2", account_ref="a10-w2")
     subscriptions.review_once(now="2030-01-05T00:00:01+00:00")           # expired
@@ -509,8 +509,8 @@ def test_a10_audit_trail_is_complete(client):
 
 
 def test_a11_no_raw_identifier_stored(client):
-    _register(client, "worker")
-    admit_agent(client, TENANT_KEY, "worker", account_ref="alice@example.com")
+    _register(client, "worker-a")
+    admit_agent(client, TENANT_KEY, "worker-a", account_ref="alice@example.com")
     _register(client, "worker2")
     assert _attach(client, "worker2", account_ref="bob@example.com").status_code == 200
     with db.connect() as conn:
@@ -634,42 +634,42 @@ def test_codex1_admission_consumes_confirmation_atomically(client):
     # admission runs (concurrent request, or a crash-retry after the
     # first admission committed but before its separate consume) must
     # admit nothing.
-    _register(client, "worker")
-    assert _attach(client, "worker").status_code == 200
-    assert _verify(client, "worker").status_code == 200
-    approval_id = _confirm(client, "worker")
+    _register(client, "worker-a")
+    assert _attach(client, "worker-a").status_code == 200
+    assert _verify(client, "worker-a").status_code == 200
+    approval_id = _confirm(client, "worker-a")
     assert db.consume_approval(approval_id) is True
     outcome, _row = db.approve_agent_with_subscription(
-        TENANT, "worker", consume_approval_id=approval_id
+        TENANT, "worker-a", consume_approval_id=approval_id
     )
     assert outcome == "confirmation_consumed"
-    assert _status("worker") == "Pending"
+    assert _status("worker-a") == "Pending"
     # Fresh confirmation: admission and consume commit together.
-    approval_id = _confirm(client, "worker")
+    approval_id = _confirm(client, "worker-a")
     outcome, _row = db.approve_agent_with_subscription(
-        TENANT, "worker", consume_approval_id=approval_id
+        TENANT, "worker-a", consume_approval_id=approval_id
     )
     assert outcome == "ok"
-    assert _status("worker") == "Active"
+    assert _status("worker-a") == "Active"
     assert db.consume_approval(approval_id) is False  # already used
 
 
 def test_codex1_expire_only_the_observed_row(client):
     # Codex P2-2: a renewal verified after the review observed the old
     # row must not be expired in the old row's place.
-    _register(client, "worker")
-    admit_agent(client, TENANT_KEY, "worker", account_ref="seat-1")
-    old_id = db.get_subscription(TENANT, "worker")["subscription_id"]
-    _expire_valid_row_in_db("worker", "2020-01-01T00:00:00Z")
-    assert _attach(client, "worker", account_ref="seat-2").status_code == 200
-    assert _verify(client, "worker").status_code == 200
+    _register(client, "worker-a")
+    admit_agent(client, TENANT_KEY, "worker-a", account_ref="seat-1")
+    old_id = db.get_subscription(TENANT, "worker-a")["subscription_id"]
+    _expire_valid_row_in_db("worker-a", "2020-01-01T00:00:00Z")
+    assert _attach(client, "worker-a", account_ref="seat-2").status_code == 200
+    assert _verify(client, "worker-a").status_code == 200
     row, suspended, outcome = db.transition_subscription_status(
-        TENANT, "worker", "expired", subscription_id=old_id
+        TENANT, "worker-a", "expired", subscription_id=old_id
     )
     assert outcome == "not_flippable"
     assert suspended is False
-    assert db.get_subscription(TENANT, "worker")["status"] == "valid"
-    assert _status("worker") == "Active"
+    assert db.get_subscription(TENANT, "worker-a")["status"] == "valid"
+    assert _status("worker-a") == "Active"
     # The observed row, still valid and overdue, does expire.
     _register(client, "worker2")
     admit_agent(client, TENANT_KEY, "worker2", account_ref="seat-3")
@@ -686,20 +686,20 @@ def test_codex1_expire_only_the_observed_row(client):
 def test_codex1_review_expiry_race_with_renewal(client, monkeypatch):
     # Codex P2-2 at review level: the renewal lands between the scan
     # (which observed the overdue row) and the expiry transaction.
-    _register(client, "worker")
-    admit_agent(client, TENANT_KEY, "worker", account_ref="seat-1")
-    _expire_valid_row_in_db("worker", "2020-01-01T00:00:00Z")
+    _register(client, "worker-a")
+    admit_agent(client, TENANT_KEY, "worker-a", account_ref="seat-1")
+    _expire_valid_row_in_db("worker-a", "2020-01-01T00:00:00Z")
     real_transition = db.transition_subscription_status
 
     def _renew_then_transition(*args, **kwargs):
-        assert _attach(client, "worker", account_ref="seat-2").status_code == 200
-        assert _verify(client, "worker").status_code == 200
+        assert _attach(client, "worker-a", account_ref="seat-2").status_code == 200
+        assert _verify(client, "worker-a").status_code == 200
         return real_transition(*args, **kwargs)
 
     monkeypatch.setattr(db, "transition_subscription_status", _renew_then_transition)
     subscriptions.review_once(now="2020-01-10T00:00:00+00:00")
-    assert _status("worker") == "Active"
-    assert db.get_subscription(TENANT, "worker")["status"] == "valid"
+    assert _status("worker-a") == "Active"
+    assert db.get_subscription(TENANT, "worker-a")["status"] == "valid"
     assert "subscription.expired" not in _actions()
 
 
@@ -712,21 +712,21 @@ def test_codex1_unrecorded_suspend_rechecks_atomically(client, monkeypatch):
     assert _status("legacy") == "Suspended"
     # A record of any status counts as recorded: this member was revoked,
     # then re-admitted on a new subscription.
-    _register(client, "worker")
-    admit_agent(client, TENANT_KEY, "worker")
-    assert client.post("/agents/worker/subscription/revoke", json={},
+    _register(client, "worker-a")
+    admit_agent(client, TENANT_KEY, "worker-a")
+    assert client.post("/agents/worker-a/subscription/revoke", json={},
                        headers=_h(TENANT_KEY)).status_code == 200
-    assert _attach(client, "worker", account_ref="seat-2").status_code == 200
-    assert _verify(client, "worker").status_code == 200
-    approval_id = _confirm(client, "worker")
-    assert _approve(client, "worker", approval_id).status_code == 200
-    assert _status("worker") == "Active"
-    assert db.suspend_agent_if_unrecorded(TENANT, "worker") is False
-    assert _status("worker") == "Active"
+    assert _attach(client, "worker-a", account_ref="seat-2").status_code == 200
+    assert _verify(client, "worker-a").status_code == 200
+    approval_id = _confirm(client, "worker-a")
+    assert _approve(client, "worker-a", approval_id).status_code == 200
+    assert _status("worker-a") == "Active"
+    assert db.suspend_agent_if_unrecorded(TENANT, "worker-a") is False
+    assert _status("worker-a") == "Active"
     # Review level, enforcement on: the member is not suspended either.
     monkeypatch.setattr(config, "SUBSCRIPTION_ENFORCE_UNRECORDED", True)
     subscriptions.review_once()
-    assert _status("worker") == "Active"
+    assert _status("worker-a") == "Active"
 
 
 # --- Codex P2 regressions, round 2 (PR #50 re-review, 2026-12-08 02:27 ET) ---
@@ -735,26 +735,26 @@ def test_codex1_unrecorded_suspend_rechecks_atomically(client, monkeypatch):
 def test_codex2_already_active_consumes_confirmation(client):
     # Codex P2-1: a confirmation presented to an already-Active member
     # must not stay live for a later admission.
-    _register(client, "worker")
-    admit_agent(client, TENANT_KEY, "worker")
-    again = _confirm(client, "worker")
-    r = _approve(client, "worker", again)
+    _register(client, "worker-a")
+    admit_agent(client, TENANT_KEY, "worker-a")
+    again = _confirm(client, "worker-a")
+    r = _approve(client, "worker-a", again)
     assert r.status_code == 200 and r.json()["status"] == "Active"
     assert db.get_approval(again)["used"] == 1
     # Suspend, re-subscribe, and try the same confirmation again: it is
     # spent, so admission needs a fresh owner confirmation.
-    assert client.post("/agents/worker/suspend", headers=_h(TENANT_KEY)).status_code == 200
-    assert _attach(client, "worker", account_ref="seat-2").status_code == 200
-    assert _verify(client, "worker").status_code == 200
-    r = _approve(client, "worker", again)
+    assert client.post("/agents/worker-a/suspend", headers=_h(TENANT_KEY)).status_code == 200
+    assert _attach(client, "worker-a", account_ref="seat-2").status_code == 200
+    assert _verify(client, "worker-a").status_code == 200
+    r = _approve(client, "worker-a", again)
     assert r.status_code == 403 and r.json()["detail"] == "admission_not_confirmed"
 
 
 def test_codex2_subscription_binding_is_global(client):
     # Codex P2-2: one paid subscription backs at most one Active member
     # in the whole Hub, not one per tenant.
-    _register(client, "worker")
-    admit_agent(client, TENANT_KEY, "worker", account_ref="shared-acct")
+    _register(client, "worker-a")
+    admit_agent(client, TENANT_KEY, "worker-a", account_ref="shared-acct")
     shared_hash = hashlib.sha256(b"shared-acct").hexdigest()
     # Same account hash in another tenant: verification must refuse.
     # (agent_id is globally unique, so the other tenant's member is a

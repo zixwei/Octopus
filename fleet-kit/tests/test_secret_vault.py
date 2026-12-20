@@ -10,6 +10,7 @@ import json
 import os
 import sqlite3
 import stat
+from datetime import datetime
 from pathlib import Path
 
 import pytest
@@ -366,6 +367,41 @@ def test_detail_echoes_non_password_fields_never_password(client):
                       headers=TENANT_B).status_code == 404
     assert client.get("/secrets/no-such-secret",
                       headers=TENANT).status_code == 404
+
+
+def test_detail_echoes_connector_sync_metadata_never_key(client):
+    # #342 connector cloud sync: identity/version/fingerprint echo
+    # so the app merges by (identity, version); key never echoes.
+    value = json.dumps({
+        "key": FAKE, "label": "me", "stable_id": "gh-42",
+        "identities": "email:me@example.com",
+        "connected_at": "2026-12-19T00:00:00.000",
+        "base_url": "https://api.github.com",
+        "version": 1766000000000, "fingerprint": "abc123",
+    })
+    r = client.post("/secrets", headers=TENANT, json={
+        "name": "connector.github.a1", "value": value})
+    assert r.status_code == 200, r.text
+    r = client.get("/secrets/connector.github.a1", headers=TENANT)
+    assert r.status_code == 200, r.text
+    assert FAKE not in r.text
+    detail = r.json()
+    assert detail["password_set"] is True
+    assert detail["fields"] == {
+        "label": "me", "stable_id": "gh-42",
+        "identities": "email:me@example.com",
+        "connected_at": "2026-12-19T00:00:00.000",
+        "base_url": "https://api.github.com",
+        "version": 1766000000000, "fingerprint": "abc123",
+        # #342 tombstone-pair join: PUT ensured the known-null
+        # cleared marker, so the pair reads known with null stamps.
+        "tomb_stamp": None, "cleared_stamp": None,
+        "cleared_kind": None, "pair_known": True,
+        # cred_stamp = credential row updated_at (server stamp).
+        "cred_stamp": int(datetime.fromisoformat(
+            detail["updated_at"]).timestamp() * 1000),
+    }
+    assert detail["sensitive_field_names"] == ["key"]
 
 
 def test_detail_plain_value_echoes_nothing(client):

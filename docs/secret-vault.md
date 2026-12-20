@@ -152,3 +152,24 @@ KEY=$(agent_connect.py secrets get groq-api-key)   # 原文只进调用方变量
 
 单条密钥的值轮换不用走上面流程: 在「密钥库」页「更新值」
 覆盖写入即可, 授权名单不变。
+
+## 连接器墓碑对 (受管记录, #342)
+
+连接器云同步的删除水位是受管记录, 写层强制, 不是普通密钥:
+
+- `connector-tombstone.<connector>.<account>`: 现墓碑, 存在即已断开;
+  `tomb_stamp` 由服务端赋值 (大于全部历史水位), 客户端给的戳不采信。
+- `connector-cleared.<connector>.<account>`: 已清除水位
+  (`cleared_stamp`/`cleared_kind`), 存在表示墓碑对已知;
+  `{null, null}` 是从未断开的 known-null 标记。两记录皆缺失 =
+  水位未知, 客户端 fail-closed (零 Push、不删本机, 显式重存救回)。
+- 删除墓碑记录 = fold: 同一事务把水位抬到
+  `max(旧水位, 现戳)` 后删墓碑行, 水位永不因裸删丢失;
+  手动在密钥库页删墓碑同样 fold。直接删水位记录被拒绝
+  (`managed_secret_delete_protected`), 水位回退写被拒绝
+  (`cleared_stamp_regression`)。
+- 受管记录不可授权给 agent、不可设过期; 凭据详情 join 墓碑对
+  字段 (`tomb_stamp`/`cleared_stamp`/`cleared_kind`/`pair_known`)。
+- 遗留库首次连接器访问触发 backfill (单事务串行化): 墓碑身份
+  水位 real 化 (写值与 fold 重合), 凭据身份写 migrationFence
+  围栏, 不覆盖已有 real 水位。

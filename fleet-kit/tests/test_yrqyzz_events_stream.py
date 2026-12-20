@@ -41,16 +41,16 @@ def fresh_db(tmp_path, monkeypatch):
     # startup and rejects a reused operator key).
     tenant_keys = hash_key_map({TENANT_KEY: TENANT})
     agent_keys = hash_key_map(
-        {AGENT_KEY: {"agent_id": "worker", "tenant_id": TENANT}}
+        {AGENT_KEY: {"agent_id": "worker-a", "tenant_id": TENANT}}
     )
     monkeypatch.setenv("AI_FLEET_TENANT_API_KEYS", json.dumps(tenant_keys))
     monkeypatch.setenv("AI_FLEET_AGENT_API_KEYS", json.dumps(agent_keys))
     monkeypatch.setenv("AI_FLEET_OPERATOR_API_KEY", hash_key(OPERATOR_KEY))
     # Tenant-key sends go through AI_FLEET_TENANT_SEND_AS (fail-closed):
-    # the tests below post messages as "worker" with the tenant key, so
+    # the tests below post messages as "worker-a" with the tenant key, so
     # the tenant must be allowed to send as worker (test_p11 pattern).
     monkeypatch.setenv(
-        "AI_FLEET_TENANT_SEND_AS", json.dumps({TENANT: ["worker"]})
+        "AI_FLEET_TENANT_SEND_AS", json.dumps({TENANT: ["worker-a"]})
     )
     yield
 
@@ -66,9 +66,9 @@ def _register_and_approve_worker(client):
     r = client.post(
         "/agents",
         json={
-            "agent_id": "worker",
+            "agent_id": "worker-a",
             "tenant_id": TENANT,
-            "name": "worker",
+            "name": "worker-a",
             "endpoint": "http://worker.invalid",
         },
         headers={"X-API-Key": TENANT_KEY},
@@ -81,7 +81,7 @@ def _register_and_approve_worker(client):
     import hashlib
 
     r = client.post(
-        "/agents/worker/subscription",
+        "/agents/worker-a/subscription",
         json={
             "vendor": "muse",
             "plan_label": "Muse Pro",
@@ -94,14 +94,14 @@ def _register_and_approve_worker(client):
     )
     assert r.status_code == 200, r.text
     r = client.post(
-        "/agents/worker/subscription/verify",
+        "/agents/worker-a/subscription/verify",
         json={"verified_by": "test-admin", "notes": "test verify"},
         headers={"X-API-Key": TENANT_KEY},
     )
     assert r.status_code == 200, r.text
     r = client.post(
         "/approvals",
-        json={"operation": "agent.admit", "target": "worker", "reason": "test"},
+        json={"operation": "agent.admit", "target": "worker-a", "reason": "test"},
         headers={"X-API-Key": TENANT_KEY},
     )
     assert r.status_code == 200, r.text
@@ -113,7 +113,7 @@ def _register_and_approve_worker(client):
     )
     assert r.status_code == 200, r.text
     r = client.post(
-        "/agents/worker/approve",
+        "/agents/worker-a/approve",
         json={"approval_id": approval_id},
         headers={"X-API-Key": TENANT_KEY},
     )
@@ -168,7 +168,7 @@ def test_a5_cross_tenant_task_filter_is_400(client, monkeypatch):
     _register_and_approve_worker(client)
     task = client.post(
         "/tasks",
-        json={"agent_id": "worker", "title": "t"},
+        json={"agent_id": "worker-a", "title": "t"},
         headers={"X-API-Key": TENANT_KEY},
     ).json()
     resp = client.get(
@@ -182,14 +182,14 @@ def test_a6_task_message_writes_one_outbox_row_matching_the_envelope(client):
     _register_and_approve_worker(client)
     task = client.post(
         "/tasks",
-        json={"agent_id": "worker", "title": "t"},
+        json={"agent_id": "worker-a", "title": "t"},
         headers={"X-API-Key": TENANT_KEY},
     ).json()
     resp = client.post(
         f"/tasks/{task['task_id']}/messages",
         json={
-            "sender_agent_id": "worker",
-            "recipient_agent_id": "worker",
+            "sender_agent_id": "worker-a",
+            "recipient_agent_id": "worker-a",
             "event_type": "note",
             "payload": {"text": "hi"},
         },
@@ -206,12 +206,12 @@ def test_a10_duplicate_delivery_writes_no_second_event(client):
     _register_and_approve_worker(client)
     task = client.post(
         "/tasks",
-        json={"agent_id": "worker", "title": "t"},
+        json={"agent_id": "worker-a", "title": "t"},
         headers={"X-API-Key": TENANT_KEY},
     ).json()
     body = {
-        "sender_agent_id": "worker",
-        "recipient_agent_id": "worker",
+        "sender_agent_id": "worker-a",
+        "recipient_agent_id": "worker-a",
         "event_type": "note",
         "payload": {"text": "hi"},
         "idempotency_key": "retry-1",
@@ -232,7 +232,7 @@ def test_a7_a8_status_change_writes_outbox_row_with_from_to(client):
     _register_and_approve_worker(client)
     task = client.post(
         "/tasks",
-        json={"agent_id": "worker", "title": "t"},
+        json={"agent_id": "worker-a", "title": "t"},
         headers={"X-API-Key": TENANT_KEY},
     ).json()
     client.post(
@@ -255,13 +255,13 @@ def test_a7_a8_status_change_writes_outbox_row_with_from_to(client):
         for e in rows
     )
     # legacy issue 3: agent-credential caller -> sender is the acting agent.
-    assert all(e["sender_agent_id"] == "worker" for e in rows)
+    assert all(e["sender_agent_id"] == "worker-a" for e in rows)
 
 
 def test_task_created_written_in_insert_task_transaction(client):
     _register_and_approve_worker(client)
     task = client.post(
-        "/tasks", json={"agent_id": "worker", "title": "t"},
+        "/tasks", json={"agent_id": "worker-a", "title": "t"},
         headers={"X-API-Key": TENANT_KEY},
     ).json()
     rows = [
@@ -277,7 +277,7 @@ def test_task_created_written_in_insert_task_transaction(client):
 def test_task_relayed_shares_the_task_created_transaction(client):
     _register_and_approve_worker(client)
     task = client.post(
-        "/tasks", json={"agent_id": "worker", "title": "t"},
+        "/tasks", json={"agent_id": "worker-a", "title": "t"},
         headers={"X-API-Key": TENANT_KEY},
     ).json()
     client.post(
@@ -290,7 +290,7 @@ def test_task_relayed_shares_the_task_created_transaction(client):
     )
     relay = client.post(
         f"/tasks/{task['task_id']}/relay",
-        json={"agent_id": "worker"},
+        json={"agent_id": "worker-a"},
         headers={"X-API-Key": TENANT_KEY},
     ).json()
     rows = [
@@ -360,7 +360,7 @@ def test_approval_decided_not_written_when_already_decided(client):
 def test_artifact_completed_written_only_on_completed_branch(client):
     _register_and_approve_worker(client)
     task = client.post(
-        "/tasks", json={"agent_id": "worker", "title": "t"},
+        "/tasks", json={"agent_id": "worker-a", "title": "t"},
         headers={"X-API-Key": TENANT_KEY},
     ).json()
     # Full artifact create+chunk+complete flow is exercised by the
@@ -422,14 +422,14 @@ def test_agent_status_changed_written_once_and_not_on_noop(client):
     ]
     assert len(rows_after_approve) == 1
     assert json.loads(rows_after_approve[0]["envelope_json"])["payload"] == {
-        "agent_id": "worker", "from": "Pending", "to": "Active",
+        "agent_id": "worker-a", "from": "Pending", "to": "Active",
     }
     # Re-approving an already-Active agent must not fire a from==to event
     # (card check would 403 on a re-approve in some setups; here we call
     # the storage function directly to isolate the no-op guard itself).
     from app import storage as db_mod
 
-    db_mod.set_agent_status("worker", "Active", tenant_id=TENANT)
+    db_mod.set_agent_status("worker-a", "Active", tenant_id=TENANT)
     rows_after_noop = [
         r for r in db.list_hub_events_after(0, tenant_id=TENANT)
         if r["event_type"] == "agent.status.changed"
@@ -476,14 +476,14 @@ def test_session_normal_end_writes_status_changed_in_report_transaction(client):
     # must emit task.status.changed with from=working, to=completed.
     _register_and_approve_worker(client)
     task = client.post(
-        "/tasks", json={"agent_id": "worker", "title": "t"},
+        "/tasks", json={"agent_id": "worker-a", "title": "t"},
         headers={"X-API-Key": TENANT_KEY},
     ).json()
     client.post(
         f"/tasks/{task['task_id']}/messages",
         json={
-            "sender_agent_id": "worker",
-            "recipient_agent_id": "worker",
+            "sender_agent_id": "worker-a",
+            "recipient_agent_id": "worker-a",
             "event_type": "note",
             "payload": {"text": "done: here is the result"},
         },
@@ -531,7 +531,7 @@ def test_codex_replay_race_event_during_replay_not_lost_nor_doubled(client):
 
     _register_and_approve_worker(client)
     task = client.post(
-        "/tasks", json={"agent_id": "worker", "title": "t"},
+        "/tasks", json={"agent_id": "worker-a", "title": "t"},
         headers={"X-API-Key": TENANT_KEY},
     ).json()
     task_id = task["task_id"]
@@ -540,8 +540,8 @@ def test_codex_replay_race_event_during_replay_not_lost_nor_doubled(client):
         return client.post(
             f"/tasks/{task_id}/messages",
             json={
-                "sender_agent_id": "worker",
-                "recipient_agent_id": "worker",
+                "sender_agent_id": "worker-a",
+                "recipient_agent_id": "worker-a",
                 "event_type": "note",
                 "payload": {"text": text},
             },
@@ -636,7 +636,7 @@ def test_codex_approval_target_scoped_to_approval_tenant(client):
     )
     _register_and_approve_worker(client)
     own = client.post(
-        "/tasks", json={"agent_id": "worker", "title": "t"},
+        "/tasks", json={"agent_id": "worker-a", "title": "t"},
         headers={"X-API-Key": TENANT_KEY},
     ).json()
     foreign = client.post(
@@ -675,7 +675,7 @@ def test_codex_session_events_carry_acting_agent(client):
     # sender was "console" although an authenticated agent acted.
     _register_and_approve_worker(client)
     task = client.post(
-        "/tasks", json={"agent_id": "worker", "title": "t"},
+        "/tasks", json={"agent_id": "worker-a", "title": "t"},
         headers={"X-API-Key": TENANT_KEY},
     ).json()
     r = client.post(
@@ -695,11 +695,11 @@ def test_codex_session_events_carry_acting_agent(client):
         if row["event_type"] == "task.status.changed"
     ]
     assert len(rows) == 2
-    assert all(e["sender_agent_id"] == "worker" for e in rows)
+    assert all(e["sender_agent_id"] == "worker-a" for e in rows)
     assert {e["payload"]["to"] for e in rows} == {"working", "failed"}
     # Normal end keeps the task's own agent as sender (D6 path).
     task2 = client.post(
-        "/tasks", json={"agent_id": "worker", "title": "t2"},
+        "/tasks", json={"agent_id": "worker-a", "title": "t2"},
         headers={"X-API-Key": TENANT_KEY},
     ).json()
     client.post(
@@ -718,7 +718,7 @@ def test_codex_session_events_carry_acting_agent(client):
         and row["task_id"] == task2["task_id"]
     ]
     assert len(rows2) == 2
-    assert all(e["sender_agent_id"] == "worker" for e in rows2)
+    assert all(e["sender_agent_id"] == "worker-a" for e in rows2)
 
 
 def test_codex_events_catchup_limit_must_be_positive(client):
@@ -741,15 +741,15 @@ def test_codex2_catchup_signals_expired_cursor(client):
     # stream endpoint does.
     _register_and_approve_worker(client)
     task = client.post(
-        "/tasks", json={"agent_id": "worker", "title": "t"},
+        "/tasks", json={"agent_id": "worker-a", "title": "t"},
         headers={"X-API-Key": TENANT_KEY},
     ).json()
     for text in ("m1", "m2", "m3"):
         client.post(
             f"/tasks/{task['task_id']}/messages",
             json={
-                "sender_agent_id": "worker",
-                "recipient_agent_id": "worker",
+                "sender_agent_id": "worker-a",
+                "recipient_agent_id": "worker-a",
                 "event_type": "note",
                 "payload": {"text": text},
             },
@@ -787,14 +787,14 @@ def test_codex2_catchup_preserves_outbox_type(client):
     # outbox type (and its tenant_seq) alongside the envelope.
     _register_and_approve_worker(client)
     task = client.post(
-        "/tasks", json={"agent_id": "worker", "title": "t"},
+        "/tasks", json={"agent_id": "worker-a", "title": "t"},
         headers={"X-API-Key": TENANT_KEY},
     ).json()
     client.post(
         f"/tasks/{task['task_id']}/messages",
         json={
-            "sender_agent_id": "worker",
-            "recipient_agent_id": "worker",
+            "sender_agent_id": "worker-a",
+            "recipient_agent_id": "worker-a",
             "event_type": "note",
             "payload": {"text": "hi"},
         },
@@ -820,14 +820,14 @@ def test_codex2_tenant_cursors_are_dense_per_tenant(client):
 
     _register_and_approve_worker(client)
     task = client.post(
-        "/tasks", json={"agent_id": "worker", "title": "t"},
+        "/tasks", json={"agent_id": "worker-a", "title": "t"},
         headers={"X-API-Key": TENANT_KEY},
     ).json()
     client.post(
         f"/tasks/{task['task_id']}/messages",
         json={
-            "sender_agent_id": "worker",
-            "recipient_agent_id": "worker",
+            "sender_agent_id": "worker-a",
+            "recipient_agent_id": "worker-a",
             "event_type": "note",
             "payload": {"text": "first"},
         },
@@ -842,8 +842,8 @@ def test_codex2_tenant_cursors_are_dense_per_tenant(client):
     client.post(
         f"/tasks/{task['task_id']}/messages",
         json={
-            "sender_agent_id": "worker",
-            "recipient_agent_id": "worker",
+            "sender_agent_id": "worker-a",
+            "recipient_agent_id": "worker-a",
             "event_type": "note",
             "payload": {"text": "second"},
         },
@@ -907,14 +907,14 @@ def test_codex3_tenant_cursor_survives_purge(client):
     # The counter now lives in tenant_cursors, which purges never touch.
     _register_and_approve_worker(client)
     task = client.post(
-        "/tasks", json={"agent_id": "worker", "title": "t"},
+        "/tasks", json={"agent_id": "worker-a", "title": "t"},
         headers={"X-API-Key": TENANT_KEY},
     ).json()
     client.post(
         f"/tasks/{task['task_id']}/messages",
         json={
-            "sender_agent_id": "worker",
-            "recipient_agent_id": "worker",
+            "sender_agent_id": "worker-a",
+            "recipient_agent_id": "worker-a",
             "event_type": "note",
             "payload": {"text": "before purge"},
         },
@@ -924,8 +924,8 @@ def test_codex3_tenant_cursor_survives_purge(client):
     client.post(
         f"/tasks/{task['task_id']}/messages",
         json={
-            "sender_agent_id": "worker",
-            "recipient_agent_id": "worker",
+            "sender_agent_id": "worker-a",
+            "recipient_agent_id": "worker-a",
             "event_type": "note",
             "payload": {"text": "after purge"},
         },
@@ -995,7 +995,7 @@ def test_codex3_agent_status_events_chain_under_races(client):
     def _race(target):
         barrier.wait(timeout=10)
         results.append(
-            db.set_agent_status("worker", target, tenant_id=TENANT)
+            db.set_agent_status("worker-a", target, tenant_id=TENANT)
         )
 
     for _round in range(10):
@@ -1013,8 +1013,8 @@ def test_codex3_agent_status_events_chain_under_races(client):
         for r in db.list_hub_events_after(0, tenant_id=TENANT)
         if r["event_type"] == "agent.status.changed"
     ]
-    assert rows[0]["payload"] == {"agent_id": "worker", "from": "Pending", "to": "Active"}
+    assert rows[0]["payload"] == {"agent_id": "worker-a", "from": "Pending", "to": "Active"}
     for prev, cur in zip(rows, rows[1:]):
         assert cur["payload"]["from"] == prev["payload"]["to"]
         assert cur["payload"]["from"] != cur["payload"]["to"]
-    assert db.get_agent("worker", tenant_id=TENANT)["status"] == rows[-1]["payload"]["to"]
+    assert db.get_agent("worker-a", tenant_id=TENANT)["status"] == rows[-1]["payload"]["to"]
