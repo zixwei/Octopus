@@ -806,6 +806,13 @@ CREATE TABLE IF NOT EXISTS secret_grants (
 );
 CREATE INDEX IF NOT EXISTS idx_secret_grants_agent
     ON secret_grants (tenant_id, agent_id);
+CREATE TABLE IF NOT EXISTS secret_vault_meta (
+    tenant_id TEXT NOT NULL,
+    key TEXT NOT NULL,
+    value TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (tenant_id, key)
+);
 -- Static capability table (#164, same schema as PR #171): the SOLE
 -- capability source (muse ruling). agents.capabilities is only a
 -- mirror kept in sync for legacy readers; every write path
@@ -6777,6 +6784,166 @@ def delete_secret(tenant_id, name):
             (tenant_id, name))
         conn.commit()
         return cur.rowcount > 0
+
+
+def get_secret_vault_meta(tenant_id, key):
+    """One secret_vault_meta value for a tenant, or None. Fast
+    pre-check only (e.g. backfill done?): the authoritative check
+    is re-done inside transact_secrets, because this read can race
+    the transaction that writes the marker."""
+    with connect() as conn:
+        row = conn.execute(
+            "SELECT value FROM secret_vault_meta"
+            " WHERE tenant_id=? AND key=?",
+            (tenant_id, key)).fetchone()
+    return row["value"] if row else None
+
+
+def get_secrets_snapshot(tenant_id, names):
+    """Rows (with ciphertext) for names in ONE statement, so the
+    caller judges a single moment: in WAL a statement reads one
+    snapshot, never a torn mix across a concurrent commit. Missing
+    names are simply absent from the result."""
+    if not names:
+        return []
+    placeholders = ",".join("?" for _ in names)
+    with connect() as conn:
+        rows = conn.execute(
+            f"SELECT * FROM secrets WHERE tenant_id=?"
+            f" AND name IN ({placeholders})",
+            (tenant_id, *names)).fetchall()
+    return [dict(r) for r in rows]
+
+
+def transact_secrets(tenant_id, names, build):
+    """Atomic multi-row secret read-modify-write (#342).
+
+    One BEGIN IMMEDIATE transaction: read the named rows (names=None
+    reads every row of the tenant, for the one-time backfill scan)
+    plus the tenant's secret_vault_meta, hand them to
+    build(rows, meta), then apply the returned plan and commit.
+    BEGIN IMMEDIATE takes the SQLite writer lock up front, so no
+    other writer -- in this process or any process sharing the
+    database file -- can interleave between the read and the
+    writes; readers in WAL see the state before or after the whole
+    plan, never inside it. This is the serialization/CAS mechanism
+    for the connector tombstone pair: monotonicity is decided on
+    rows that cannot change under the decision.
+
+    build(rows, meta) returns a plan dict (all keys optional):
+      writes: [{name, nonce, ciphertext, key_id, updated_at,
+                agent_ids, expiry}] -- upsert semantics identical
+                to upsert_secret: agent_ids=None keeps grants on
+                replace (a new row starts grantless, stale grants
+                cleared), a list replaces them; expiry is
+                SECRET_EXPIRY_KEEP or (validity_days, expires_at).
+      deletes: [name, ...] -- row + grants, applied before writes.
+      meta_writes: {key: value} -- secret_vault_meta upserts.
+      result: returned to the caller after commit.
+    Ciphertext only, as everywhere in this layer: build runs in
+    app/secret_vault.py and encrypts there. build must not call
+    back into storage (a nested borrow shares this connection and
+    its transaction), and must not block: the writer lock is held
+    for its whole run (busy_timeout bounds other writers' wait).
+    Any exception from build or from applying the plan rolls the
+    whole plan back and propagates. Must not be called inside
+    another storage transaction on the same connection.
+    """
+    with connect() as conn:
+        conn.isolation_level = None  # manual transaction control
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+            if names is None:
+                rows = conn.execute(
+                    "SELECT * FROM secrets WHERE tenant_id=?"
+                    " ORDER BY name", (tenant_id,)).fetchall()
+            elif names:
+                placeholders = ",".join("?" for _ in names)
+                rows = conn.execute(
+                    f"SELECT * FROM secrets WHERE tenant_id=?"
+                    f" AND name IN ({placeholders})",
+                    (tenant_id, *names)).fetchall()
+            else:
+                rows = []
+            meta = {
+                r["key"]: r["value"] for r in conn.execute(
+                    "SELECT key, value FROM secret_vault_meta"
+                    " WHERE tenant_id=?", (tenant_id,)).fetchall()
+            }
+            plan = build([dict(r) for r in rows], meta) or {}
+            for name in plan.get("deletes", []):
+                conn.execute(
+                    "DELETE FROM secrets WHERE tenant_id=? AND name=?",
+                    (tenant_id, name))
+                conn.execute(
+                    "DELETE FROM secret_grants"
+                    " WHERE tenant_id=? AND name=?",
+                    (tenant_id, name))
+            for write in plan.get("writes", []):
+                name = write["name"]
+                now_iso = write["updated_at"]
+                expiry = write.get("expiry", SECRET_EXPIRY_KEEP)
+                exists = conn.execute(
+                    "SELECT 1 FROM secrets WHERE tenant_id=? AND name=?",
+                    (tenant_id, name)).fetchone()
+                if exists:
+                    if expiry is SECRET_EXPIRY_KEEP:
+                        conn.execute(
+                            "UPDATE secrets SET nonce=?, ciphertext=?,"
+                            " key_id=?, updated_at=?"
+                            " WHERE tenant_id=? AND name=?",
+                            (write["nonce"], write["ciphertext"],
+                             write["key_id"], now_iso, tenant_id, name))
+                    else:
+                        validity_days, expires_at = expiry
+                        conn.execute(
+                            "UPDATE secrets SET nonce=?, ciphertext=?,"
+                            " key_id=?, updated_at=?, validity_days=?,"
+                            " expires_at=?, reminded_7d=0, reminded_3d=0,"
+                            " reminded_1d=0"
+                            " WHERE tenant_id=? AND name=?",
+                            (write["nonce"], write["ciphertext"],
+                             write["key_id"], now_iso, validity_days,
+                             expires_at, tenant_id, name))
+                else:
+                    validity_days, expires_at = (
+                        (None, None) if expiry is SECRET_EXPIRY_KEEP
+                        else expiry)
+                    conn.execute(
+                        "INSERT INTO secrets (tenant_id, name, nonce,"
+                        " ciphertext, key_id, created_at, updated_at,"
+                        " validity_days, expires_at)"
+                        " VALUES (?,?,?,?,?,?,?,?,?)",
+                        (tenant_id, name, write["nonce"],
+                         write["ciphertext"], write["key_id"], now_iso,
+                         now_iso, validity_days, expires_at))
+                agent_ids = write.get("agent_ids")
+                if agent_ids is not None or not exists:
+                    conn.execute(
+                        "DELETE FROM secret_grants"
+                        " WHERE tenant_id=? AND name=?",
+                        (tenant_id, name))
+                    conn.executemany(
+                        "INSERT INTO secret_grants (tenant_id, name,"
+                        " agent_id, granted_at) VALUES (?,?,?,?)",
+                        [(tenant_id, name, a, now_iso)
+                         for a in (agent_ids or [])])
+            for key, value in plan.get("meta_writes", {}).items():
+                conn.execute(
+                    "INSERT INTO secret_vault_meta"
+                    " (tenant_id, key, value, updated_at)"
+                    " VALUES (?,?,?,?)"
+                    " ON CONFLICT (tenant_id, key) DO UPDATE SET"
+                    " value=excluded.value,"
+                    " updated_at=excluded.updated_at",
+                    (tenant_id, key, value,
+                     datetime.now(timezone.utc).isoformat()))
+            conn.execute("COMMIT")
+            return plan.get("result")
+        except BaseException:
+            if conn.in_transaction:
+                conn.execute("ROLLBACK")
+            raise
 
 
 def set_secret_grants(tenant_id, name, agent_ids, now_iso):

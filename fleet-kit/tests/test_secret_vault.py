@@ -10,6 +10,7 @@ import json
 import os
 import sqlite3
 import stat
+from datetime import datetime
 from pathlib import Path
 
 import pytest
@@ -392,6 +393,13 @@ def test_detail_echoes_connector_sync_metadata_never_key(client):
         "connected_at": "2026-12-19T00:00:00.000",
         "base_url": "https://api.github.com",
         "version": 1766000000000, "fingerprint": "abc123",
+        # #342 tombstone-pair join: PUT ensured the known-null
+        # cleared marker, so the pair reads known with null stamps.
+        "tomb_stamp": None, "cleared_stamp": None,
+        "cleared_kind": None, "pair_known": True,
+        # cred_stamp = credential row updated_at (server stamp).
+        "cred_stamp": int(datetime.fromisoformat(
+            detail["updated_at"]).timestamp() * 1000),
     }
     assert detail["sensitive_field_names"] == ["key"]
 

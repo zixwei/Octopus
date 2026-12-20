@@ -1105,6 +1105,13 @@ _VAULT_ERROR_STATUS = {
     "secret_not_found": 404,
     "secret_not_granted": 403,
     "hub_only_secret": 400,
+    # #342 connector tombstone pair write layer: monotonicity and
+    # managed-record protections are client errors, never 404s that
+    # would pretend the waterline record does not exist.
+    "cleared_stamp_regression": 409,
+    "managed_secret": 400,
+    "managed_secret_expiry": 400,
+    "managed_secret_delete_protected": 409,
     "secret_vault_unavailable": 503,
     "secret_decrypt_failed": 503,
 }
