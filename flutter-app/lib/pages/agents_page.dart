@@ -88,6 +88,21 @@ bool connectWaitConfirmed(Agent? agent, DateTime codeGeneratedAt) {
 
 /// 是否作为真实成员展示。
 bool isDisplayMember(Agent agent) => !kSeedAgentIds.contains(agent.agentId);
+/// 1:1 对话只认双方: 第三方创建的共享任务 (如指令台账) 不是单聊,
+/// 其消息也不进单聊页。console 是用户本人发送身份。
+bool isDirectConversationTask(TaskItem t, String agentId) {
+  final String? creator = t.createdByAgentId;
+  return creator == null || creator == 'console' || creator == agentId;
+}
+
+List<TaskMessage> directConversationMessages(
+    List<TaskMessage> msgs, String agentId) {
+  return msgs
+      .where((TaskMessage m) =>
+          m.senderAgentId == 'console' || m.senderAgentId == agentId)
+      .toList();
+}
+
 
 /// 拖动落位 (#yta086): ReorderableListView 的 newIndex 是移除前坐标,
 /// 向下拖时要减一。越界/原地不动都原样返回。
@@ -2346,7 +2361,8 @@ class _ConversationPaneState extends ConsumerState<_ConversationPane> {
         .where((TaskItem t) =>
             t.agentId == _agentId &&
             (t.status == 'working' || t.status == 'submitted') &&
-            !_isGroupTask(t))
+            !_isGroupTask(t) &&
+            isDirectConversationTask(t, _agentId))
         .toList();
     if (candidates.isEmpty) return null;
     candidates.sort((TaskItem a, TaskItem b) =>
@@ -2428,6 +2444,11 @@ class _ConversationPaneState extends ConsumerState<_ConversationPane> {
     try {
       final List<TaskMessage> msgs =
           await ref.read(apiClientProvider).listTaskMessages(task.taskId);
+      final List<TaskMessage> direct =
+          directConversationMessages(msgs, _agentId);
+      msgs
+        ..clear()
+        ..addAll(direct);
       msgs.sort((TaskMessage a, TaskMessage b) =>
           (a.createdAt ?? DateTime(0)).compareTo(b.createdAt ?? DateTime(0)));
       if (!mounted) return;
