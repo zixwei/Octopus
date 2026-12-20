@@ -2589,6 +2589,12 @@ def create_batch(body: BatchTaskIn, auth=Depends(require_task_auth)):
 def _is_task_participant(task: dict, agent_id: str, messages=None) -> bool:
     """#qela9z/#axb1ea: an agent takes part in a task as its assignee,
     its creator, or the sender/recipient of one of its messages."""
+    # Group chat tasks: current members only. Removed members lose
+    # read/reply even as assignee or past message party; current
+    # members may read and reply on any copy (Cue 403, 2026-12-20).
+    if db.is_group_chat_task(task["task_id"]):
+        return (agent_id == task["agent_id"]
+                or db.is_group_chat_task_member(task["task_id"], agent_id))
     if agent_id in (task["agent_id"], task.get("created_by_agent_id")):
         return True
     if messages is None:
@@ -4035,8 +4041,18 @@ def create_approval(body: ApprovalRequestBody, auth=Depends(require_task_auth)):
 
 
 @app.get("/approvals")
-def list_approvals(auth=Depends(require_api_key)):
-    return approvals_service.list_approvals(tenant_id=auth["tenant_id"])
+def list_approvals(status: str = None, limit: int = None, offset: int = 0,
+                   auth=Depends(require_api_key)):
+    if limit is not None:
+        limit = max(1, min(limit, 500))
+    return approvals_service.list_approvals(
+        tenant_id=auth["tenant_id"], status=status, limit=limit,
+        offset=max(0, offset))
+
+
+@app.get("/approvals/counts")
+def approval_counts_route(auth=Depends(require_api_key)):
+    return approvals_service.approval_counts(tenant_id=auth["tenant_id"])
 
 
 @app.get("/approvals/{approval_id}")

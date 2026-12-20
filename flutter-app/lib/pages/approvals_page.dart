@@ -76,6 +76,8 @@ class _ApprovalsPageState extends ConsumerState<ApprovalsPage> {
   final Set<String> _revokingGrantIds = <String>{};
   // 授权列表拉取失败标记 (M6): 显示陈旧提示, 不静默装空。
   bool _grantsStale = false;
+  // 服务端待审总数 (counts 口径); null 时回退已载长度。
+  int? _serverPendingCount;
 
   // SSE 驱动刷新 (#yrqyzz); 仅在 SSE 断开超过 eventStreamFallbackAfter
   // 仍未恢复时启用 30s 降级轮询, UI 标"离线-轮询中", 恢复即停。
@@ -149,7 +151,35 @@ class _ApprovalsPageState extends ConsumerState<ApprovalsPage> {
     }
     try {
       final client = ref.read(apiClientProvider);
-      final approvals = await client.listApprovals();
+      final List<Approval> pending = <Approval>[];
+      final Set<String> pendingIds = <String>{};
+      for (int page = 0;; page++) {
+        final List<Approval> batch = await client.listApprovals(
+            status: 'pending', limit: 200, offset: page * 200);
+        int added = 0;
+        for (final Approval a in batch) {
+          if (pendingIds.add(a.approvalId)) {
+            pending.add(a);
+            added++;
+          }
+        }
+        if (batch.length < 200 || added == 0) break;
+      }
+      // counts 只校标题数字, 不挡首屏: 后台拉, 到手再刷标题。
+      unawaited(() async {
+        try {
+          final int n = await client.pendingApprovalCount();
+          if (mounted && generation == _loadGeneration) {
+            setState(() => _serverPendingCount = n);
+          }
+        } catch (_) {}
+      }());
+      final List<Approval> rest = await client.listApprovals(limit: 200);
+      final Set<String> seen = pending.map((Approval a) => a.approvalId).toSet();
+      final List<Approval> approvals = <Approval>[
+        ...pending,
+        ...rest.where((Approval a) => !seen.contains(a.approvalId)),
+      ];
       if (!mounted || generation != _loadGeneration) return;
       // 审批到手先渲染。待接入成员是补充信息, 后台加载:
       // /agents 经 Funnel 实测 22-41s, 串行等它曾让已到手的
@@ -416,12 +446,13 @@ class _ApprovalsPageState extends ConsumerState<ApprovalsPage> {
     }
     if (!mounted) return;
     setState(() => _bulkApproving = false);
+    // 结果先弹, counts 后台校标题, 不等 counts 才给反馈。
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
-        content: Text(failed.isEmpty
-            ? trf('已全部批准 {0} 项', <Object?>[ok])
-            : trf('已批准 {0} 项, 失败 {1} 项: {2}',
-                <Object?>[ok, failed.length, failed.join(', ')])),
+        content: Text(failed.isNotEmpty
+            ? trf('已批准 {0} 项, 失败 {1} 项: {2}',
+                <Object?>[ok, failed.length, failed.join(', ')])
+            : trf('已批准 {0} 项', <Object?>[ok])),
       ),
     );
     unawaited(_load(silent: true));
@@ -652,7 +683,8 @@ class _ApprovalsPageState extends ConsumerState<ApprovalsPage> {
   }
 
   int get _pendingCount =>
-      _approvals.where((Approval a) => a.status == 'pending').length +
+      (_serverPendingCount ??
+          _approvals.where((Approval a) => a.status == 'pending').length) +
       _pendingMembers.length;
 
   bool get _showPendingMembers =>

@@ -1011,3 +1011,26 @@ def test_dispatched_wake_prompt_is_stored_body_with_skill_block(
     assert prompt == stored[0]
     assert "Skillpedia" in prompt and "危险技能" in prompt
     assert prompt != "build ui animation please"
+
+
+def test_removed_non_assignee_endpoint_matrix(client):
+    cid = _chat(client)["chat_id"]
+    deliveries = _send(client, cid).json()["deliveries"]
+    t1 = _task_of(deliveries, "g1")["task_id"]
+    t3 = _task_of(deliveries, "g3")["task_id"]
+    assert client.post(f"/group-chats/{cid}/members/g3/remove",
+                       headers=ADMIN).status_code == 200
+    # Removed non-assignee: detail 404, send 403, list excludes.
+    assert client.get(f"/tasks/{t1}", headers=KEYS["g3"]).status_code == 404
+    r = client.post(f"/tasks/{t1}/messages", headers=KEYS["g3"], json={
+        "sender_agent_id": "g3", "event_type": "reply",
+        "payload": {"text": "hi"}})
+    assert r.status_code == 403, r.text
+    listed = client.get("/tasks", headers=KEYS["g3"]).json()
+    ids = [t["task_id"] for t in (listed if isinstance(listed, list)
+                                  else listed.get("tasks", []))]
+    assert t1 not in ids
+    # Removed assignee keeps own copy.
+    assert client.get(f"/tasks/{t3}", headers=KEYS["g3"]).status_code == 200
+    # Current member reads another member copy.
+    assert client.get(f"/tasks/{t1}", headers=KEYS["g2"]).status_code == 200

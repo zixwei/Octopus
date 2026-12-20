@@ -1383,14 +1383,20 @@ class _MainShellState extends ConsumerState<MainShell> {
   Future<void> _refreshApprovals({bool notify = false}) async {
     final int generation = _approvalGate.begin();
     try {
-      final List<Approval> list = await ref.read(apiClientProvider).listApprovals();
+      final api = ref.read(apiClientProvider);
+      final List<Approval> list =
+          await api.listApprovals(status: 'pending', limit: 100);
+      int totalPending = list.length;
+      try {
+        totalPending = await api.pendingApprovalCount();
+      } catch (_) {}
       if (!_approvalGate.accept(generation)) return;
       final List<Approval> pending =
           list.where((Approval a) => a.status == 'pending').toList();
       final Set<String> ids = pending.map((Approval a) => a.approvalId).toSet();
       final Set<String>? seen = _seenPending;
       _seenPending = ids;
-      if (mounted) setState(() => _pendingCount = pending.length);
+      if (mounted) setState(() => _pendingCount = totalPending);
       if (!notify || seen == null || appPrefs.value['notifyNewApprovals'] != true) {
         return;
       }

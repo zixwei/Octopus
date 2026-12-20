@@ -30,7 +30,7 @@ class _SlowAgentsClient extends ApiClient {
   bool decided = false;
 
   @override
-  Future<List<Approval>> listApprovals() async => <Approval>[
+  Future<List<Approval>> listApprovals({String? status, int limit = 200, int offset = 0}) async => <Approval>[
         decided
             ? Approval(
                 approvalId: 'ap-1',
@@ -64,7 +64,7 @@ class _TimeoutClient extends ApiClient {
   _TimeoutClient() : super(authStore: AuthStore());
 
   @override
-  Future<List<Approval>> listApprovals() async =>
+  Future<List<Approval>> listApprovals({String? status, int limit = 200, int offset = 0}) async =>
       throw ApiException.timeout();
 
   @override
@@ -107,10 +107,40 @@ class _ScriptedClient extends ApiClient {
   int revokeCalls = 0;
 
   @override
-  Future<List<Approval>> listApprovals() {
+  Future<List<Approval>> listApprovals({String? status, int limit = 200, int offset = 0}) {
+    listApprovalsCalls++;
+    if (repeatFullPage && status == 'pending') {
+      return Future<List<Approval>>.value(List<Approval>.generate(
+          200, (int i) => _ap('ap-$i', 'pending')));
+    }
+    // Page fetches pending then recent; scripted tests drive one load
+    // generation, so both calls share the generation completer.
+    if (offset > 0) return Future<List<Approval>>.value(<Approval>[]);
+    if (status == null && approvalCalls.isNotEmpty) {
+      return approvalCalls.last.future;
+    }
     final Completer<List<Approval>> c = Completer<List<Approval>>();
     approvalCalls.add(c);
     return c.future;
+  }
+
+  int pendingCountValue = 0;
+  Completer<int>? pendingCountGate;
+  final List<Completer<int>> pendingCountGates = <Completer<int>>[];
+  bool queuePendingCounts = false;
+  bool repeatFullPage = false;
+  int listApprovalsCalls = 0;
+
+  @override
+  Future<int> pendingApprovalCount() {
+    if (queuePendingCounts) {
+      final Completer<int> gate = Completer<int>();
+      pendingCountGates.add(gate);
+      return gate.future;
+    }
+    final Completer<int>? gate = pendingCountGate;
+    if (gate != null) return gate.future;
+    return Future<int>.value(pendingCountValue);
   }
 
   @override
@@ -211,6 +241,80 @@ void main() {
     await tester.pump(const Duration(milliseconds: 200));
     expect(find.textContaining('Hub 响应太慢'), findsOneWidget);
     expect(find.text('重试'), findsOneWidget);
+  });
+
+  testWidgets('counts 挂起不挡首屏渲染', (WidgetTester tester) async {
+    final _ScriptedClient client = _ScriptedClient();
+    client.pendingCountGate = Completer<int>();
+    await tester.pumpWidget(_wrap(client));
+    await tester.pump();
+    client.approvalCalls.single.complete(<Approval>[_ap('ap-1', 'pending')]);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(find.textContaining('待批准'), findsWidgets);
+    expect(find.byType(CircularProgressIndicator), findsNothing);
+  });
+
+  testWidgets('counts 挂起一键批准即时弹, gate 完成标题更新',
+      (WidgetTester tester) async {
+    final _ScriptedClient client = _ScriptedClient();
+    client.onApprove = (String id) async => _ap(id, 'granted');
+    client.pendingCountGate = Completer<int>();
+    await tester.pumpWidget(_wrap(client));
+    await tester.pump();
+    client.approvalCalls.single
+        .complete(<Approval>[_ap('ap-1', 'pending'), _ap('ap-2', 'pending')]);
+    await tester.pump();
+    client.agentCalls.single.complete(<Agent>[]);
+    await tester.pump();
+    await tester.tap(find.text('一键批准 (2)'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.textContaining('已批准 2 项'), findsOneWidget);
+    client.pendingCountGate!.complete(7);
+    if (client.approvalCalls.length > 1 &&
+        !client.approvalCalls[1].isCompleted) {
+      client.approvalCalls[1]
+          .complete(<Approval>[_ap('ap-1', 'granted'), _ap('ap-2', 'granted')]);
+    }
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(find.textContaining('7 项'), findsWidgets);
+  });
+
+  testWidgets('旧 counts 迟到不覆盖新标题数', (WidgetTester tester) async {
+    final _ScriptedClient client = _ScriptedClient();
+    client.queuePendingCounts = true;
+    await tester.pumpWidget(_wrap(client));
+    await tester.pump();
+    client.approvalCalls.single.complete(<Approval>[_ap('ap-1', 'pending')]);
+    await tester.pump();
+    client.agentCalls.single.complete(<Agent>[]);
+    await tester.pump();
+    // 批准触发第二代静默 reload, 新 counts 先到, 旧 counts 迟到。
+    client.onApprove = (String id) async => _ap(id, 'granted');
+    await tester.tap(find.text('批准'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 700));
+    client.approvalCalls[1].complete(<Approval>[_ap('ap-1', 'granted')]);
+    await tester.pump();
+    client.pendingCountGates[1].complete(3);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 100));
+    client.pendingCountGates[0].complete(9);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(find.textContaining('9 项'), findsNothing);
+  });
+
+  testWidgets('分页零新 id 断环不无限翻页', (WidgetTester tester) async {
+    final _ScriptedClient client = _ScriptedClient();
+    client.repeatFullPage = true;
+    await tester.pumpWidget(_wrap(client));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 200));
+    expect(client.listApprovalsCalls, lessThanOrEqualTo(4));
+    expect(find.textContaining('待批准'), findsWidgets);
   });
 
   // B1 回归: 成员未 settled 时不得宣称全部处理完/暂无审批。
@@ -425,7 +529,7 @@ void main() {
     await tester.pump(const Duration(milliseconds: 300));
     expect(client.approveCalls, 2);
     expect(find.text('批准'), findsNothing);
-    expect(find.textContaining('已全部批准 2 项'), findsOneWidget);
+    expect(find.textContaining('已批准 2 项'), findsOneWidget);
     if (client.approvalCalls.length > 1 &&
         !client.approvalCalls[1].isCompleted) {
       client.approvalCalls[1]
@@ -599,7 +703,7 @@ void main() {
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 300));
     expect(client.approveCalls, 3);
-    expect(find.textContaining('已全部批准 3 项'), findsOneWidget);
+    expect(find.textContaining('已批准 3 项'), findsOneWidget);
     if (client.approvalCalls.length > 1 &&
         !client.approvalCalls[1].isCompleted) {
       client.approvalCalls[1].complete(<Approval>[

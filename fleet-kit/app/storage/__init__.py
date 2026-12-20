@@ -2723,18 +2723,35 @@ def get_approval(approval_id, tenant_id=None):
         return dict(row) if row else None
 
 
-def list_approvals(tenant_id=None):
+def list_approvals(tenant_id=None, status=None, limit=None, offset=0):
     with connect() as conn:
-        if tenant_id is None:
-            rows = conn.execute(
-                "SELECT * FROM approvals ORDER BY created_at"
-            ).fetchall()
+        where, params = [], []
+        if tenant_id is not None:
+            where.append("tenant_id=?")
+            params.append(tenant_id)
+        if status is not None:
+            where.append("status=?")
+            params.append(status)
+        sql = "SELECT * FROM approvals"
+        if where:
+            sql += " WHERE " + " AND ".join(where)
+        if limit is not None:
+            sql += " ORDER BY created_at DESC, approval_id DESC LIMIT ? OFFSET ?"
+            params += [int(limit), int(offset or 0)]
         else:
-            rows = conn.execute(
-                "SELECT * FROM approvals WHERE tenant_id=? ORDER BY created_at",
-                (tenant_id,),
-            ).fetchall()
+            sql += " ORDER BY created_at, approval_id"
+        rows = conn.execute(sql, params).fetchall()
         return [dict(r) for r in rows]
+
+
+def approval_counts(tenant_id):
+    with connect() as conn:
+        rows = conn.execute(
+            "SELECT status, COUNT(*) AS count FROM approvals "
+            "WHERE tenant_id=? GROUP BY status",
+            (tenant_id,),
+        ).fetchall()
+        return {r["status"]: r["count"] for r in rows}
 
 
 def insert_approval_grant(grant_id, tenant_id, requested_by, operation,
@@ -3493,13 +3510,8 @@ def list_tasks(tenant_id=None, group_id=None, participant_agent_id=None, project
         if participant_agent_id is not None:
             # #qela9z: an agent credential only sees tasks it takes part
             # in -- assignee, creator, or sender/recipient of a message.
-            conditions.append(
-                "(agent_id = ? OR created_by_agent_id = ? OR EXISTS ("
-                "SELECT 1 FROM messages WHERE messages.task_id = tasks.task_id"
-                " AND (messages.sender_agent_id = ?"
-                " OR messages.recipient_agent_id = ?)))"
-            )
-            params.extend([participant_agent_id] * 4)
+            conditions.append(_task_participant_clause("tasks"))
+            params.extend([participant_agent_id] * 6)
         where = f" WHERE {' AND '.join(conditions)}" if conditions else ""
         if limit is None:
             rows = conn.execute(
@@ -4044,6 +4056,28 @@ def get_group_chat_task(chat_id, task_id):
             (chat_id, task_id),
         ).fetchone()
     return dict(row) if row else None
+
+
+def is_group_chat_task(task_id):
+    with connect() as conn:
+        row = conn.execute(
+            "SELECT 1 FROM group_chat_tasks WHERE task_id = ? LIMIT 1",
+            (task_id,)).fetchone()
+    return row is not None
+
+
+def is_group_chat_task_member(task_id, agent_id):
+    """True when task_id is mapped to a group chat (group_chat_tasks,
+    the trusted mapping) and agent_id is a current member of it."""
+    with connect() as conn:
+        row = conn.execute(
+            "SELECT 1 FROM group_chat_tasks gct "
+            "JOIN group_chat_members gcm ON gcm.chat_id = gct.chat_id "
+            "WHERE gct.task_id = ? AND gcm.agent_id = ? "
+            "AND gcm.status = 'member' LIMIT 1",
+            (task_id, agent_id),
+        ).fetchone()
+    return row is not None
 
 
 def list_group_chat_tasks(chat_id):
@@ -6493,10 +6527,22 @@ def _message_text_expr(alias):
 
 
 def _task_participant_clause(alias):
+    # Group-mapped tasks: current members only (removed members lose
+    # access except own assigned copy); other tasks: assignee,
+    # creator, or message party. 6 placeholders, same agent id.
     return (
-        f"({alias}.agent_id = ? OR {alias}.created_by_agent_id = ? OR EXISTS ("
-        f"SELECT 1 FROM messages pm WHERE pm.task_id = {alias}.task_id"
-        " AND (pm.sender_agent_id = ? OR pm.recipient_agent_id = ?)))"
+        f"(({alias}.agent_id = ? AND EXISTS (SELECT 1 FROM group_chat_tasks gct0"
+        f" WHERE gct0.task_id = {alias}.task_id))"
+        f" OR (EXISTS (SELECT 1 FROM group_chat_tasks gct"
+        f" JOIN group_chat_members gcm ON gcm.chat_id = gct.chat_id"
+        f" WHERE gct.task_id = {alias}.task_id AND gcm.agent_id = ?"
+        " AND gcm.status = 'member'))"
+        f" OR (NOT EXISTS (SELECT 1 FROM group_chat_tasks gct2"
+        f" WHERE gct2.task_id = {alias}.task_id)"
+        f" AND ({alias}.agent_id = ? OR {alias}.created_by_agent_id = ?"
+        f" OR EXISTS (SELECT 1 FROM messages pm"
+        f" WHERE pm.task_id = {alias}.task_id"
+        " AND (pm.sender_agent_id = ? OR pm.recipient_agent_id = ?)))))"
     )
 
 
@@ -6523,7 +6569,7 @@ def search_tasks(tenant_id, pattern, participant_agent_id=None, limit=20):
     params = [pattern, tenant_id, pattern, pattern]
     if participant_agent_id is not None:
         conditions.append(_task_participant_clause("t"))
-        params.extend([participant_agent_id] * 4)
+        params.extend([participant_agent_id] * 6)
     params.append(limit)
     with connect() as conn:
         rows = conn.execute(
@@ -6830,7 +6876,7 @@ def search_task_messages(tenant_id, pattern, participant_agent_id=None,
     params = [tenant_id, tenant_id, pattern]
     if participant_agent_id is not None:
         conditions.append(_task_participant_clause("t"))
-        params.extend([participant_agent_id] * 4)
+        params.extend([participant_agent_id] * 6)
     params.append(limit)
     with connect() as conn:
         rows = conn.execute(
