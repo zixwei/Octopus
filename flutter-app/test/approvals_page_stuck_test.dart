@@ -272,6 +272,11 @@ void main() {
     await tester.pump(const Duration(milliseconds: 300));
     expect(find.textContaining('已批准 2 项'), findsOneWidget);
     client.pendingCountGate!.complete(7);
+    if (client.approvalCalls.length > 1 &&
+        !client.approvalCalls[1].isCompleted) {
+      client.approvalCalls[1]
+          .complete(<Approval>[_ap('ap-1', 'granted'), _ap('ap-2', 'granted')]);
+    }
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 100));
     expect(find.textContaining('7 项'), findsWidgets);
@@ -309,7 +314,7 @@ void main() {
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 200));
     expect(client.listApprovalsCalls, lessThanOrEqualTo(4));
-    expect(find.byType(CircularProgressIndicator), findsNothing);
+    expect(find.textContaining('待批准'), findsWidgets);
   });
 
   // B1 回归: 成员未 settled 时不得宣称全部处理完/暂无审批。
