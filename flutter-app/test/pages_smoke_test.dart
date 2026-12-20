@@ -181,7 +181,7 @@ class _FakeApiClient extends ApiClient {
   }
 
   @override
-  Future<List<Approval>> listApprovals() async {
+  Future<List<Approval>> listApprovals({String? status, int limit = 200}) async {
     return <Approval>[
       Approval(
         approvalId: 'ap-1',
@@ -347,7 +347,7 @@ class _UnpaidFakeApiClient extends _FakeApiClient {
 /// P0 任务板: 一个待审任务、一个租约中任务、两行心跳 (一行超时)、一张操作卡。
 class _MixedApprovalsFakeApiClient extends _FakeApiClient {
   @override
-  Future<List<Approval>> listApprovals() async {
+  Future<List<Approval>> listApprovals({String? status, int limit = 200}) async {
     return <Approval>[
       Approval(
         approvalId: 'ap-pending',
@@ -470,7 +470,7 @@ class _FleetFakeApiClient extends _FakeApiClient {
   }
 
   @override
-  Future<List<Approval>> listApprovals() async {
+  Future<List<Approval>> listApprovals({String? status, int limit = 200}) async {
     return <Approval>[
       Approval(
         approvalId: 'ap-card',
@@ -534,7 +534,7 @@ class _SeedOnlyFakeApiClient extends _FakeApiClient {
   Future<List<TaskItem>> listTasks({String? groupId}) async => <TaskItem>[];
 
   @override
-  Future<List<Approval>> listApprovals() async => <Approval>[];
+  Future<List<Approval>> listApprovals({String? status, int limit = 200}) async => <Approval>[];
 
   @override
   Future<List<dynamic>> getList(String path,
@@ -644,7 +644,7 @@ class _PendingUnsupportedFakeApiClient extends _FakeApiClient {
   }
 
   @override
-  Future<List<Approval>> listApprovals() async => <Approval>[];
+  Future<List<Approval>> listApprovals({String? status, int limit = 200}) async => <Approval>[];
 
   @override
   Future<Map<String, dynamic>> createConnectCode({
@@ -729,7 +729,7 @@ class _SseCountingApiClient extends _FakeApiClient {
   }
 
   @override
-  Future<List<Approval>> listApprovals() {
+  Future<List<Approval>> listApprovals({String? status, int limit = 200}) {
     listApprovalsCount++;
     return super.listApprovals();
   }

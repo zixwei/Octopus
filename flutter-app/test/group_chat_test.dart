@@ -140,7 +140,7 @@ class _GroupFakeApiClient extends ApiClient {
       ];
 
   @override
-  Future<List<Approval>> listApprovals() async => <Approval>[];
+  Future<List<Approval>> listApprovals({String? status, int limit = 200}) async => <Approval>[];
 
   @override
   Future<Map<String, dynamic>> getAgentSubscription(String agentId) async =>

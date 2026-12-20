@@ -30,7 +30,7 @@ class _SlowAgentsClient extends ApiClient {
   bool decided = false;
 
   @override
-  Future<List<Approval>> listApprovals() async => <Approval>[
+  Future<List<Approval>> listApprovals({String? status, int limit = 200}) async => <Approval>[
         decided
             ? Approval(
                 approvalId: 'ap-1',
@@ -64,7 +64,7 @@ class _TimeoutClient extends ApiClient {
   _TimeoutClient() : super(authStore: AuthStore());
 
   @override
-  Future<List<Approval>> listApprovals() async =>
+  Future<List<Approval>> listApprovals({String? status, int limit = 200}) async =>
       throw ApiException.timeout();
 
   @override
@@ -107,7 +107,7 @@ class _ScriptedClient extends ApiClient {
   int revokeCalls = 0;
 
   @override
-  Future<List<Approval>> listApprovals() {
+  Future<List<Approval>> listApprovals({String? status, int limit = 200}) {
     final Completer<List<Approval>> c = Completer<List<Approval>>();
     approvalCalls.add(c);
     return c.future;
