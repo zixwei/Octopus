@@ -676,17 +676,49 @@ def _segment_value(seg):
     return _structural_value(seg)
 
 
-def _merge_compound_segments(segments):
+def _spanned_segments(variant, camel):
+    """Segments with original spans: (text, start, end).
+    camel=True also splits case boundaries (tokenValue ->
+    token|Value, APIKey -> API|Key) before filler skipping;
+    camel=False splits on separators only, so a mixed-case
+    value token stays whole for the value-shape judgment.
+    The raw span between two segments is variant[end:start]
+    of the neighbours -- separator originals are preserved,
+    never discarded (B-BIND-R31)."""
+    segments = []
+    for m in re.finditer(r"[A-Za-z0-9]+", str(variant)):
+        run, base = m.group(), m.start()
+        if not camel:
+            segments.append((run, base, m.end()))
+            continue
+        starts = [0]
+        for i in range(1, len(run)):
+            prev, cur = run[i - 1], run[i]
+            nxt = run[i + 1] if i + 1 < len(run) else ""
+            if ((prev.islower() or prev.isdigit())
+                    and cur.isupper()) or (
+                    prev.isupper() and cur.isupper()
+                    and nxt.islower()):
+                starts.append(i)
+        starts.append(len(run))
+        for a, b in zip(starts, starts[1:]):
+            segments.append((run[a:b], base + a, base + b))
+    return segments
+
+
+def _merge_compound_spanned(segments):
+    """Compound subjects (api key, access token) merge into
+    one spanned segment covering both parts."""
     merged = []
-    lowers = {}
     i = 0
     while i < len(segments):
         if i + 1 < len(segments):
-            pair = tuple(
-                lowers.setdefault(seg, seg.lower())
-                for seg in segments[i:i + 2])
+            pair = (segments[i][0].lower(),
+                    segments[i + 1][0].lower())
             if pair in _COMPOUND_SUBJECTS:
-                merged.append(_COMPOUND_SUBJECTS[pair])
+                merged.append((_COMPOUND_SUBJECTS[pair],
+                               segments[i][1],
+                               segments[i + 1][2]))
                 i += 2
                 continue
         merged.append(segments[i])
@@ -694,53 +726,93 @@ def _merge_compound_segments(segments):
     return merged
 
 
-def _raw_segments(variant):
-    """Case-preserving segments of an identifier/ref: split on
-    separators only, so a mixed-case value token stays whole
-    instead of being shredded into camelCase word parts before
-    the value-shape judgment."""
-    return [seg for seg in re.split(r"[^A-Za-z0-9]+", str(variant))
-            if seg]
+def _operator_between(variant, start, end):
+    """Design operator inside the raw span variant[start:end]
+    between a subject segment and its value segment: = (=>,
+    == included), : (:= included), or a copula character
+    (为/是; word copulas are segments, judged by the caller).
+    Quotes/brackets/punctuation around the operator do not
+    block recognition -- the span is judged as written, no
+    punctuation enumeration. A whitespace-delimited dash
+    placeholder slot after the operator (token = -- banana)
+    occupies the value slot, so the following word is not
+    the bound value (known limit, maintained)."""
+    span = variant[start:end]
+    op = max(span.rfind("="), span.rfind(":"),
+             span.rfind("为"), span.rfind("是"))
+    if op < 0:
+        return False
+    tail = span[op + 1:]
+    if re.match(r"\s*-{2,}\s", tail):
+        return False
+    return True
 
 
 @lru_cache(maxsize=512)
 def _segment_binding_hit(variant):
-    """Identifier-form binding (N2/N3): a whole subject segment
-    followed by a structural-value segment (optionally through
-    one filler, or explicitly through a copula segment, which
-    binds any token), or a strong subject glued to a digit-
-    bearing remainder (password123, tokenabc123). Pure-letter
-    descriptive segments after a subject pass, however long the
-    chain (secret-window-2024); the segment right after the
-    subject (past filler/copula) decides."""
+    """Identifier-form binding (N2/N3, B-BIND-R31 span rule):
+    a whole subject segment, filler segments skipped (camel
+    splitting done first), then the deciding segment. If the
+    raw span from the subject segment to the deciding
+    segment contains a design operator (=/=>/:/==/:=/copula)
+    and every intermediate segment is filler, the binding is
+    explicit and any non-empty deciding token refuses --
+    whatever punctuation surrounds the operator
+    (tokenValue=banana, token,=banana, token{value}=banana,
+    token == banana). A non-filler descriptive segment right
+    after the subject decides instead: pure-letter passes
+    however the rest reads (token count = 42,
+    token_data=banana). Without an operator, adjacency
+    refuses only a structural value shape (token value
+    banana passes). Glued strong subject + digit-bearing
+    remainder also binds (password123); a pure-letter glued
+    remainder passes (tokenvalue=banana, known limit)."""
     variant_low = variant.lower()
     glued_subjects = [subject for subject in _STRONG_SUBJECTS
                       if subject in variant_low]
     for segments in (
-            _merge_compound_segments(_segments(variant)),
-            _merge_compound_segments(_raw_segments(variant))):
-        lower_cache = {}
-        for i, seg in enumerate(segments):
-            low = lower_cache.setdefault(seg, seg.lower())
+            _merge_compound_spanned(
+                _spanned_segments(variant, camel=True)),
+            _merge_compound_spanned(
+                _spanned_segments(variant, camel=False))):
+        for i, (seg, seg_start, seg_end) in enumerate(segments):
+            low = seg.lower()
             if low.startswith(_BENIGN_COMPOUNDS):
                 continue
             if low in _STRONG_SUBJECTS or low in _WEAK_SUBJECTS:
                 j = i + 1
                 while j < len(segments) and \
-                        segments[j].lower() in _FILLER:
+                        segments[j][0].lower() in _FILLER:
                     j += 1
-                explicit = False
                 if j < len(segments) and \
-                        segments[j].lower() in _COPULAS:
-                    explicit = True
-                    j += 1
-                if j < len(segments):
-                    nxt = segments[j]
-                    if explicit:
-                        if _bound_token(nxt):
-                            return True
-                    elif _segment_value(nxt):
+                        segments[j][0].lower() in _COPULAS:
+                    # Copula segment binds the next token; a
+                    # trailing filler after the copula is the
+                    # bound token itself (tokenValue is code).
+                    k = j + 1
+                    if k >= len(segments):
+                        k = len(segments) - 1
+                    if k > j and _bound_token(segments[k][0]):
                         return True
+                    continue
+                if j >= len(segments):
+                    # Only filler after the subject: the last
+                    # filler is the bound value when an
+                    # operator precedes it (tokenValue=code,
+                    # token: value); bare filler adjacency
+                    # (token value) passes.
+                    if j > i + 1 and _operator_between(
+                            variant, seg_end,
+                            segments[-1][1]):
+                        return True
+                    continue
+                nxt = segments[j][0]
+                if _operator_between(variant, seg_end,
+                                  segments[j][1]):
+                    if _bound_token(nxt):
+                        return True
+                elif _segment_value(nxt):
+                    return True
                 continue
             # Glued forms inside one segment: password123,
             # mysecret1234, tokenabc123. A pure-letter remainder

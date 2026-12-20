@@ -1182,3 +1182,131 @@ def test_r30_reserved_prefix_reason_order(client):
     out = quota_sync.sync("tenant-a", [
         _row("fast", 0.5, account_ref="sk-" + "a" * 21)])
     assert out["rejected"][0]["reason"] == _PREFIX_REASON, out
+
+
+def test_r32_span_binding_cross():
+    # B-BIND-R31: segment layer keeps span explicitness.
+    # Expectations derived from the N2/N3 grammar: subject
+    # (strong/weak/compound) x separator family (space/_/-/
+    # camelCase/mixed) x filler count x operator-preceding
+    # punctuation x operator x value -- explicit operator in
+    # the subject-to-value span refuses any token; the same
+    # dimensions without an operator refuse only a structural
+    # value, pure-letter adjacency passes.
+    subjects = ["token", "secret", "password", "key", "auth"]
+    fillers = ["value", "code", "string", "text"]
+    reject, allow = [], []
+    for s in subjects:
+        for family in (" ", "_", "-", "camel", "mixed"):
+            for n in (0, 1, 2, 3):
+                if family == "camel":
+                    head = s + "".join(
+                        f.capitalize()
+                        for f in fillers[:n])
+                elif family == "mixed":
+                    head = s + "".join(
+                        (f.capitalize() if k % 2 == 0
+                         else "_" + f)
+                        for k, f in enumerate(fillers[:n]))
+                else:
+                    head = s + "".join(
+                        family + f for f in fillers[:n])
+                for pre in ("", " ", "-", "_", ".", ",", ";",
+                            "|", "+", "{}", "<>", '""'):
+                    for op in ("=banana", "=>banana",
+                               ": banana", "==banana",
+                               ":=banana", " is banana",
+                               " are banana",
+                               " equals banana",
+                               " was banana", "是banana",
+                               "为banana", "=abc12345"):
+                        reject.append(f"{head}{pre}{op}")
+                # Adjacency, no operator: pure-letter passes,
+                # structural refuses (segment layer). Long
+                # camel heads are opaque-shaped on their own
+                # (retained strong-shape layer), so the allow
+                # expectation applies below that length.
+                if len(head) < 20:
+                    allow.append(f"{head} banana")
+                reject.append(f"{head} abc12345")
+    # Compound subjects across separator families.
+    for head in ("api_key", "apiKey", "api-key_value",
+                 "apiKeyValue", "access_token",
+                 "accessTokenValue", "client_secret",
+                 "clientSecretValue", "access-token-code"):
+        for op in ("=banana", ": banana", " is banana",
+                   ",=banana", " == banana"):
+            reject.append(f"{head}{op}")
+        allow.append(f"{head} banana")
+    # Checklist named surface + bracketed filler forms.
+    reject += [
+        "tokenValue=banana", "TokenValue=banana",
+        "tokenVALUE=banana", "secretCode: banana",
+        "passwordValue=banana", "apiKeyValue=banana",
+        "tokenValueCode=banana", "accessTokenValue=banana",
+        "clientSecretValue=banana",
+        '{"tokenValue": "banana"}', "tokenValue_code=banana",
+        "token_valueCode=banana", "tokenValue-code=banana",
+        "token-valueCode=banana", "token{value}=banana",
+        "token<value>=banana", "{token_value}=banana",
+        "token_value}=banana", 'token_value""=banana',
+        "token == banana", "token := banana",
+        "token = = banana", "tokenValue=code",
+        "token,=value", "tokenValue is code",
+        "token = (banana)", "token(value)=banana"]
+    allow += [
+        "token count = 42", "token_data=banana",
+        "token value banana", "tokenValue banana",
+        "Secret Manager", "token-abcdefgh",
+        "tokenvalue=banana", "token = -- banana",
+        "token -> banana", "token values = banana",
+        "token value data = banana", "secret window: banana"]
+    escapes = [c for c in reject if not _screen(c)]
+    assert escapes == [], \
+        f"{len(escapes)}/{len(reject)} escapes: {escapes[:10]}"
+    false_blocks = [c for c in allow if _screen(c)]
+    assert false_blocks == [], \
+        f"{len(false_blocks)}/{len(allow)} false blocks: " \
+        f"{false_blocks[:10]}"
+
+
+def test_r32_span_holdout_generative():
+    # Independent hold-out for B-BIND-R31: seed disjoint from
+    # the main cross and from 303261/303312; hold-out
+    # subjects, random separator family / filler count /
+    # operator-preceding punctuation / operator / value.
+    rnd = random.Random(303432)
+    subjects = ["passwd", "passkey", "credentials",
+                "sessionkey", "masterkey", "cookie", "bearer",
+                "privatekey", "signingkey"]
+    fillers = ["value", "code", "string", "text"]
+    misjudged = []
+    for _ in range(600):
+        s = rnd.choice(subjects)
+        family = rnd.choice((" ", "_", "-", "camel", "mixed"))
+        n = rnd.randint(0, 3)
+        chosen = [rnd.choice(fillers) for _ in range(n)]
+        if family == "camel":
+            head = s + "".join(f.capitalize() for f in chosen)
+        elif family == "mixed":
+            head = s + "".join(
+                (f.capitalize() if k % 2 == 0 else "_" + f)
+                for k, f in enumerate(chosen))
+        else:
+            head = s + "".join(family + f for f in chosen)
+        word = "".join(rnd.choice(string.ascii_lowercase)
+                       for _ in range(rnd.randint(3, 10)))
+        if word in fillers:
+            continue
+        pre = rnd.choice(("", " ", "-", "_", ".", ",", ";",
+                          "|", "+", "{}", "<>", '""', "#",
+                          "@", "~"))
+        op = rnd.choice(("=", "=>", ": ", "==", ":=",
+                         " is ", " are ", " equals ",
+                         " was ", "是", "为"))
+        if not _screen(f"{head}{pre}{op}{word}"):
+            misjudged.append(
+                ("explicit", head, pre, op, word))
+        if len(head) < 20 and _screen(f"{head} {word}"):
+            misjudged.append(("adjacency", head, word))
+    assert misjudged == [], misjudged[:10]
