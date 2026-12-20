@@ -4915,7 +4915,11 @@ def _iso_days_ago(days: int) -> str:
     return (datetime.now(timezone.utc) - timedelta(days=days)).isoformat()
 
 
-def insert_message(envelope):
+class ThirdPartyParticipantError(Exception):
+    pass
+
+
+def insert_message(envelope, direct_guard_agent_id=None):
     """Insert a message. Returns True if inserted, False if the
     idempotency key already exists (duplicate delivery).
 
@@ -4928,6 +4932,23 @@ def insert_message(envelope):
     key = envelope["idempotency_key"]
     legacy = legacy_form_of_key(key)
     with connect() as conn:
+        if direct_guard_agent_id is not None:
+            conn.execute("BEGIN IMMEDIATE")
+            rows = conn.execute(
+                "SELECT sender_agent_id, recipient_agent_id FROM messages"
+                " WHERE task_id = ?", (envelope["task_id"],)).fetchall()
+            parties = {envelope["recipient_agent_id"]}
+            for row in rows:
+                parties.add(row[0]); parties.add(row[1])
+            trow = conn.execute(
+                "SELECT agent_id, created_by_agent_id FROM tasks"
+                " WHERE task_id = ?", (envelope["task_id"],)).fetchone()
+            if trow:
+                parties.add(trow[0]); parties.add(trow[1])
+            if not parties <= {"console", direct_guard_agent_id}:
+                conn.rollback()
+                raise ThirdPartyParticipantError(
+                    "task has third-party participants")
         if legacy != key:
             try:
                 cur = conn.execute(

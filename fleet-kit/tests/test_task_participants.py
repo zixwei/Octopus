@@ -98,3 +98,64 @@ def test_console_send_guard_pure_pair_ok(monkeypatch):
         {"sender_agent_id": "muse", "recipient_agent_id": "console"},
     ])
     main._assert_direct_console_send(_task(), "muse")
+
+
+def test_console_send_endpoint_409_shared_and_200_pure(tmp_path, monkeypatch):
+    import json as _json
+    from conftest import admit_agent
+    from fastapi.testclient import TestClient
+    from app import config, storage
+    from app.identity.keyhash import hash_key_map
+    from app.messaging import now_iso
+
+    db_path = tmp_path / "guard.db"
+    monkeypatch.setenv("AI_FLEET_DB", f"sqlite:///{db_path}")
+    monkeypatch.setenv("AI_FLEET_TENANT_API_KEYS",
+                       _json.dumps(hash_key_map({"key-a": "tenant-a"})))
+    monkeypatch.setenv("AI_FLEET_TENANT_SEND_AS",
+                       _json.dumps({"tenant-a": ["console"]}))
+    monkeypatch.setattr(config, "DATABASE_PATH", str(db_path))
+    storage.init_db()
+    from app.main import app
+    c = TestClient(app)
+    admin = {"X-API-Key": "key-a"}
+    storage.insert_agent("console", "tenant-a", "CONSOLE",
+                         "http://console", [], "Pending", now_iso())
+    admit_agent(c, "key-a", "console", account_ref="guard-console")
+    for agent_id in ("muse", "guse"):
+        r = c.post("/agents", json={"agent_id": agent_id,
+                                    "name": agent_id.upper(),
+                                    "endpoint": f"http://{agent_id}"},
+                   headers=admin)
+        assert r.status_code == 200, r.text
+        admit_agent(c, "key-a", agent_id, account_ref=f"guard-{agent_id}")
+    r = c.post("/tasks", json={"agent_id": "muse", "title": "chat"},
+               headers=admin)
+    assert r.status_code == 200, r.text
+    tid = r.json()["task_id"]
+    # pure pair console send: 200
+    r = c.post(f"/tasks/{tid}/messages", json={
+        "sender_agent_id": "console", "recipient_agent_id": "muse",
+        "event_type": "task.body", "payload": {"text": "hi"},
+    }, headers=admin)
+    assert r.status_code == 200, r.text
+    # third party joins via direct storage insert, then console send: 409
+    from app.messaging import build_envelope
+    storage.insert_message(build_envelope(
+        tenant_id="tenant-a", sender_agent_id="guse",
+        recipient_agent_id="muse", task_id=tid,
+        event_type="reply", payload={"text": "joined"}))
+    r = c.post(f"/tasks/{tid}/messages", json={
+        "sender_agent_id": "console", "recipient_agent_id": "muse",
+        "event_type": "task.body", "payload": {"text": "secret"},
+    }, headers=admin)
+    assert r.status_code == 409, r.text
+    msgs = c.get(f"/tasks/{tid}/messages", headers=admin).json()
+    texts = [m.get("payload", {}).get("text") for m in msgs]
+    assert "secret" not in texts
+    # bootstrap rows carry participants incl third party
+    boot = c.get("/bootstrap", headers=admin)
+    assert boot.status_code == 200, boot.text
+    rows = boot.json().get("tasks") or []
+    row = next((x for x in rows if x.get("task_id") == tid), None)
+    assert row is not None and "guse" in row["participant_agent_ids"]

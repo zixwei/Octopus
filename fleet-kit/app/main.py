@@ -951,8 +951,8 @@ def bootstrap(
         ],
         "group_chats": lambda: group_chat_service.list_chats(
             tenant_id, agent_id),
-        "tasks": lambda: orchestration.list_tasks(
-            tenant_id, limit=tasks_limit),
+        "tasks": lambda: _with_participants_batch(
+            orchestration.list_tasks(tenant_id, limit=tasks_limit)),
         "needs_you": lambda: room_ops_service.needs_you(
             tenant_id, limit=needs_limit),
     }
@@ -3902,6 +3902,15 @@ def send_message(task_id: str, body: MessageIn, auth=Depends(require_task_auth))
             trace_id=body.trace_id or task.get("trace_id"),
             correlation_id=body.correlation_id,
             level=wake_level,
+            direct_guard_agent_id=(
+                task["agent_id"]
+                if body.sender_agent_id == "console" else None),
+        )
+    except db.ThirdPartyParticipantError:
+        raise HTTPException(
+            status_code=409,
+            detail="task has third-party participants; "
+                   "not a direct conversation",
         )
     except Exception:
         _rest_burn(auth, tenant_id, "send_message", consumed_approval)
