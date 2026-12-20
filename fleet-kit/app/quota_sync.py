@@ -1075,16 +1075,16 @@ def _operator_between(variant, start, end):
     return True
 
 
-# Segment-sequence reassembly bounds (B-BIND-R35a): a
+# Segment-sequence reassembly bound (B-BIND-R35a): a
 # separator-split subject (t-oken, t-o-k-e-n,
 # cr3d3nt-141) is recovered by bounded DP over adjacent
 # segment sequences. The concatenation cap covers the
-# longest subject+filler+copula compound; screened
-# strings are <=128 chars, so the variant bound only
-# skips oversized direct screens, which keep the
-# single-segment judgment (guided-bound precedent).
+# longest subject+filler+copula compound and is the
+# only bound: judgment is windowed by segment sequence
+# and concatenation, never skipped for whole-variant
+# length, so a long bound value cannot launder a split
+# subject at its head (B-BIND-R37c).
 _REASSEMBLY_CONCAT_MAX = 32
-_REASSEMBLY_VARIANT_MAX = 512
 # Gap membership is decided by Unicode general category,
 # never by a character enumeration (B-BIND-R36a): the
 # segmenter above cuts ASCII alphanumeric runs, so every
@@ -1163,6 +1163,121 @@ def _reassembled_subject(concat):
     return None
 
 
+def _trailing_gap_glyphs(variant, start, end):
+    """Leet glyphs (@!$|) in the gap after a reassembled
+    sequence's last segment, up to the deciding segment
+    or the end of the variant, stopping at the first
+    value boundary (operator / quote / bracket category
+    / copula character) or descriptive letter/number:
+    a glyph there can be the subject's last spelled
+    letter (cr-3d3n7!4! = banana, the final ! is the
+    l of credential), exactly as a glyph between two
+    segments is kept in the concatenation. A glyph
+    after the operator belongs to the value side and
+    is never collected. Bounded: at most eight glyphs
+    are returned, judged as prefixes by the caller."""
+    glyphs = []
+    for ch in variant[start:end]:
+        if ch in "@!$|":
+            glyphs.append(ch)
+            if len(glyphs) >= 8:
+                break
+        elif ch in _VALUE_BOUNDARY_GAP_CHARS or ch in "为是" \
+                or not _is_separator_gap_char(ch):
+            break
+    return "".join(glyphs)
+
+
+@lru_cache(maxsize=4096)
+def _subject_start_possible(seg):
+    """Prefix pruning (M-PERF-R37): a reassembled
+    subject's first segment must spell a subject prefix
+    under the same glyph readings the folds use (each
+    character folds to the subject letter at its
+    position, or the segment runs past the subject
+    into filler). Starts that cannot begin any subject
+    are skipped without extending the window."""
+    low = seg.lower()
+    for subject in _STRONG_SUBJECTS + _WEAK_SUBJECTS:
+        if all(subject[pos] in _glyph_letters(low[pos])
+               for pos in range(min(len(low),
+                                    len(subject)))):
+            return True
+    return False
+
+
+@lru_cache(maxsize=4096)
+def _concat_prefix_possible(concat):
+    """Extension pruning (M-PERF-R37): a concatenation
+    can still reassemble only while it parses, under
+    per-character glyph folding or glyph removal, as a
+    subject followed by filler words and an optional
+    copula, the last piece possibly partial
+    (tokenval, tokeni, credentia). Every reassembled
+    hit form is such a parse, so an infeasible
+    concatenation and every extension of it are
+    skipped; benign compounds fall out of the grammar
+    (tokeniz, secretary, auth0 are infeasible)."""
+    subjects = _STRONG_SUBJECTS + _WEAK_SUBJECTS
+    # State: (index, phase, word, offset); phase 0 is
+    # the subject, 1 filler/copula, 2 after a copula.
+    stack = [(0, 0, None, 0)]
+    seen = set()
+    while stack:
+        state = stack.pop()
+        if state in seen:
+            continue
+        seen.add(state)
+        index, phase, word, offset = state
+        if index == len(concat):
+            return True
+        ch = concat[index]
+        if ch in "@!$|":
+            # Glyph-removal reading.
+            stack.append((index + 1, phase, word, offset))
+        if word is None:
+            if phase == 0:
+                words = subjects
+            elif phase == 1:
+                words = tuple(_FILLER) + _COPULAS[:4]
+            else:
+                words = ()
+            for candidate in words:
+                stack.append((index, phase, candidate, 0))
+            continue
+        if word[offset] in _glyph_letters(ch):
+            if offset + 1 == len(word):
+                next_phase = 1 if phase == 0 else (
+                    2 if word in _COPULAS else 1)
+                stack.append(
+                    (index + 1, next_phase, None, 0))
+            else:
+                stack.append(
+                    (index + 1, phase, word, offset + 1))
+    return False
+
+
+def _tail_operator_value(variant, seg_end):
+    """A bound token in the tail after the last segment:
+    an operator (= / : / copula character) with an
+    alphanumeric token after it and no ASCII segment
+    left to decide (t-oken = copula-char-as-value,
+    se-cret copula copula). The dash placeholder slot
+    keeps its recorded limit (t-oken = -- copula
+    passes); an operator with only punctuation after
+    it carries no token."""
+    tail = variant[seg_end:]
+    for pos, ch in enumerate(tail):
+        if ch not in "=:为是":
+            continue
+        after = tail[pos + 1:]
+        if re.match(r"\s*-{2,}(\s|$)", after):
+            continue
+        if any(c.isalnum() for c in after):
+            return True
+    return False
+
+
 def _reassembly_hit(variant, segments):
     """Separator-split subject binding (B-BIND-R35a):
     adjacent segment sequences whose gaps are empty or
@@ -1171,23 +1286,40 @@ def _reassembly_hit(variant, segments):
     value-boundary set -- binding operators, quotes,
     brackets) -- so reassembly cannot cross a value
     boundary -- are concatenated
-    (bounded DP: every start, extend while the
-    concatenation fits the cap) and judged by
-    _reassembled_subject. A sequence with no separator
-    gap is one run and already judged by the segment
-    rule. The reassembled subject span runs from the
-    first segment start to the last segment end; the
-    deciding segment and the explicit/adjacency
-    judgment are exactly the span rule's (se-cret banana
-    passes, se-cret=banana refuses, secret-window-2024
-    keeps its descriptive deciding segment). A weak
-    subject reassembled against an adjacent digit
-    segment keeps the weak glued-digit limit
-    (ses-sion2 / au-th0 pass like session2 / auth0)."""
-    if len(variant) > _REASSEMBLY_VARIANT_MAX:
-        return False
+    (bounded DP: every subject-feasible start, extend
+    while the concatenation fits the cap) and judged
+    by _reassembled_subject. The window is the segment
+    sequence and the concatenation cap only; whole
+    variant length never skips judgment, so value-tail
+    padding past any length keeps the head judgment
+    (B-BIND-R37c). Leet glyphs in the trailing gap
+    after the last segment are judged as concatenation
+    prefixes on the same footing as glyphs between
+    segments (B-BIND-R37a: the subject's last letter
+    may sit in that gap, one glyph of a double-glyph
+    tail included; benign glyph compounds keep their
+    reading, tok!enizer / secre!tary pass). A sequence
+    with no separator gap and no trailing glyph is one
+    run and already judged by the segment rule. The
+    reassembled subject span runs from the first
+    segment start to the last segment end; the deciding
+    segment and the explicit/adjacency judgment are
+    exactly the span rule's (se-cret banana passes,
+    se-cret=banana refuses, secret-window-2024 keeps
+    its descriptive deciding segment). A copula
+    deciding segment with an operator in its span is
+    itself the bound token (B-BIND-R37b: t-oken=was
+    refuses like the whole subject; operator-free
+    adjacency t-oken was passes), and a copula
+    character as the only tail value binds the same
+    way. A weak subject reassembled against an
+    adjacent digit segment keeps the weak glued-digit
+    limit (ses-sion2 / au-th0 pass like session2 /
+    auth0)."""
     n = len(segments)
     for i in range(n):
+        if not _subject_start_possible(segments[i][0]):
+            continue
         concat = ""
         separated = False
         for j in range(i, n):
@@ -1195,7 +1327,7 @@ def _reassembly_hit(variant, segments):
                 gap = variant[segments[j - 1][2]:segments[j][1]]
                 if not all(ch in "@!$|"
                            or _is_separator_gap_char(ch)
-                           for ch in gap):
+                           for ch in set(gap)):
                     break
                 if gap:
                     separated = True
@@ -1208,45 +1340,75 @@ def _reassembly_hit(variant, segments):
             concat += segments[j][0]
             if len(concat) > _REASSEMBLY_CONCAT_MAX:
                 break
-            if j == i or not separated:
-                continue
-            found = _reassembled_subject(concat)
-            if not found:
-                continue
-            subject, copula = found
+            if not _concat_prefix_possible(concat):
+                break
             seg_end = segments[j][2]
-            if copula:
-                if j + 1 < n and _bound_token(
-                        segments[j + 1][0]):
+            gap_end = (segments[j + 1][1] if j + 1 < n
+                       else len(variant))
+            trailing = _trailing_gap_glyphs(
+                variant, seg_end, gap_end)
+            candidates = []
+            if separated:
+                candidates.append(concat)
+            for cut in range(1, len(trailing) + 1):
+                if len(concat) + cut \
+                        <= _REASSEMBLY_CONCAT_MAX:
+                    candidates.append(concat
+                                      + trailing[:cut])
+            for candidate in candidates:
+                found = _reassembled_subject(candidate)
+                if not found:
+                    continue
+                subject, copula = found
+                if copula:
+                    if j + 1 < n and _bound_token(
+                            segments[j + 1][0]):
+                        return True
+                    continue
+                k = j + 1
+                while k < n and segments[k][0].lower() \
+                        in _FILLER:
+                    k += 1
+                if k < n and segments[k][0].lower() \
+                        in _COPULAS:
+                    if k + 1 < n and _bound_token(
+                            segments[k + 1][0]):
+                        return True
+                    # The copula word itself is the bound
+                    # token when an operator precedes it
+                    # (t-oken=was, t-oken value=was);
+                    # the dash placeholder slot and
+                    # operator-free adjacency keep their
+                    # readings (_operator_between).
+                    if _operator_between(
+                            variant, seg_end,
+                            segments[k][1]):
+                        return True
+                    continue
+                if k >= n:
+                    if k > j + 1 and _operator_between(
+                            variant, seg_end,
+                            segments[-1][1]):
+                        return True
+                    if _tail_operator_value(variant,
+                                            seg_end):
+                        return True
+                    continue
+                nxt = segments[k][0]
+                if (subject in _WEAK_SUBJECTS
+                        and k == j + 1 and nxt.isdigit()
+                        and segments[k][1] == seg_end):
+                    continue
+                if _operator_between(variant, seg_end,
+                                     segments[k][1]):
+                    if _bound_token(nxt):
+                        return True
+                elif _segment_value(nxt) or (
+                        nxt.isalpha() and k + 1 < n
+                        and segments[k + 1][0].isdigit()
+                        and segments[k + 1][1]
+                        == segments[k][2]):
                     return True
-                continue
-            k = j + 1
-            while k < n and segments[k][0].lower() in _FILLER:
-                k += 1
-            if k < n and segments[k][0].lower() in _COPULAS:
-                if k + 1 < n and _bound_token(
-                        segments[k + 1][0]):
-                    return True
-                continue
-            if k >= n:
-                if k > j + 1 and _operator_between(
-                        variant, seg_end, segments[-1][1]):
-                    return True
-                continue
-            nxt = segments[k][0]
-            if (subject in _WEAK_SUBJECTS and k == j + 1
-                    and nxt.isdigit()
-                    and segments[k][1] == seg_end):
-                continue
-            if _operator_between(variant, seg_end,
-                                 segments[k][1]):
-                if _bound_token(nxt):
-                    return True
-            elif _segment_value(nxt) or (
-                    nxt.isalpha() and k + 1 < n
-                    and segments[k + 1][0].isdigit()
-                    and segments[k + 1][1] == segments[k][2]):
-                return True
     return False
 
 
@@ -1303,6 +1465,16 @@ def _segment_binding_hit(variant):
                         k = len(segments) - 1
                     if k > j and _bound_token(segments[k][0]):
                         return True
+                    # The copula word itself is the bound
+                    # token when an operator precedes it
+                    # (pass;word copula-char was, the
+                    # compound-merged segment form of
+                    # B-BIND-R37b); operator-free
+                    # adjacency passes.
+                    if _operator_between(
+                            variant, seg_end,
+                            segments[j][1]):
+                        return True
                     continue
                 if j >= len(segments):
                     # Only filler after the subject: the last
@@ -1313,6 +1485,9 @@ def _segment_binding_hit(variant):
                     if j > i + 1 and _operator_between(
                             variant, seg_end,
                             segments[-1][1]):
+                        return True
+                    if _tail_operator_value(variant,
+                                            seg_end):
                         return True
                     continue
                 nxt = segments[j][0]

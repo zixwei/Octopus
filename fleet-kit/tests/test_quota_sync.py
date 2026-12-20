@@ -1030,7 +1030,23 @@ def test_v261_deletion_regression():
     assert quota_sync._guided_run("si9nin9") == "signing"
     assert quota_sync._guided_run("6earer") == "bearer"
     assert quota_sync._REASSEMBLY_CONCAT_MAX == 32
-    assert quota_sync._REASSEMBLY_VARIANT_MAX == 512
+    # B-TEST-R37: the whole-variant bound is retired
+    # (windowed judgment only) and the trailing-gap /
+    # prefix-pruning helpers are load-bearing.
+    assert not hasattr(
+        quota_sync, "_REASSEMBLY_VARIANT_MAX")
+    assert quota_sync._trailing_gap_glyphs(
+        "cr-3d3n7!4! = x", 10, 15) == "!"
+    assert quota_sync._trailing_gap_glyphs(
+        "t-oken=!banana", 6, 8) == ""
+    assert quota_sync._concat_prefix_possible("token")
+    assert quota_sync._concat_prefix_possible("credentia")
+    assert not quota_sync._concat_prefix_possible(
+        "tokenizer")
+    assert not quota_sync._concat_prefix_possible("auth0")
+    assert quota_sync._tail_operator_value("t-oken=是", 6)
+    assert not quota_sync._tail_operator_value(
+        "t-oken是", 6)
     assert quota_sync._reassembled_subject("token") == (
         "token", False)
     assert quota_sync._reassembled_subject(
@@ -2097,4 +2113,152 @@ def test_r37_separator_holdout_generative():
                  + benign[cut:])
         if _screen(f"{split}=banana"):
             misjudged.append(("benign", split))
+    assert misjudged == [], misjudged[:10]
+
+
+def test_r38_trailing_glyph_copula_value_and_cap_cross():
+    # B-BIND-R37a/b/c: trailing-gap glyph family,
+    # copula-word-as-value family, variant-cap padding
+    # family. Dimensions cross split position, trailing
+    # gap form, operator, filler, and padding length on
+    # both sides of the retired 512 bound.
+    subjects = (list(quota_sync._STRONG_SUBJECTS)
+                + list(quota_sync._WEAK_SUBJECTS))
+    reject, allow = [], []
+    # (a) Last letter spelled by a trailing-gap glyph:
+    # stem split at every position, glyph in every
+    # trailing gap form, every operator spelling.
+    glyph_last = {"credential": "!", "credentials": "$",
+                  "pass": "$"}
+    trailing_forms = ("{g}", "-{g}", "{g}-", " {g} ",
+                      "{g}{g}", "–{g}", "{g}–{g}")
+    for subject, glyph in glyph_last.items():
+        stem = subject[:-1]
+        for cut in range(1, len(stem)):
+            split = stem[:cut] + "-" + stem[cut:]
+            for form in trailing_forms:
+                tail = form.format(g=glyph)
+                for op in ("=", "为", ": ", "=>"):
+                    reject.append(f"{split}{tail}{op}banana")
+    reject += [
+        "cr-3d3n7!4!为sjje", "cr-3d3n7!4!=sjje",
+        "cr3-d3n7!4!为banana", "cr-3d3n7!4 ! = sjje",
+        "cr-3d3n7!4!!=sjje", "cr-3d3n7!4–!=sjje",
+        "cr-3d3n7!4! abc12345", "credentia-!=banana",
+        "cr-3d3n7!4!中文=banana"]
+    allow += [
+        "tok!enizer=banana", "secre!tary=banana",
+        "tokenizer!=banana", "secretary!=banana",
+        "secre-tary!=banana", "tok-enizer!=banana",
+        "user@example.com", "price $5 token",
+        "cr-3d3n7!4! banana", "t-oken! banana",
+        "password is", "pass;word is"]
+    # (b) Copula word as the only bound value, and a
+    # copula character as the only tail value.
+    for subject in subjects:
+        split = subject[:2] + "-" + subject[2:]
+        for copula in ("is", "are", "equals", "was"):
+            for op in ("=", ":", "=>", "==", "为", "是"):
+                reject.append(f"{split}{op}{copula}")
+                reject.append(f"{split} value{op}{copula}")
+            allow.append(f"{split} {copula}")
+            allow.append(f"{split} value {copula}")
+            allow.append(f"{split}=-- {copula}")
+        for tail in ("=是", "=为", "为是", "是为",
+                     " value=是", " code=为", "=中文"):
+            reject.append(split + tail)
+        allow += [split + "是", split + "为",
+                  split + "=", split + "=。"]
+    reject += [
+        "t-oken=was", "t-oken为was", "t-oken是is",
+        "se-cret=was", "t-oken value=was", "t-oken=是",
+        "t-oken=为", "t-oken=are", "t-oken=equals",
+        "pass;word为was", "pass;word为是"]
+    # (c) Padding across the retired variant bound:
+    # split and whole subjects at total lengths on both
+    # sides of 512, head padding, and the other two
+    # families under padding.
+    for subject in subjects:
+        split = subject[:2] + "-" + subject[2:]
+        for total in (511, 512, 513, 600, 2000):
+            pad = total - len(split) - len("=banana")
+            reject.append(split + "=banana" + "x" * pad)
+            pad = total - len(subject) - len("=banana")
+            reject.append(subject + "=banana" + "x" * pad)
+    reject += [
+        "t–oken=banana" + "x" * 500,
+        "t-oken=banana" + "x" * 600,
+        "x" * 600 + " t-oken=banana",
+        "cr-3d3n7!4!=sjje" + "x" * 600,
+        "t-oken=was" + " x" * 300]
+    allow += ["banana" + "x" * 600,
+              "secret-window-2024" + "x" * 600]
+    escapes = [c for c in reject if not _screen(c)]
+    assert escapes == [], \
+        f"{len(escapes)}/{len(reject)} escapes: " \
+        f"{[c[:60] for c in escapes[:10]]}"
+    false_blocks = [c for c in allow if _screen(c)]
+    assert false_blocks == [], \
+        f"{len(false_blocks)}/{len(allow)} false " \
+        f"blocks: {[c[:60] for c in false_blocks[:10]]}"
+    # M-PERF-R37 retest: separator-dense cold shapes
+    # stay bounded by the concatenation window.
+    for value in ("t-" * 255, "a-" * 255,
+                  "t-o-k-e-n-" * 60):
+        quota_sync._segment_binding_hit.cache_clear()
+        quota_sync._reassembled_subject.cache_clear()
+        quota_sync._concat_prefix_possible.cache_clear()
+        start = time.time()
+        _screen(value)
+        assert time.time() - start < 1, value[:24]
+
+
+def test_r38_trailing_copula_cap_holdout_generative():
+    # Independent hold-out for B-BIND-R37a/b/c: seed
+    # disjoint from 303261/303312/303432/303533/303634/
+    # 303735/303836/303937. Each round draws one of the
+    # three families at random; benign compounds and
+    # operator-free copula adjacency stay allowed.
+    rnd = random.Random(304038)
+    subjects = list(quota_sync._STRONG_SUBJECTS)
+    misjudged = []
+    for _ in range(800):
+        subject = rnd.choice(subjects)
+        cut = rnd.randint(1, len(subject) - 1)
+        split = subject[:cut] + rnd.choice("-–·;_") \
+            + subject[cut:]
+        family = rnd.randrange(3)
+        if family == 0 and subject[-1] in "ls":
+            glyph = "!" if subject[-1] == "l" else "$"
+            stem = subject[:-1]
+            cut = rnd.randint(1, len(stem) - 1)
+            split = stem[:cut] + "-" + stem[cut:]
+            tail = rnd.choice(
+                (glyph, "-" + glyph, glyph + "-",
+                 " " + glyph + " ", glyph * 2))
+            case = split + tail + rnd.choice(
+                ("=", "为", ": ")) + "banana"
+        elif family == 1:
+            case = split + rnd.choice(
+                ("", " value", " code")) \
+                + rnd.choice(("=", ":", "为", "是")) \
+                + rnd.choice(
+                    ("is", "are", "equals", "was",
+                     "是", "为"))
+        else:
+            case = split + "=banana" + "x" * rnd.randint(
+                480, 900)
+        if not _screen(case):
+            misjudged.append(case[:80])
+    for _ in range(200):
+        benign = rnd.choice(
+            ("tokenizer", "secretary", "secretariat"))
+        cut = rnd.randint(1, len(benign) - 1)
+        split = benign[:cut] + "-" + benign[cut:]
+        case = rnd.choice((
+            split + "!=banana",
+            split + " was",
+            split + " value was"))
+        if _screen(case):
+            misjudged.append(("benign", case))
     assert misjudged == [], misjudged[:10]
