@@ -99,10 +99,12 @@ def unconsume_approval(approval_id):
 
 ALWAYS_ALLOW_OPERATIONS = frozenset({
     "rest.send_task",
+    "rest.send_message",
     "rest.group_send",
     "rest.post_blackboard",
     "rest.update_task_status",
     "mcp.send_task",
+    "mcp.send_message",
     "mcp.group_send",
     "mcp.post_blackboard",
     "mcp.update_task_status",
@@ -218,3 +220,28 @@ def card_for_approval(row):
     if link is None or link["tenant_id"] != row["tenant_id"]:
         return None
     return link["card_id"]
+
+
+# --- Internal-messaging backlog void ---
+# Owner decision 2026-12-19: internal agent communication never needs
+# human approval. Approvals requested before that exemption landed
+# (rest.send_message / rest.group_send urgent variants) are stale:
+# the message already landed at normal level, so granting now would
+# authorize nothing useful and denying one by one is pure toil
+# (2647 pending rows on 2026-12-20). Void them in bulk at startup;
+# only these internal messaging operations, only while pending.
+INTERNAL_MESSAGING_OPERATIONS = frozenset({
+    "rest.send_message", "mcp.send_message",
+    "rest.group_send", "mcp.group_send",
+    "rest.send_task", "mcp.send_task",
+})
+
+
+def void_pending_internal_messaging() -> int:
+    """Deny every still-pending internal-messaging approval; returns
+    the number voided. Idempotent: a second run voids zero."""
+    return db.void_pending_approvals(
+        sorted(INTERNAL_MESSAGING_OPERATIONS),
+        decided_by="system:internal-messaging-void",
+        decided_at=now_iso(),
+    )
