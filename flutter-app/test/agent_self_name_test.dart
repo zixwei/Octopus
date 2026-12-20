@@ -13,13 +13,46 @@ void main() {
     expect(a.productLabel, 'Muse');
   });
 
-  test('没产品或产品等于名字时不显示副标', () {
+  test('没产品不显示副标, 名字与产品只差大小写仍显示', () {
     expect(const Agent(agentId: 'a', name: 'a').productLabel, '');
+    // muse · Muse 与 xuse · Muse 同格式, 不因大小写相同被隐藏。
+    expect(
+        const Agent(agentId: 'muse', name: 'muse', product: 'Muse')
+            .productLabel,
+        'Muse');
     expect(
         const Agent(agentId: 'muse', name: 'Muse', product: 'Muse')
             .productLabel,
-        '');
+        'Muse');
     expect(const Agent(agentId: 'agent-1').displayName, 'agent-1');
+  });
+
+  test('显示名已带产品后缀时不重复, 空白产品不显示', () {
+    expect(
+        const Agent(agentId: 'muse', name: 'muse · Muse', product: 'Muse')
+            .productLabel,
+        '');
+    expect(
+        const Agent(agentId: 'muse', name: 'muse ·  MUSE', product: 'muse')
+            .productLabel,
+        '');
+    expect(
+        const Agent(agentId: 'muse', name: 'muse', product: '  Muse  ')
+            .productLabel,
+        'Muse');
+    expect(
+        const Agent(agentId: 'muse', name: 'muse', product: '   ')
+            .productLabel,
+        '');
+    expect(
+        const GroupChatMember(agentId: 'muse', name: 'muse', product: 'Muse')
+            .productLabel,
+        'Muse');
+    expect(
+        const GroupChatMember(
+                agentId: 'muse', name: 'muse · Muse', product: 'Muse')
+            .productLabel,
+        '');
   });
 
   test('群成员自报名与产品副标', () {
