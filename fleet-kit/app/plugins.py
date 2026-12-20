@@ -5032,6 +5032,8 @@ def _s_final_whole_legal(word: str) -> bool:
     -ss words (access kin) carry no such face."""
     if not word.endswith("s") or word not in _KNOWN_WORDS \
             or not any(c in "aeiou" for c in word) \
+            or (word in _SUBJECT_QUALIFIERS
+                and word != "pass") \
             or (word in _CORE_SUBJECTS and word != "pass"):
         return False
     if word.endswith("ss") and _prim_lex(word) != 18 \
@@ -5083,16 +5085,44 @@ def _access_device_subject(word: str) -> bool:
     bits = _bits(word)
     if _s_final_whole_legal(word):
         return False
+    if word in _BARE_DEVICE_HEADS:
+        return True
+    if word in _VENUE_PLACE_CONCEPTS \
+            or word in _PLACE_CONCEPTS:
+        # Venue / place primary (bridge kin): a device
+        # sense under a place face is a descriptive slot,
+        # not the operated access surface.
+        return False
     if _prim_lex(word) == 15 and word in _METADATA_TAILS \
             and word in _ORG_NUMBERED_BASES:
         # Location-primary metadata instance class
         # (endpoint / workspace kin): the bound seat /
         # entry point itself, in both weak tails and bare.
+        # A metadata location with no instance class
+        # (port kin) is a descriptive slot.
         return True
-    return word in _KNOWN_WORDS and bool(bits & 16) \
-        and bool(word in _BARE_DEVICE_HEADS
-                 or word in _ORG_NUMBERED_BASES
-                 or _prim_lex(word) in (10, 15))
+    if word not in _KNOWN_WORDS or not bits & 16:
+        return False
+    if bits & _PRIM_CONCRETE and _prim_lex(word) == 6 \
+            and bits & 64 and bits & 128 \
+            and word in _ORG_NUMBERED_BASES:
+        # Artifact-primary network-mediation instance
+        # class (interface / screen / panel kin); an
+        # artifact device sense alone (window / cache /
+        # dashboard kin) is descriptive.
+        return True
+    if bits & _PRIM_CONCRETE and _prim_lex(word) == 15 \
+            and word not in _METADATA_TAILS:
+        # Location-primary device surface (desktop kin).
+        return True
+    # Communication-primary device surface (display kin):
+    # a descriptive data slot (file kin), a vowel-final
+    # media noun (video kin) and a phenomenon-sense
+    # compound head (beam kin) carry the legal face.
+    return _prim_lex(word) == 10 \
+        and word not in _DESCRIPTIVE_QUALIFIERS \
+        and not word.endswith(tuple("aeio")) \
+        and not bits & 1099511627776
 
 
 def _whole_word_subject(word: str) -> bool:
@@ -5318,6 +5348,13 @@ def _split_subject(word: str, depth: int) -> bool:
         if head == "blender" and mod != "immersion":
             continue
         if head == "court" and _court_legal_mod(mod):
+            continue
+        if head in _DESCRIPTIVE_COMPOUND_HEADS \
+                and head in _METADATA_TAILS:
+            # Classification compound head (stationstatus /
+            # sessionstatus kin): the head names the slot,
+            # it is not the bound label itself (status_key
+            # still refuses on the weak tail).
             continue
         if _whole_word_subject(head) or (
                 head in _KNOWN_WORDS
@@ -5799,8 +5836,6 @@ def _semantic_subject_name(key: str) -> bool:
         if _s_final_whole_legal(_bare) \
                 or _s_final_subject(_bare) \
                 or _access_device_subject(_bare) \
-                or _bare in _SUBJECT_QUALIFIERS \
-                or _bare in _BARE_DEVICE_HEADS \
                 or (_bits(_bare) & _PAYER_BIT
                     and not _bare.endswith(
                         ("master", "ee"))):
@@ -5827,6 +5862,9 @@ def _semantic_subject_name(key: str) -> bool:
     if len(segments) >= 2 and not _bits(joined) & 64 \
             and not _word_form(joined):
         head = segments[-1]
+        if head in _DESCRIPTIVE_COMPOUND_HEADS \
+                and head in _METADATA_TAILS:
+            return False
         if _semantic_base(head):
             if head == "court" and _court_legal_mod(
                     segments[0]):
@@ -6263,6 +6301,22 @@ def _is_placeholder(value: str, mode: str) -> bool:
     if v.startswith(("${", "$", "<", "{{", "%")) and (
             v.endswith(("}", ">", "}}", "%")) or v.startswith("$")):
         return True
+    bracket = re.match(r"<([A-Za-z][\w-]*)>(.*)$", v, re.S)
+    if bracket and bracket.group(1).lower() in (
+            _UNIVERSAL_PLACEHOLDERS | _PROSE_PLACEHOLDERS):
+        # Adjacent placeholder assignments with no separator
+        # (api_key=<redacted>token=<redacted>supported kin):
+        # the bracketed placeholder is the value, the rest
+        # is the next assignment / prose word, judged on
+        # its own placeholder evidence. A bare remainder
+        # with no assignment shape is not a placeholder.
+        rest = bracket.group(2).strip().strip("\"'`,;")
+        if not rest or rest.lower() in _PROSE_PLACEHOLDERS:
+            return True
+        assign = re.match(
+            r"[A-Za-z][\w.-]*\s*[:=]\s*(.+)$", rest, re.S)
+        if assign and _is_placeholder(assign.group(1), mode):
+            return True
     if re.fullmatch(r"x{3,}|\*{3,}|\.{3,}", low):
         return True
     if low.startswith(("your-", "your_", "example", "placeholder",
@@ -6994,12 +7048,36 @@ def _scan_text(text: str, label: str, mode: str = "strong",
                     segs.pop()
                 if not segs:
                     continue
+                if len(segs) == 1 and segs[0] in _METADATA_TAILS:
+                    # Overlapping suffix match of a metadata
+                    # phrase (auth endpoint https://... kin):
+                    # the longer name judges the reference,
+                    # the bare metadata tail does not re-judge
+                    # it as a bound access surface.
+                    continue
                 key = " ".join(segs)
             if re.split(r"[-_. \t/+\\]+", key.strip().lower())[-1] in (
                     "authorization", "auth") and \
                     value.lower().strip("\"'`,;.") in (
                         "bearer", "basic") + tuple(_AUTH_ACTIONS):
                 continue  # scheme/action word, not a value
+            if key.strip().lower() in _DESCRIPTIVE_COMPOUND_HEADS \
+                    and key.strip().lower() in _METADATA_TAILS \
+                    and m.start(1) > 0 \
+                    and variant[m.start(1) - 1] == ".":
+                # Overlapping suffix match of a dotted
+                # classification name (session.status kin):
+                # the longer name judges the slot, the bare
+                # metadata head does not re-judge it.
+                continue
+            if key.strip().lower() in _METADATA_TAILS \
+                    and re.match(r"https?://", value):
+                # Metadata reference assignment (endpoint:
+                # https://... kin, incl. the overlapping
+                # suffix match of token endpoint: https://):
+                # the URL is where it lives, not a bound
+                # credential value.
+                continue
             if _key_is_credential_name(key, "assign", value) \
                     and not _is_placeholder(value, mode):
                 refuse()

@@ -1886,13 +1886,13 @@ def test_decision_a_round12_fused_candidate_descriptive_matrix():
         "product_code",
         "service_code", "plan_code", "feature_code",
         "module_code", "plugin_code", "theme_code",
-        "layout_code", "screen_code", "dialog_code",
+        "layout_code", "dialog_code",
         "button_key", "menu_key", "tab_key", "window_key",
         "method_signature", "function_signature",
         # author holdout siblings of the same concept classes
         "feedback_code", "rating_code", "priority_code",
         "severity_code", "currency_code", "country_code",
-        "icon_key", "panel_key", "column_key",
+        "icon_key", "column_key",
         "index_key", "cache_key", "primary_key",
     )
     for name in descriptive:
@@ -2034,7 +2034,7 @@ def test_decision_a_round13_default_deny_dotted_fused_camel():
         "channel zone table file field product house "
         "room promo coupon discount "
         "tracking gift invoice "
-        "plan feature module plugin theme screen "
+        "plan feature module plugin theme "
         "dialog button menu tab window page primary foreign "
         "sort cache composite unique index lookup "
         "row column currency area zip shipment "
@@ -4018,7 +4018,7 @@ def test_decision_a_round24_subject_grammar_matrix():
         "guarantee marquee toffee banshee teepee "
         "coffee goatee "
         # numbered concrete -way, keeper, age stage
-        "doorway2 entryway2 gateway2 hallway2 stairway2 "
+        "doorway2 entryway2 hallway2 stairway2 "
         "parkway2 driveway2 walkway2 pathway2 runway2 "
         "freeway2 highway2 causeway2 archway2 passageway2 "
         "oxkeeper "
