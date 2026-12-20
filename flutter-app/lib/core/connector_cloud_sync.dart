@@ -437,8 +437,8 @@ class ConnectorCloudSync {
         exists: true,
         fingerprint: _text(fields, 'fingerprint'),
         pair: TombstonePair(
-          tombStamp: tombRaw as int?,
-          clearedStamp: clearedRaw as int?,
+          tombStamp: tombRaw,
+          clearedStamp: clearedRaw,
           clearedKind: clearedKindOf(_clearedKindName(kindRaw)),
           pairKnown: pairKnownRaw,
         ),

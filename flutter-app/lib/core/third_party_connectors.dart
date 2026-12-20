@@ -1776,7 +1776,7 @@ class ThirdPartyConnectorStore {
     }
     if (cloudOk) {
       final List<CloudConnectorAccount> clouds = <CloudConnectorAccount>[
-        ...(snap!.accounts[def.id] ?? const <CloudConnectorAccount>[]),
+        ...(snap.accounts[def.id] ?? const <CloudConnectorAccount>[]),
       ]..sort((CloudConnectorAccount x, CloudConnectorAccount y) =>
           y.version.compareTo(x.version));
       for (final CloudConnectorAccount cloud in clouds) {
@@ -1789,7 +1789,7 @@ class ThirdPartyConnectorStore {
         }
       }
       for (final CloudConnectorTombstone t
-          in snap!.tombstones[def.id] ??
+          in snap.tombstones[def.id] ??
               const <CloudConnectorTombstone>[]) {
         final _Cluster c =
             clusterFor(t.accountId, t.stableId, t.identities);
@@ -2280,7 +2280,7 @@ class ThirdPartyConnectorStore {
               cluster.accountId;
           ok = cloud != null &&
               (await cloud.clearTombstone(cluster.def.id, clearId));
-          if (ok && cloud != null) {
+          if (ok) {
             // S3-1 aftermath: 重读失败登记 delete target=null 载体,
             // 凭据消失补 WriteTombstoneOnly, 仍在无动作; 登记受
             // canRegisterNewIntent 复核 (在登记原语内)。
