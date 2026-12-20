@@ -1085,7 +1085,35 @@ def _operator_between(variant, start, end):
 # single-segment judgment (guided-bound precedent).
 _REASSEMBLY_CONCAT_MAX = 32
 _REASSEMBLY_VARIANT_MAX = 512
-_REASSEMBLY_GAP_RE = re.compile(r"[ \t\-_./*+~\\]*\Z")
+# Gap membership is decided by Unicode general category,
+# never by a character enumeration (B-BIND-R36a): the
+# segmenter above cuts ASCII alphanumeric runs, so every
+# character between two segments is a gap character, and
+# it is a separator when its category is punctuation,
+# symbol, separator, mark, or other (P/S/Z/M/C -- Pd/Pc/
+# Po/Sm/Sk/Sc/So/Zs/Zl/Zp and the ASCII non-operator
+# punctuation all decide the same way) -- except the
+# closed value-boundary set: binding operators and ASCII
+# quotes by character, brackets (Ps/Pe) and quotation
+# marks (Pi/Pf) by category. Reassembly therefore cannot
+# cross an operator, quote, or bracket, while a subject
+# split by any other separator punctuation (t-oken,
+# t;oken, t<U+2013>oken, t<U+00B7>oken) reassembles and
+# is judged by the same span rule. Letters and numbers
+# (L/N, e.g. a CJK character in the gap) are never
+# separators: descriptive text keeps its boundary.
+_VALUE_BOUNDARY_GAP_CHARS = frozenset("=:<>\"'")
+_GAP_BOUNDARY_CATEGORIES = frozenset(
+    ("Ps", "Pe", "Pi", "Pf"))
+
+
+@lru_cache(maxsize=4096)
+def _is_separator_gap_char(ch):
+    if ch in _VALUE_BOUNDARY_GAP_CHARS:
+        return False
+    category = unicodedata.category(ch)
+    return (category[0] in "PSZMC"
+            and category not in _GAP_BOUNDARY_CATEGORIES)
 
 
 @lru_cache(maxsize=4096)
@@ -1101,6 +1129,15 @@ def _reassembled_subject(concat):
     if low.startswith(_BENIGN_COMPOUNDS):
         return None
     forms = [low]
+    if any(ch in "@!$|" for ch in concat):
+        # A glyph kept from the gap has two readings: part
+        # of the leet spelling (cr3d3nt!41, judged by the
+        # folds below) or a plain separator splitting the
+        # subject (t!oken, pass!word, t|oken -- the glyph
+        # removed, the pieces join). Both readings are
+        # judged; neither alone covers the other family.
+        forms.append(
+            "".join(ch for ch in low if ch not in "@!$|"))
     if _LEET_GLYPH_RE.search(concat):
         forms += [
             _leet_fold_context(concat, "i").lower(),
@@ -1129,9 +1166,11 @@ def _reassembled_subject(concat):
 def _reassembly_hit(variant, segments):
     """Separator-split subject binding (B-BIND-R35a):
     adjacent segment sequences whose gaps are empty or
-    separator-only (space / - _ . / * + ~ \\) -- never an
-    operator, quote, bracket or pipe, so reassembly
-    cannot cross a value boundary -- are concatenated
+    separator-only by Unicode general category
+    (_is_separator_gap_char: P/S/Z/M/C except the closed
+    value-boundary set -- binding operators, quotes,
+    brackets) -- so reassembly cannot cross a value
+    boundary -- are concatenated
     (bounded DP: every start, extend while the
     concatenation fits the cap) and judged by
     _reassembled_subject. A sequence with no separator
@@ -1154,9 +1193,9 @@ def _reassembly_hit(variant, segments):
         for j in range(i, n):
             if j > i:
                 gap = variant[segments[j - 1][2]:segments[j][1]]
-                if not _REASSEMBLY_GAP_RE.fullmatch(
-                        "".join(ch for ch in gap
-                                if ch not in "@!$|")):
+                if not all(ch in "@!$|"
+                           or _is_separator_gap_char(ch)
+                           for ch in gap):
                     break
                 if gap:
                     separated = True

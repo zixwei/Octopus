@@ -1037,6 +1037,22 @@ def test_v261_deletion_regression():
         "cr3d3nt141") == ("credential", False)
     assert quota_sync._reassembled_subject(
         "tokenizer") is None
+    # B-TEST-R36: separator gap membership is category-
+    # decided; the boundary exclusion set is closed and
+    # load-bearing (deleting it crosses value boundaries,
+    # deleting the category rule reopens Unicode splits).
+    assert quota_sync._VALUE_BOUNDARY_GAP_CHARS == \
+        frozenset("=:<>\"'")
+    assert quota_sync._GAP_BOUNDARY_CATEGORIES == \
+        frozenset(("Ps", "Pe", "Pi", "Pf"))
+    for sep in "–·•∕‿;,%^&`€©":
+        assert quota_sync._is_separator_gap_char(sep), sep
+    for ch in "=:<>\"'()[]{}«»aZ09":
+        assert not quota_sync._is_separator_gap_char(ch), ch
+    assert quota_sync._reassembled_subject("t!oken") == (
+        "token", False)
+    assert quota_sync._reassembled_subject(
+        "cr3d3nt!41") == ("credential", False)
 
 
 def test_v261_independent_holdout_generative():
@@ -1923,6 +1939,161 @@ def test_r36_split_leet_holdout_generative():
             ("tokenizer", "secretary", "secretariat"))
         cut = rnd.randint(1, len(benign) - 1)
         split = (benign[:cut] + rnd.choice("-_./")
+                 + benign[cut:])
+        if _screen(f"{split}=banana"):
+            misjudged.append(("benign", split))
+    assert misjudged == [], misjudged[:10]
+
+
+# Separator alphabet by Unicode general category
+# (B-TEST-R36): every entry's category is asserted in
+# the matrix, so the dimension is the category, not a
+# character list. ASCII non-operator punctuation rides
+# the same categories (Po/Sk).
+_R37_SEPARATORS = {
+    "Pd": "‐‑‒–—―",
+    "Pc": "‿⁀⁔",
+    "Po": "·•‧・、。;,.#%&?¡¿′″",
+    "Sm": "∕⁄⧵⧸~+×÷→",
+    "Sk": "^`¨¯´¸",
+    "Sc": "€£¥¢",
+    "So": "©®°",
+    "Zs": "      　",
+    "Zl": " ",
+    "Zp": " ",
+}
+
+
+def test_r37_unicode_separator_gap_cross():
+    # B-BIND-R36a: gap membership by Unicode category.
+    # Dimensions: every subject x every split position x
+    # one separator per category, plus every separator in
+    # every category on the named subjects, long chains,
+    # glyph-gap dual reading, and the protection surface.
+    import unicodedata
+    for category, seps in _R37_SEPARATORS.items():
+        for sep in seps:
+            assert unicodedata.category(sep) == category, (
+                sep, category)
+            assert quota_sync._is_separator_gap_char(sep), sep
+    # Value-boundary exclusion set stays closed: operators
+    # and ASCII quotes by character, brackets/quotes by
+    # category, letters/numbers never separators.
+    for ch in "=:<>\"'":
+        assert not quota_sync._is_separator_gap_char(ch), ch
+    for ch in "()[]{}«»‹›“”‘’":
+        assert not quota_sync._is_separator_gap_char(ch), ch
+    for ch in "aZ09为是":
+        assert not quota_sync._is_separator_gap_char(ch), ch
+    subjects = (list(quota_sync._STRONG_SUBJECTS)
+                + list(quota_sync._WEAK_SUBJECTS))
+    representatives = [seps[0]
+                       for seps in _R37_SEPARATORS.values()]
+    reject, allow = [], []
+    for subject in subjects:
+        for sep in representatives:
+            for i in range(1, len(subject)):
+                reject.append(
+                    f"{subject[:i]}{sep}{subject[i:]}=banana")
+    for seps in _R37_SEPARATORS.values():
+        for sep in seps:
+            for subject in ("token", "secret", "password",
+                            "credential", "apikey"):
+                for i in range(1, len(subject)):
+                    reject.append(
+                        f"{subject[:i]}{sep}"
+                        f"{subject[i:]}=banana")
+            reject.append(sep.join("token") + "=banana")
+    # Checklist named surface + ASCII siblings + glyph-gap
+    # dual reading (glyph as separator, glyph as spelling).
+    reject += [
+        "t–oken=banana", "t·oken=banana", "t•oken=banana",
+        "t∕oken=banana", "t;oken=banana", "t,oken=banana",
+        "t#oken=banana", "t%oken=banana", "t^oken=banana",
+        "t&oken=banana", "t`oken=banana",
+        "t!oken=banana", "t@oken=banana", "t$oken=banana",
+        "t|oken=banana", "pass!word=banana",
+        "cr3-d3n7!41svalu3=banana", "se;cret abc123",
+        "cli;ent-secret=banana", "t–o–k–e–n=banana"]
+    allow += [
+        "se;cret banana", "t–oken banana", "ke·y banana",
+        "tokenizer=banana", "token-izer=banana",
+        "to-ken-izer=banana", "secretary=banana",
+        "sec;retary=banana", "example.com/token",
+        "example.com/to-ken", "path/to/secret",
+        "secret-window-2024", "secret-window=banana",
+        "oauth2=banana", "auth0=banana", "au-th0=banana",
+        "ses-sion2=banana", "sha256=banana", "gpt4=banana",
+        "pass2=banana", "session2=banana",
+        "key123456=banana", "signing banana"]
+    escapes = [c for c in reject if not _screen(c)]
+    assert escapes == [], \
+        f"{len(escapes)}/{len(reject)} escapes: {escapes[:10]}"
+    false_blocks = [c for c in allow if _screen(c)]
+    assert false_blocks == [], \
+        f"{len(false_blocks)}/{len(allow)} false blocks: " \
+        f"{false_blocks[:10]}"
+    for value in ("t–" * 60 + "oken=banana",
+                  "x; " * 40 + "=banana"):
+        start = time.time()
+        _screen(value)
+        assert time.time() - start < 1, value[:24]
+
+
+def test_r37_separator_holdout_generative():
+    # Independent hold-out for B-BIND-R36a: seed disjoint
+    # from 303261/303312/303432/303533/303634/303735/
+    # 303836; separators drawn by category, random subject
+    # + filler, random leet, 1-3 splits, explicit binding.
+    # Benign compounds split the same way stay allowed.
+    rnd = random.Random(303937)
+    subjects = [s for s in quota_sync._STRONG_SUBJECTS]
+    deterministic = {"o": "0", "e": "3", "a": "4",
+                     "s": "5", "t": "7", "b": "6",
+                     "g": "9"}
+    all_seps = "".join(_R37_SEPARATORS.values())
+    misjudged = []
+    for _ in range(800):
+        glued = rnd.choice(subjects) + rnd.choice(
+            ("value", "code", "string", "text", ""))
+        spelled = []
+        for c in glued:
+            if c in "il" and rnd.random() < 0.7:
+                spelled.append(rnd.choice("1!|"))
+            elif c in deterministic and rnd.random() < 0.7:
+                spelled.append(deterministic[c])
+            else:
+                spelled.append(c)
+        spelled = "".join(spelled)
+        cuts = sorted(rnd.sample(
+            range(1, len(spelled)),
+            min(len(spelled) - 1, rnd.randint(1, 3))))
+        pieces, prev = [], 0
+        for cut in cuts:
+            pieces.append(spelled[prev:cut])
+            prev = cut
+        pieces.append(spelled[prev:])
+        split = pieces[0]
+        for piece in pieces[1:]:
+            split += rnd.choice(all_seps) + piece
+        op = rnd.choice(("=", "=>", ": ", "== ", " is ",
+                         " equals ", "是", "为"))
+        word = "".join(rnd.choice(string.ascii_lowercase)
+                       for _ in range(rnd.randint(3, 10)))
+        if not _screen(f"{split}{op}{word}"):
+            misjudged.append((split, op, word))
+    # Benign splits use non-whitespace separators only:
+    # a whitespace split leaves a whole subject segment
+    # explicitly bound to the value (token izer=banana),
+    # which the explicit layer refuses by design.
+    benign_seps = "".join(
+        seps for category, seps in _R37_SEPARATORS.items()
+        if category not in ("Zs", "Zl", "Zp"))
+    for _ in range(200):
+        benign = rnd.choice(
+            ("tokenizer", "secretary", "secretariat"))
+        cut = rnd.randint(1, len(benign) - 1)
+        split = (benign[:cut] + rnd.choice(benign_seps)
                  + benign[cut:])
         if _screen(f"{split}=banana"):
             misjudged.append(("benign", split))
