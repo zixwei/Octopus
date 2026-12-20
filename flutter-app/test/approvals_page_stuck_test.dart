@@ -108,6 +108,11 @@ class _ScriptedClient extends ApiClient {
 
   @override
   Future<List<Approval>> listApprovals({String? status, int limit = 200}) {
+    // Page fetches pending then recent; scripted tests drive one load
+    // generation, so both calls share the generation completer.
+    if (status == null && approvalCalls.isNotEmpty) {
+      return approvalCalls.last.future;
+    }
     final Completer<List<Approval>> c = Completer<List<Approval>>();
     approvalCalls.add(c);
     return c.future;
