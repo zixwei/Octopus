@@ -1105,6 +1105,13 @@ _VAULT_ERROR_STATUS = {
     "secret_not_found": 404,
     "secret_not_granted": 403,
     "hub_only_secret": 400,
+    # #342 connector tombstone pair write layer: monotonicity and
+    # managed-record protections are client errors, never 404s that
+    # would pretend the waterline record does not exist.
+    "cleared_stamp_regression": 409,
+    "managed_secret": 400,
+    "managed_secret_expiry": 400,
+    "managed_secret_delete_protected": 409,
     "secret_vault_unavailable": 503,
     "secret_decrypt_failed": 503,
 }
@@ -2620,6 +2627,22 @@ def _is_task_participant(task: dict, agent_id: str, messages=None) -> bool:
     )
 
 
+
+def _participant_agent_ids(task: dict) -> list:
+    """All parties of a task: assignee, creator, message sender/recipient.
+    Clients use this to tell a true 1:1 from a shared task (ledger)."""
+    ids = {task.get("agent_id"), task.get("created_by_agent_id")}
+    for m in bus.list_for_task(task["task_id"]):
+        ids.add(m.get("sender_agent_id"))
+        ids.add(m.get("recipient_agent_id"))
+    return sorted(i for i in ids if i)
+
+
+def _with_participants(task: dict) -> dict:
+    out = dict(task)
+    out["participant_agent_ids"] = _participant_agent_ids(task)
+    return out
+
 @app.get("/tasks")
 def list_tasks(
     group_id: str | None = None,
@@ -2636,11 +2659,12 @@ def list_tasks(
             raise HTTPException(status_code=404, detail="project not found")
         if auth["agent_id"] not in proj["member_agent_ids"]:
             raise HTTPException(status_code=403, detail="not a member of this project")
-    return orchestration.list_tasks(
+    tasks = orchestration.list_tasks(
         auth["tenant_id"], group_id=group_id,
         participant_agent_id=auth.get("agent_id"),
         project_id=clean_pid, limit=limit,
     )
+    return [_with_participants(t) for t in tasks]
 
 
 def _get_task_for_tenant(task_id: str, tenant_id: str) -> dict:
@@ -2661,7 +2685,7 @@ def get_task(task_id: str, auth=Depends(require_api_key)):
     agent_id = auth.get("agent_id")
     if agent_id is not None and not _is_task_participant(task, agent_id):
         raise HTTPException(status_code=404, detail="task not found")
-    return task
+    return _with_participants(task)
 
 
 # --- #wff3cu: task archive / delete (tenant credential only) ---
