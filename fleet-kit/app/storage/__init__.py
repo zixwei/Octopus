@@ -2796,6 +2796,25 @@ def delete_approval_grant(grant_id, tenant_id):
         return cur.rowcount > 0
 
 
+def void_pending_approvals(operations, decided_by, decided_at):
+    """Bulk-deny pending approvals for exactly these operations.
+    Original reason text is kept; only status/decision fields move.
+    Returns the number of rows voided."""
+    ops = [o for o in operations if isinstance(o, str) and o]
+    if not ops:
+        return 0
+    marks = ",".join("?" for _ in ops)
+    with connect() as conn:
+        cur = conn.execute(
+            "UPDATE approvals SET status='denied', decided_by=?, "
+            "decided_at=? WHERE status='pending' "
+            f"AND operation IN ({marks})",
+            (decided_by, decided_at, *ops),
+        )
+        conn.commit()
+        return cur.rowcount
+
+
 def set_approval_decision(approval_id, status, decided_by, decided_at, reason, tenant_id=None):
     with connect() as conn:
         if tenant_id is None:
