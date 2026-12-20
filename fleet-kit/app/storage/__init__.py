@@ -2806,30 +2806,31 @@ def void_pending_approvals(operations, decided_by, decided_at):
     transaction, same envelope shape, so the bulk void leaves the
     same audit trail (and console refresh signal) as deciding each
     row one by one. Idempotent: a second run matches no pending
-    rows and emits no events."""
+    rows and emits no events.
+
+    Correspondence (wuse B1-R2): BEGIN IMMEDIATE takes the write lock
+    before any read, so no concurrent grant/insert can swap rows
+    between selection and update; and the UPDATE ... RETURNING set
+    -- the rows this statement actually voided -- is the only set
+    events are emitted for. Event set == voided set by construction,
+    not by a rowcount assert (a count-preserving swap defeats one).
+    """
     ops = [o for o in operations if isinstance(o, str) and o]
     if not ops:
         return 0
     marks = ",".join("?" for _ in ops)
     with connect() as conn:
+        conn.execute("BEGIN IMMEDIATE")
         rows = conn.execute(
-            "SELECT approval_id, tenant_id, operation, target, reason "
-            "FROM approvals WHERE status='pending' "
-            f"AND operation IN ({marks})",
-            tuple(ops),
-        ).fetchall()
-        if not rows:
-            return 0
-        cur = conn.execute(
             "UPDATE approvals SET status='denied', decided_by=?, "
             "decided_at=? WHERE status='pending' "
-            f"AND operation IN ({marks})",
+            f"AND operation IN ({marks}) "
+            "RETURNING approval_id, tenant_id, operation, target, reason",
             (decided_by, decided_at, *ops),
-        )
-        # Only rows this UPDATE actually voided get an event. The
-        # SELECT and UPDATE run on one connection/transaction, so
-        # they see the same pending set; rowcount guards the count.
-        assert cur.rowcount == len(rows)
+        ).fetchall()
+        if not rows:
+            conn.commit()
+            return 0
         from app.messaging import build_envelope
 
         for row in rows:

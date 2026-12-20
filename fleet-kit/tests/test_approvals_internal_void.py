@@ -79,3 +79,78 @@ def test_void_emits_decided_event_per_row():
     # Idempotent second run: voids zero, emits nothing.
     assert svc.void_pending_internal_messaging() == 0
     assert len(_decided_events()) == 3
+
+
+def test_void_event_set_equals_voided_set_under_concurrent_swap():
+    # wuse B1-R2 (PR #354): count-preserving swap -- A granted and a
+    # new pending internal row B inserted while the void runs -- must
+    # not give A a denied audit event or leave B voided without one.
+    # The swap transaction holds the write lock; the void must
+    # serialize behind it (BEGIN IMMEDIATE) and emit events only for
+    # the UPDATE ... RETURNING set it actually voided.
+    import threading
+
+    a = svc.request_approval("t", "rest.send_message", "mA", "cue")
+    c = svc.request_approval("t", "rest.group_send", "mC", "muse")
+    holder = storage.connect()
+    holder.execute("BEGIN IMMEDIATE")
+    holder.execute(
+        "UPDATE approvals SET status='granted', decided_by='owner' "
+        "WHERE approval_id=?", (a["approval_id"],))
+    holder.execute(
+        "INSERT INTO approvals (approval_id, tenant_id, operation, "
+        "target, status, requested_by, reason, created_at) VALUES "
+        "(?, 't', 'rest.send_message', 'mB', 'pending', 'cue', '', "
+        "'2026-12-20T00:00:00Z')", ("appr-b-swap",))
+    result = {}
+    t = threading.Thread(
+        target=lambda: result.__setitem__(
+            "n", svc.void_pending_internal_messaging()))
+    t.start()
+    t.join(timeout=0.5)
+    assert t.is_alive(), "void ran past a held write lock (no BEGIN IMMEDIATE)"
+    holder.commit()
+    holder.close()
+    t.join(timeout=10)
+    assert not t.is_alive()
+    assert result["n"] == 2  # B and C, not A
+    rows = {r["target"]: r["status"]
+            for r in svc.list_approvals(tenant_id="t")}
+    assert rows == {"mA": "granted", "mB": "denied", "mC": "denied"}
+    denied_events = {
+        e["payload"]["approval_id"]
+        for e in _decided_events()
+        if e["payload"]["decision"] == "denied"
+    }
+    assert denied_events == {"appr-b-swap", c["approval_id"]}
+    assert a["approval_id"] not in denied_events
+
+
+def test_concurrent_voids_emit_one_event_per_row():
+    # Two voids racing: serialized by BEGIN IMMEDIATE; together they
+    # void each row once and emit exactly one event per row.
+    import threading
+
+    ids = {
+        svc.request_approval("t", "rest.send_message", f"m{i}", "cue")
+        ["approval_id"]
+        for i in range(6)
+    }
+    results = []
+    threads = [
+        threading.Thread(
+            target=lambda: results.append(
+                svc.void_pending_internal_messaging()))
+        for _ in range(2)
+    ]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=10)
+    assert sum(results) == 6
+    denied_events = [
+        e["payload"]["approval_id"]
+        for e in _decided_events()
+        if e["payload"]["decision"] == "denied"
+    ]
+    assert sorted(denied_events) == sorted(ids)
