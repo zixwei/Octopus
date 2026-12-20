@@ -237,6 +237,23 @@ INTERNAL_MESSAGING_OPERATIONS = frozenset({
 })
 
 
+def approve_all_routine(tenant_id, decided_by):
+    """One-click approve: grant every pending routine approval of
+    this tenant in one transaction (docs/decision-inbox-one-click-
+    approval.md). Only ALWAYS_ALLOW_OPERATIONS exact spellings;
+    action cards, budget, workflow, blacklist and spelling variants
+    stay pending for individual review. Returns the granted rows
+    plus the pending count left behind (all of it individual)."""
+    ops = sorted(
+        op for op in ALWAYS_ALLOW_OPERATIONS
+        if not mcp_policy.is_blacklisted(op))
+    rows = db.bulk_grant_pending_approvals(
+        tenant_id, ops, decided_by, now_iso())
+    remaining = approval_counts(tenant_id).get("pending", 0)
+    return {"approved": len(rows), "rows": rows,
+            "remaining_pending": remaining}
+
+
 def void_pending_internal_messaging() -> int:
     """Deny every still-pending internal-messaging approval; returns
     the number voided. Idempotent: a second run voids zero."""

@@ -2593,6 +2593,25 @@ class FleetTask {
   final String goal;
   final String blocker;
 
+  /// 主人本人能验收这张待审卡, 与后端 Board._can_close 同口径
+  /// (P3): 后端 role_of 主人恒为 'user', 故 dispatcher/reviewer
+  /// 只有恰为 'user' 或旧卡两者皆空才收; 'owner'/'主人' 作验收人
+  /// 后端会拒, 不给按钮。主人是执行者 (holder 三形) 更严不收,
+  /// 不能自验。验收人是别人的卡不进一键验收, 界面明示等谁。
+  bool get ownerCanReview {
+    if (status != 'in_review') return false;
+    String norm(String? v) => (v ?? '').trim().toLowerCase();
+    const Set<String> ownerHolders = <String>{'user', 'owner', '主人'};
+    if (ownerHolders.contains(norm(holder))) return false;
+    // B-P3-R2: 双空只认 raw 双空 (null 或 ''), 空白串不算双空,
+    // 与后端 _can_close 双 None 语义对齐 (存储空白保留, 后端拒)。
+    final bool bothRawEmpty =
+        (dispatcher == null || dispatcher == '') &&
+            (reviewer == null || reviewer == '');
+    if (bothRawEmpty) return true;
+    return norm(dispatcher) == 'user' || norm(reviewer) == 'user';
+  }
+
   factory FleetTask.fromJson(Map<String, dynamic> json) {
     final Map<String, dynamic> snapshot = asJsonMap(json['snapshot']);
     return FleetTask(
@@ -2700,17 +2719,45 @@ class FleetBoard {
   }
 
   factory FleetBoard.fromJson(Map<String, dynamic> json) {
+    // B-P1-R2 肢2: degraded 200 不得冒充 settled 空板。形状不合
+    // 抛 ApiException 走 stale 路, 不宣称全部处理完。老 Hub 无
+    // fleet 路由的 404 归空板在 getFleetBoard 保留, 不经此处。
+    ApiException badFormat() => ApiException(
+          statusCode: null,
+          code: 'bad_format',
+          message: tr('Hub 返回的数据格式错误, 请稍后重试'),
+        );
+    final Object? rawTasks = json['tasks'];
+    if (rawTasks is! List) throw badFormat();
+    final List<FleetTask> tasks = <FleetTask>[];
+    for (final Object? row in rawTasks) {
+      if (row is! Map) throw badFormat();
+      final Object? taskId = row['task_id'];
+      final Object? status = row['status'];
+      if (taskId is! String || taskId.isEmpty) throw badFormat();
+      if (status is! String || status.isEmpty) throw badFormat();
+      tasks.add(FleetTask.fromJson(asJsonMap(row)));
+    }
+    final List<String> inReview = <String>[];
+    if (json.containsKey('in_review')) {
+      final Object? rawInReview = json['in_review'];
+      if (rawInReview is! List) throw badFormat();
+      final Set<String> taskIds =
+          tasks.map((FleetTask t) => t.taskId).toSet();
+      for (final Object? e in rawInReview) {
+        if (e is! String || !taskIds.contains(e)) throw badFormat();
+        inReview.add(e);
+      }
+    }
     List<T> list<T>(String key, T Function(Map<String, dynamic>) f) =>
         asJsonList(json[key])
             .map((dynamic e) => f(asJsonMap(e)))
             .toList();
     return FleetBoard(
-      tasks: list<FleetTask>('tasks', FleetTask.fromJson),
+      tasks: tasks,
       heartbeats: list<FleetHeartbeat>('heartbeats', FleetHeartbeat.fromJson),
       actionCards: list<FleetActionCard>('action_cards', FleetActionCard.fromJson),
-      inReview: asJsonList(json['in_review'])
-          .map((dynamic e) => e.toString())
-          .toList(),
+      inReview: inReview,
     );
   }
 }

@@ -45,6 +45,11 @@ class _ApprovalsPageState extends ConsumerState<ApprovalsPage> {
   List<Agent> _pendingMembers = [];
   // P0 操作卡 (fleet.action_card) 走同一个审批流; 这里只用来补卡片详情。
   FleetBoard _fleet = FleetBoard.empty;
+  // P1: fleet 拉取代次 + settled/陈旧标记。拉取失败不得宣称
+  // 「全部处理完了」(任务待审未知), 旧响应后到不得覆盖新结果。
+  int _fleetGeneration = 0;
+  bool _fleetLoadedOnce = false;
+  bool _fleetStale = false;
   bool _loading = true;
   String? _error;
   // 点「权限」导航默认进待批准 (用户 2026-12-19 定); 页面每次进入
@@ -68,6 +73,9 @@ class _ApprovalsPageState extends ConsumerState<ApprovalsPage> {
   bool _bulkApproving = false;
   int _bulkDone = 0;
   int _bulkTotal = 0;
+  // 一键验收进行中 + 正在验收的任务卡 id (决策收件箱任务分组)。
+  bool _bulkReviewing = false;
+  final Set<String> _reviewingTaskIds = <String>{};
   // 批准按钮动画相位: success 态短暂展示约 650ms 后清除。
   final Map<String, _ApprovePhase> _approvePhase = <String, _ApprovePhase>{};
   // 已生效的 always-allow 授权, 权限页展示并可撤销。
@@ -198,9 +206,8 @@ class _ApprovalsPageState extends ConsumerState<ApprovalsPage> {
       });
       unawaited(_loadPendingMembers());
       unawaited(_loadGrants());
-      if (approvals.any((Approval a) => a.operation == _actionCardOperation)) {
-        unawaited(_loadFleet());
-      }
+      // 决策收件箱: 任务验收待审与权限批准同屏 (操作卡详情也靠它)。
+      unawaited(_loadFleet());
     } catch (e) {
       if (!mounted || generation != _loadGeneration) return;
       setState(() {
@@ -256,13 +263,22 @@ class _ApprovalsPageState extends ConsumerState<ApprovalsPage> {
       !_loading &&
       _error == null &&
       _pendingCount == 0 &&
+      _ownerReviewTasks.isEmpty &&
       _membersState == _MembersState.loaded &&
+      _fleetLoadedOnce &&
+      !_fleetStale &&
       !_approvalsStale &&
       !_membersStale;
 
   String? get _subtitle {
     if (_loading || _error != null) return null;
     if (_allDoneClaimable) return tr('全部处理完了');
+    if (_fleetStale) {
+      return tr('任务验收待审没拉到, 可能还有待处理事项');
+    }
+    if (!_fleetLoadedOnce && _pendingCount == 0) {
+      return tr('任务验收待审加载中, 还不能确认全部处理完');
+    }
     switch (_membersState) {
       case _MembersState.loading:
         return _pendingCount == 0
@@ -291,12 +307,19 @@ class _ApprovalsPageState extends ConsumerState<ApprovalsPage> {
   static const String _actionCardOperation = 'fleet.action_card';
 
   Future<void> _loadFleet() async {
+    final int generation = ++_fleetGeneration;
     try {
       final FleetBoard board = await ref.read(apiClientProvider).getFleetBoard();
-      if (!mounted) return;
-      setState(() => _fleet = board);
+      if (!mounted || generation != _fleetGeneration) return;
+      setState(() {
+        _fleet = board;
+        _fleetLoadedOnce = true;
+        _fleetStale = false;
+      });
     } catch (_) {
-      // 卡片详情拿不到时仍按普通审批显示。
+      if (!mounted || generation != _fleetGeneration) return;
+      // P1: 失败标陈旧, 保留已渲染分组, 阻断 all-done 宣称。
+      setState(() => _fleetStale = true);
     }
   }
 
@@ -402,8 +425,9 @@ class _ApprovalsPageState extends ConsumerState<ApprovalsPage> {
   }
 
 
-  // 一键批准: 顺序批准全部可批量例行审批 (B1 谓词), 不弹框;
-  // R-01 项不碰。单项失败不中断整批, 失败项留在待处理。
+  // 一键批准例行权限: 服务端一请求批量 (B1 谓词同集合), 不弹框;
+  // R-01 项不碰。老 Hub 无批量端点 (404) 回退逐条顺序批准,
+  // 单项失败不中断整批, 失败项留在待处理。
   Future<void> _approveAll() async {
     if (_bulkApproving) return;
     final List<Approval> pending = _approvals.where(_bulkEligible).toList();
@@ -413,6 +437,74 @@ class _ApprovalsPageState extends ConsumerState<ApprovalsPage> {
       _bulkDone = 0;
       _bulkTotal = pending.length;
     });
+    final client = ref.read(apiClientProvider);
+    try {
+      final Map<String, dynamic> result =
+          await client.approveAllRoutineApprovals();
+      if (!mounted) return;
+      // P2/B-P2-R2: degraded 响应 (数字缺失/非数字/非整数/超快照/
+      // 负数) 按结果未知处理: 不 toInt 截断伪造数字, 不乐观标记
+      // (计数相等不证集合相等, 快照外新到项会被误标), 只靠刷新
+      // 对齐真实集合。
+      final Object? okRaw = result['approved'];
+      final Object? remainingRaw = result['remaining_pending'];
+      final num? okNum = okRaw is num ? okRaw : null;
+      final num? remainingNum =
+          remainingRaw is num ? remainingRaw : null;
+      bool isCount(num? v) =>
+          v != null && v.isFinite && v == v.truncate();
+      final bool degraded = !isCount(okNum) ||
+          !isCount(remainingNum) ||
+          okNum! < 0 ||
+          remainingNum! < 0 ||
+          okNum > pending.length;
+      if (degraded) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+                tr('Hub 响应太慢, 结果未知。正在刷新核对, 还在待处理再点一次')),
+          ),
+        );
+        return;
+      }
+      final int ok = okNum.toInt();
+      final int remaining = remainingNum.toInt();
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(remaining > 0
+              ? trf('已批准 {0} 项, 仍有 {1} 项待审需逐项处理',
+                  <Object?>[ok, remaining])
+              : trf('已批准 {0} 项', <Object?>[ok])),
+        ),
+      );
+    } on ApiException catch (e) {
+      if (!mounted) return;
+      if (e.statusCode == 404) {
+        await _approveAllLegacy(pending);
+      } else {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(e.code == 'timeout'
+                ? tr('Hub 响应太慢, 结果未知。正在刷新核对, 还在待处理再点一次')
+                : e.message),
+          ),
+        );
+      }
+    } catch (_) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(tr('批准失败'))),
+      );
+    } finally {
+      if (mounted) {
+        setState(() => _bulkApproving = false);
+        unawaited(_load(silent: true));
+      }
+    }
+  }
+
+  /// 老 Hub 回退: 逐条顺序批准 (原一键批准实现)。
+  Future<void> _approveAllLegacy(List<Approval> pending) async {
     final client = ref.read(apiClientProvider);
     int ok = 0;
     final List<String> failed = <String>[];
@@ -431,8 +523,6 @@ class _ApprovalsPageState extends ConsumerState<ApprovalsPage> {
         });
         ok++;
       } catch (_) {
-        // 单项失败 (含超时结果未知): 不中断整批, 如实计数并保留卡片。
-        // M5: 失败项带申请人+短 id, 同名动作可区分。
         failed.add('${approval.operation} · ${approval.requestedBy} · '
             '${approval.approvalId.length > 8 ? approval.approvalId.substring(0, 8) : approval.approvalId}');
       } finally {
@@ -445,8 +535,6 @@ class _ApprovalsPageState extends ConsumerState<ApprovalsPage> {
       }
     }
     if (!mounted) return;
-    setState(() => _bulkApproving = false);
-    // 结果先弹, counts 后台校标题, 不等 counts 才给反馈。
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
         content: Text(failed.isNotEmpty
@@ -455,7 +543,188 @@ class _ApprovalsPageState extends ConsumerState<ApprovalsPage> {
             : trf('已批准 {0} 项', <Object?>[ok])),
       ),
     );
-    unawaited(_load(silent: true));
+  }
+
+  // ---- 决策收件箱: 任务验收待审分组 ----
+  // 与权限批准同屏但不混批: 验收绑交付证据, 只收主人本人能验收
+  // 的卡 (ownerCanReview); 他人验收的只显示等谁, 不给按钮。
+  List<FleetTask> get _inReviewTasks => _fleet.inReviewTasks;
+  List<FleetTask> get _ownerReviewTasks =>
+      _inReviewTasks.where((FleetTask t) => t.ownerCanReview).toList();
+
+  Future<void> _reviewFleetTask(FleetTask task, bool accept) async {
+    if (_reviewingTaskIds.contains(task.taskId) || _bulkReviewing) return;
+    setState(() => _reviewingTaskIds.add(task.taskId));
+    try {
+      await ref.read(apiClientProvider).reviewFleetTask(task.taskId, accept);
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(accept ? tr('验收通过') : tr('已退回'))),
+      );
+      unawaited(_loadFleet());
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+            content:
+                Text(trf('验收操作失败: {0}', <Object?>[e]))),
+      );
+    } finally {
+      if (mounted) {
+        setState(() => _reviewingTaskIds.remove(task.taskId));
+      }
+    }
+  }
+
+  Future<void> _acceptAllOwnerReview() async {
+    if (_bulkReviewing) return;
+    // P4: 批量查在途集, 单卡验收进行中的卡不进批量 (防双入口
+    // 并发重复提交; 后端 in_review 守卫是第二道)。
+    final List<FleetTask> tasks = _ownerReviewTasks
+        .where((FleetTask t) => !_reviewingTaskIds.contains(t.taskId))
+        .toList();
+    if (tasks.isEmpty) return;
+    final List<String> lines = <String>[
+      for (final FleetTask t in tasks.take(20))
+        '· ${t.title.isEmpty ? t.taskId : t.title}',
+      if (tasks.length > 20)
+        trf('…另有 {0} 张', <Object?>[tasks.length - 20]),
+    ];
+    final bool? ok = await showDialog<bool>(
+      context: context,
+      builder: (BuildContext dialogContext) => AlertDialog(
+        title: Text(trf('一键验收 ({0})', <Object?>[tasks.length])),
+        content: SingleChildScrollView(
+          child: Text(
+            tr('只验收下面这些由你验收的待审任务; 验收人是别人的和高风险动作不在内。') +
+                '\n\n' +
+                lines.join('\n'),
+          ),
+        ),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(dialogContext, false),
+              child: Text(tr('取消'))),
+          FilledButton(
+              onPressed: () => Navigator.pop(dialogContext, true),
+              child: Text(tr('全部验收通过'))),
+        ],
+      ),
+    );
+    if (ok != true || !mounted) return;
+    setState(() {
+      _bulkReviewing = true;
+      _reviewingTaskIds.addAll(tasks.map((FleetTask t) => t.taskId));
+    });
+    int done = 0;
+    final List<String> failed = <String>[];
+    for (final FleetTask task in tasks) {
+      if (!mounted) return;
+      try {
+        await ref
+            .read(apiClientProvider)
+            .reviewFleetTask(task.taskId, true);
+        done++;
+      } catch (_) {
+        failed.add(task.taskId);
+      }
+    }
+    if (!mounted) return;
+    setState(() {
+      _bulkReviewing = false;
+      _reviewingTaskIds
+          .removeAll(tasks.map((FleetTask t) => t.taskId));
+    });
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(failed.isNotEmpty
+            ? trf('已验收 {0} 张, 失败 {1} 张: {2}',
+                <Object?>[done, failed.length, failed.join(', ')])
+            : trf('已验收 {0} 张', <Object?>[done])),
+      ),
+    );
+    unawaited(_loadFleet());
+  }
+
+  Widget _buildFleetReviewCard(ThemeData theme) {
+    final List<FleetTask> tasks = _inReviewTasks;
+    final int mine = _ownerReviewTasks
+        .where((FleetTask t) => !_reviewingTaskIds.contains(t.taskId))
+        .length;
+    return Card(
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(AppRadius.md),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.all(AppSpacing.md),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: <Widget>[
+            Row(children: <Widget>[
+              Expanded(
+                child: Text(trf('任务验收待审 ({0})', <Object?>[tasks.length]),
+                    style: theme.textTheme.titleMedium),
+              ),
+              if (mine > 0)
+                FilledButton.tonal(
+                  onPressed: _bulkReviewing ? null : _acceptAllOwnerReview,
+                  child: Text(_bulkReviewing
+                      ? tr('验收中…')
+                      : trf('一键验收 ({0})', <Object?>[mine])),
+                ),
+            ]),
+            const SizedBox(height: AppSpacing.xs),
+            Text(
+              tr('验收看交付成果, 与上面的权限批准分开; 只一键验收由你验收的卡。'),
+              style: theme.textTheme.bodySmall,
+            ),
+            for (final FleetTask t in tasks) ...<Widget>[
+              const SizedBox(height: AppSpacing.sm),
+              Row(children: <Widget>[
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: <Widget>[
+                      Text(t.title.isEmpty ? t.taskId : t.title),
+                      Text(
+                        trf('舰队 {0} · 派单: {1} · 验收: {2}', <Object?>[
+                          t.taskId,
+                          t.dispatcher ?? '-',
+                          t.reviewer ?? '-',
+                        ]),
+                        style: theme.textTheme.bodySmall,
+                      ),
+                    ],
+                  ),
+                ),
+                if (t.ownerCanReview) ...<Widget>[
+                  FilledButton(
+                    onPressed: (_bulkReviewing ||
+                            _reviewingTaskIds.contains(t.taskId))
+                        ? null
+                        : () => _reviewFleetTask(t, true),
+                    child: Text(tr('验收通过')),
+                  ),
+                  const SizedBox(width: AppSpacing.sm),
+                  OutlinedButton(
+                    onPressed: (_bulkReviewing ||
+                            _reviewingTaskIds.contains(t.taskId))
+                        ? null
+                        : () => _reviewFleetTask(t, false),
+                    child: Text(tr('退回')),
+                  ),
+                ] else
+                  Text(
+                    trf('等 {0} 验收',
+                        <Object?>[t.reviewer ?? t.dispatcher ?? '-']),
+                    style: theme.textTheme.bodySmall,
+                  ),
+              ]),
+            ],
+          ],
+        ),
+      ),
+    );
   }
 
   // always-allow 授权列表: 拉取失败不打断主流程, 但标陈旧 (M6),
@@ -864,12 +1133,21 @@ class _ApprovalsPageState extends ConsumerState<ApprovalsPage> {
                             child: CircularProgressIndicator(strokeWidth: 2),
                           ),
                           const SizedBox(width: AppSpacing.sm),
-                          Text(trf('批准中 {0}/{1}',
-                              <Object?>[_bulkDone, _bulkTotal])),
+                          Text(_bulkDone == 0
+                              ? tr('批准中…')
+                              : trf('批准中 {0}/{1}',
+                                  <Object?>[_bulkDone, _bulkTotal])),
                         ],
                       )
                     : Text(trf(
                         '一键批准 ({0})', <Object?>[_pendingApprovalCount])),
+              ),
+            ],
+            if (_pendingApprovalCount > 0) ...[
+              const SizedBox(height: AppSpacing.xs),
+              Text(
+                tr('一键批准全部待处理的例行权限 (含刚到的); 操作卡等高风险逐项审看。'),
+                style: theme.textTheme.bodySmall,
               ),
             ],
             if (_individualReviewCount > 0) ...[
@@ -879,6 +1157,17 @@ class _ApprovalsPageState extends ConsumerState<ApprovalsPage> {
                     <Object?>[_individualReviewCount]),
                 style: theme.textTheme.bodySmall,
               ),
+            ],
+            if ((_filter == _ApprovalFilter.pending ||
+                    _filter == _ApprovalFilter.all) &&
+                _inReviewTasks.isNotEmpty) ...[
+              const SizedBox(height: AppSpacing.sm),
+              _buildFleetReviewCard(theme),
+            ],
+            if (_fleetStale) ...[
+              const SizedBox(height: AppSpacing.xs),
+              Text(tr('任务验收待审没拉到, 可能还有待处理事项'),
+                  style: theme.textTheme.bodySmall),
             ],
             if (_grantsStale) ...[
               const SizedBox(height: AppSpacing.xs),
@@ -927,6 +1216,10 @@ class _ApprovalsPageState extends ConsumerState<ApprovalsPage> {
     }
     final List<Agent> members =
         _showPendingMembers ? _pendingMembers : const <Agent>[];
+    if (items.isEmpty && members.isEmpty && _inReviewTasks.isNotEmpty) {
+      // 决策收件箱: 只有任务待审时上方分组已展示, 不再报暂无审批。
+      return const SizedBox.shrink();
+    }
     if (items.isEmpty && members.isEmpty) {
       // 筛选已批准/已拒绝时成员本就不显示, 空态与成员状态无关;
       // 全部/待处理筛选下成员未 settled 不得宣称暂无审批 (B1)。
@@ -939,6 +1232,20 @@ class _ApprovalsPageState extends ConsumerState<ApprovalsPage> {
               const CircularProgressIndicator(),
               const SizedBox(height: AppSpacing.sm),
               Text(tr('待接入成员加载中…')),
+            ],
+          ),
+        );
+      }
+      // B-P1-R2 肢1: fleet 首拉未 settled 不得宣称暂无审批,
+      // 正文显示加载中; stale 时下方空态 hint 改没拉到。
+      if (_showPendingMembers && !_fleetLoadedOnce && !_fleetStale) {
+        return Center(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const CircularProgressIndicator(),
+              const SizedBox(height: AppSpacing.sm),
+              Text(tr('任务验收待审加载中…')),
             ],
           ),
         );
@@ -962,9 +1269,11 @@ class _ApprovalsPageState extends ConsumerState<ApprovalsPage> {
         child: EmptyState(
           icon: Icons.verified_outlined,
           title: tr('暂无审批'),
-          hint: (_approvalsStale || _membersStale)
-              ? tr('列表可能不是最新, 刷新成功后自动更新')
-              : tr('需要你批准的事项会出现在这里'),
+          hint: _fleetStale
+              ? tr('任务验收待审没拉到, 可能还有待处理事项')
+              : (_approvalsStale || _membersStale)
+                  ? tr('列表可能不是最新, 刷新成功后自动更新')
+                  : tr('需要你批准的事项会出现在这里'),
         ),
       );
     }

@@ -1073,6 +1073,17 @@ class ApiClient {
     return Approval.fromJson(data);
   }
 
+  /// 一键批准例行权限: 服务端一请求批量批准 (操作卡/预算/工作流
+  /// 不进批量)。返回 {approved, remaining_pending}。老 Hub 无此
+  /// 端点时抛 404 ApiException, 调用方回退逐条批准。
+  Future<Map<String, dynamic>> approveAllRoutineApprovals() async {
+    final Map<String, dynamic> data =
+        await post('/approvals/approve-all-routine',
+            data: <String, dynamic>{});
+    requestBadgeRefresh();
+    return data;
+  }
+
   Future<Approval> denyApproval(String approvalId, String reason) async {
     final Map<String, dynamic> data = await post(
       '/approvals/${_enc(approvalId)}/deny',

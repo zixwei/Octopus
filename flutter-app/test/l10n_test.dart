@@ -352,6 +352,8 @@ const Map<String, int> _bareCjkWhitelist = <String, int>{
   'pages/global_board_pane.dart|@全体': 1,
   'pages/global_board_pane.dart|@全体 ': 1,
   'pages/global_board_pane.dart| @全体 ': 1,
+  // ownerCanReview 里的服务端角色 token (非显示文案):
+  'core/models.dart|主人': 1,
 };
 
 /// 一段字符串字面量的扫描结果: 静态文本 (插值部分剔除)、结束下标、
