@@ -455,6 +455,9 @@ def return_expired(tenant_id, auth, task_id):
 
 def set_category(tenant_id, auth, task_id, category):
     role = role_of(auth)
+    lead = lead_agent_for(tenant_id)
+    if lead and role == lead:
+        role = LEAD_ROLE
     return mutate(tenant_id, lambda b: b.set_category(task_id, role, category),
                   acting_agent_id=auth.get("agent_id"))
 

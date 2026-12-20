@@ -323,3 +323,79 @@ class TestStoreRoundtrip(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestB1B9Fixes(unittest.TestCase):
+    def test_b1_wake_targets(self):
+        from octopus.fleet.wake import event_wake_targets
+        b, c = board()
+        handoff_card(b)
+        c.advance(minutes=31)
+        b.sweep()
+        verbs = [e.verb for e in b.events]
+        for verb in ("handoff_remind", "handoff_check", "handoff_reassign"):
+            ev = [e for e in b.events if e.verb == verb][0]
+            self.assertTrue(event_wake_targets(b, ev), verb)
+
+    def test_b3_redesignate_clears_ban(self):
+        b, c = board()
+        handoff_card(b)
+        c.advance(minutes=31)
+        b.sweep()
+        self.assertEqual(b.tasks["T-1"].assignee, "xuse")
+        with self.assertRaises(FleetError):
+            b.claim("T-1", "wuse")
+        b.handoff("T-1", "muse", "wuse")
+        self.assertTrue(b.claim("T-1", "wuse"))
+
+    def test_b4_abandon_voids(self):
+        b, c = board()
+        b.add_task("T-1", "pay", dispatcher="muse", category="payment")
+        b.claim("T-1", "wuse")
+        c.advance(minutes=61)
+        b.sweep()
+        qid = b.tasks["T-1"].snapshot.blocker
+        b.resolve_question(qid, "abandon", "lead")
+        self.assertEqual(b.tasks["T-1"].status, TaskStatus.VOID)
+        with self.assertRaises(FleetError):
+            b.claim("T-1", "xuse")
+
+    def test_b6_split_keyword_blocked_part(self):
+        b, c = board()
+        b.add_task("T-1", "work", dispatcher="muse", confirm_category=True)
+        aid = b.claim("T-1", "wuse")
+        out = b.raise_question(aid, "wuse", "q?", {"a": "a", "b": "b"},
+                               "a", "lead", True,
+                               blocked_part="给服务订阅付款")
+        self.assertIsNotNone(out["subtask"])
+
+    def test_b7_amend_tripwire(self):
+        b, c = board()
+        b.add_task("T-1", "work", dispatcher="muse", confirm_category=True)
+        with self.assertRaises(FleetError):
+            b.amend_instruction("T-1", "muse", "改成付款", "x",
+                                instruction="给 ChatGPT 订阅付款")
+        b.set_category("T-1", "muse", "payment")
+        b.amend_instruction("T-1", "muse", "改成付款", "x",
+                            instruction="给 ChatGPT 订阅付款")
+
+    def test_b8_fields_and_strong_forms(self):
+        b, c = board()
+        for i, kw in enumerate(["转账", "invoice", "refund"]):
+            with self.assertRaises(FleetError):
+                b.add_task(f"T-{i}", f"do {kw}")
+        with self.assertRaises(FleetError):
+            b.add_task("T-9", "work", deliverables=["付款凭证"])
+        with self.assertRaises(FleetError):
+            b.add_task("T-10", "work", unresolved=["等退款"])
+
+    def test_b9_downgrade_active_refused_lead_unclaimed_ok(self):
+        b, c = board()
+        b.add_task("T-1", "pay", dispatcher="wuse", category="payment")
+        b.claim("T-1", "wuse")
+        with self.assertRaises(FleetError):
+            b.set_category("T-1", "wuse", "")
+        b2, _ = board()
+        b2.add_task("T-1", "pay", dispatcher="guse", category="payment")
+        b2.set_category("T-1", "lead", "")
+        self.assertEqual(b2.tasks["T-1"].category, "")

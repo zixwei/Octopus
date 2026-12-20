@@ -173,11 +173,12 @@ class Board:
 
     # ---------- taskflow step 1 helpers (v3 N3/N4) ----------
     @staticmethod
-    def category_keyword_hit(title, instruction_text=""):
+    def category_keyword_hit(title, instruction_text="", extra_texts=()):
         """N4 tripwire: (category, keyword) the text trips, or None.
         Payment checked first: a spend card that also merges is still
         never auto-reassigned either way, payment Q goes to the lead."""
-        text = f"{title or ''} {instruction_text or ''}".lower()
+        text = " ".join([str(title or ""), str(instruction_text or "")]
+                        + [str(x) for x in extra_texts]).lower()
         for kw in PAYMENT_KEYWORDS:
             if kw in text:
                 return "payment", kw
@@ -203,7 +204,10 @@ class Board:
         t.holder, t.current_attempt, t.lease_expires = None, None, None
         t.assignee = None
         t.handoff_at, t.ack_stage = None, 0
-        t.snapshot.blocker = qid
+        existing = t.snapshot.blocker
+        if not (existing and existing in self.questions
+                and not self.questions[existing].resolution):
+            t.snapshot.blocker = qid
         self._trim_snapshot(t.snapshot)
         return qid
 
@@ -418,7 +422,12 @@ class Board:
             if category not in TASK_CATEGORIES:
                 raise FleetError(f"category must be one of {TASK_CATEGORIES}, not {category!r}")
             if not category and not confirm_category:
-                hit = self.category_keyword_hit(title, instruction.text)
+                hit = self.category_keyword_hit(
+                    title, instruction.text,
+                    [str(x) for x in deliverables]
+                    + [str(c) for c in acceptance_criteria]
+                    + [str(x) for x in non_goals]
+                    + [str(x) for x in unresolved])
                 if hit:
                     raise FleetError(
                         f"category confirmation required: card text hits "
@@ -462,6 +471,19 @@ class Board:
                 raise FleetError(
                     f"only the dispatcher ({t.dispatcher}), lead or user "
                     f"may re-mark {task_id}; {role} may not")
+            if t.category and not category:
+                active = bool(t.current_attempt) or \
+                    t.status == TaskStatus.PENDING_HANDOFF or \
+                    (t.snapshot.blocker in self.questions
+                     and not self.questions[t.snapshot.blocker].resolution)
+                if active and role not in (LEAD_ROLE, USER_ROLE, OWNER_ROLE):
+                    raise FleetError(
+                        "cannot downgrade category while attempt/handoff/"
+                        "system question is active; lead/user only")
+                if active:
+                    raise FleetError(
+                        "cannot downgrade category while attempt/handoff/"
+                        "system question is active")
             old = t.category
             t.category = category
             self._event(t, role, "category", t.id, f"{old or 'ordinary'} -> {category or 'ordinary'}")
@@ -883,6 +905,18 @@ class Board:
                 t.non_goals if non_goals is None else non_goals)
             new_unresolved = (t.unresolved if unresolved is None
                               else self._str_list(unresolved, "unresolved"))
+            if not t.category:
+                hit = self.category_keyword_hit(
+                    t.title, new_instr.text,
+                    [str(x) for x in new_deliverables]
+                    + [str(c) for c in new_criteria]
+                    + [str(x) for x in new_non_goals]
+                    + [str(x) for x in new_unresolved]
+                    + [change, impact])
+                if hit:
+                    raise FleetError(
+                        f"category confirmation required: amended text hits "
+                        f"{hit[0]} keyword {hit[1]!r}; mark category first")
             if _visible(new_instr.text):
                 t.six_field_seen = True
             t.instruction = new_instr
@@ -983,6 +1017,8 @@ class Board:
                 if a.status == AttemptStatus.ACTIVE:
                     a.status, a.ended_at = AttemptStatus.RELEASED, self.clock()
                     a.note = note or f"handoff to {to}"
+            if to in t.reassigned_from:
+                t.reassigned_from.remove(to)
             t.status, t.assignee = TaskStatus.PENDING_HANDOFF, to
             t.holder, t.current_attempt, t.lease_expires = None, None, None
             t.handoff_at, t.handoff_from, t.ack_stage = self.clock(), role, 0
@@ -1207,7 +1243,9 @@ class Board:
                 n = len([x for x in self.tasks if x.startswith(t.id + ".")]) + 1
                 sub_id = f"{t.id}.{n}"
                 self.add_task(sub_id, blocked_part, depends_on=[qid], parent=t.id,
-                              status=TaskStatus.OPEN if hand_off_part else TaskStatus.SUSPENDED)
+                              status=TaskStatus.OPEN if hand_off_part else TaskStatus.SUSPENDED,
+                              category=t.category,
+                              confirm_category=not t.category)
                 self._event(t, role, "split", attempt_id,
                             f"{sub_id} {'handed off' if hand_off_part else 'suspended'} on {qid}")
             if release_parent:
@@ -1250,13 +1288,26 @@ class Board:
                     t.status = TaskStatus.OPEN
                     reopened.append(t.id)
                     self._event(t, q.resolved_by, "unblock", qid, f"option {option}")
-                if t.snapshot.blocker == qid:
-                    # B4: a task blocked on this Q reopens and is claimable again.
-                    if t.status == TaskStatus.BLOCKED:
-                        t.status, t.holder, t.current_attempt, t.lease_expires = TaskStatus.OPEN, None, None, None
-                        reopened.append(t.id)
-                    t.snapshot.blocker = "none"
-                    t.snapshot.decisions.append(f"{qid} -> {option} (by {q.resolved_by})")
+                if t.snapshot.blocker == qid or (
+                        q.attempt_id.partition("#")[0] == t.id):
+                    t.snapshot.decisions.append(
+                        f"{qid} -> {option} (by {q.resolved_by})")
+                    others = [x for x in self.questions.values()
+                              if x.id != qid and not x.resolution
+                              and x.attempt_id.partition("#")[0] == t.id]
+                    if option == "abandon" and set(q.options) == {
+                            "reassign", "abandon"}:
+                        t.status = TaskStatus.VOID
+                        t.holder, t.current_attempt = None, None
+                        t.lease_expires, t.assignee = None, None
+                        t.snapshot.blocker = "none"
+                    elif t.snapshot.blocker == qid and not others:
+                        if t.status == TaskStatus.BLOCKED:
+                            t.status, t.holder, t.current_attempt, t.lease_expires = TaskStatus.OPEN, None, None, None
+                            reopened.append(t.id)
+                        t.snapshot.blocker = "none"
+                    elif others and t.snapshot.blocker == qid:
+                        t.snapshot.blocker = others[0].id
                     self._trim_snapshot(t.snapshot)
             # B6: always wake the asker, even when no subtask was split off.
             # The event ref is the Q id, so event_wake_targets routes it to

@@ -18,7 +18,9 @@ TASK_CATEGORIES = ("", "payment", "r01")       # "" = ordinary card
 # confirms it is ordinary. Narrow on purpose: a false trip costs one
 # confirm, a miss silently reopens a payment card to the pool.
 PAYMENT_KEYWORDS = ("花钱", "付款", "绑卡", "订阅", "下单", "支付", "充值",
+                    "转账", "提现", "退款", "续费", "购买", "收费",
                     "payment", "subscribe", "subscription", "checkout",
+                    "invoice", "billing", "refund",
                     "purchase", "bind card")
 R01_KEYWORDS = ("合 main", "合并到 main", "merge main", "对外发布",
                 "公开发帖", "删数据", "删除数据", "delete data",

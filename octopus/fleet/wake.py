@@ -60,6 +60,24 @@ def event_wake_targets(board, event) -> list:
     t = board.tasks.get(task_id)
     if t and t.holder and t.holder != event.role:
         out.append((t.holder, "own_task_changed"))
+    if event.verb in ("handoff_remind", "handoff_check") and t \
+            and t.assignee and t.assignee != event.role:
+        out.append((t.assignee, "own_task_changed"))
+    if event.verb in ("handoff_reassign", "mark_lost_and_return",
+                      "return_expired", "stocktake",
+                      "question_escalate", "question_default"):
+        detail = event.detail or ""
+        q = None
+        for word in detail.replace("(", " ").replace(")", " ").split():
+            if word.startswith("Q-"):
+                q = board.questions.get(word)
+                break
+        if q is None and (event.ref or "").startswith("Q-"):
+            q = board.questions.get(event.ref)
+        if q is not None and q.resolver not in ("user", "owner"):
+            out.append((q.resolver, "own_q_or_card_reply"))
+        elif t and t.assignee and t.assignee != event.role:
+            out.append((t.assignee, "own_task_changed"))
     if event.verb == "handoff" and t and t.assignee and t.assignee != event.role:
         # G-20: the designated next holder is woken to ACK (claim) the card.
         out.append((t.assignee, "own_task_changed"))
