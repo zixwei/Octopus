@@ -8,8 +8,11 @@ follow-up root fix lands; the follow-up card carries the
 design v2.3 entry-gate work). Nothing here re-judges the
 already-passing gate3 surfaces.
 """
+import codecs
 import copy
 import json
+import statistics
+import time
 
 import pytest
 
@@ -168,6 +171,62 @@ def test_q2_legit_prose_baseline_no_false_block():
     ok(field("description",
              "docs mention begin private key handling "
              "and key block formats"))
+
+
+# --- B-PERF-SPLIT: PEM grammar linear time (wuse split-scope
+# FAIL 7889279562, bound head bfa99c7b) -------------------
+# The near-miss family is the mutation-bearing one: it
+# carries BEGIN, so the BEGIN gate cannot mask a revert
+# to the old quadratic dash-run grammar (60k dashes +
+# near-miss BEGIN took ~80s there). Bound is the median
+# of 5 single validations, <200ms per wuse checklist.
+
+@pytest.mark.parametrize("value,source", [
+    ("-" * 60000, "format"),
+    ("-" * 60000 + "BEGIN PRIVATE KE", "format"),
+    ("-" * 60000 + "BEGIN PRIVATE KEY-----",
+     "strong-form"),
+    ("-----" + " " * 40000 + "BEGIN PRIVATE KE",
+     "format"),
+    ("-----BEGIN " + "A " * 30000 + "PRIVATE KE",
+     "format"),
+    ("-----BEGIN " + "A" * 60000 + " PRIVATE KE",
+     "format"),
+], ids=["60k-dashes", "60k-dashes-near-miss-begin",
+        "60k-dashes-true-header", "40k-separator-near-miss",
+        "30k-label-words-near-miss",
+        "60k-label-word-near-miss"])
+def test_b_perf_split_pem_timing(value, source):
+    times = []
+    for _ in range(5):
+        start = time.perf_counter()
+        bad(field("description", value), source=source)
+        times.append(time.perf_counter() - start)
+    assert statistics.median(times) < 0.2, times
+
+
+def test_b_perf_split_pem_sibling_shapes():
+    # Word boundary minor: KEYY/KEYS near-miss headers are
+    # prose; a PRIVATE label word and hyphenated labels
+    # still terminate at the real PRIVATE KEY.
+    ok(field("description",
+             "-----BEGIN PRIVATE KEYY-----"))
+    ok(field("description",
+             "-----BEGIN PRIVATE KEYS-----"))
+    bad(field("description",
+              "-----BEGIN PRIVATE PRIVATE KEY-----"),
+        source="strong-form")
+    bad(field("description",
+              "-----BEGIN FOO-BAR PRIVATE KEY-----"),
+        source="strong-form")
+    ok(field("description",
+             "-----BEGIN CERTIFICATE-----"))
+    ok(field("description",
+             "-----BEGIN PUBLIC KEY-----"))
+    # rot13 re-scan shares the same PEM gate.
+    bad(field("future", codecs.encode(
+        "-----BEGIN PGP PRIVATE KEY BLOCK-----",
+        "rot_13")), source="strong-form")
 
 
 # --- Q3: deep nesting / cycles, format refusal not crash ----

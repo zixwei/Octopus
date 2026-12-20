@@ -220,12 +220,34 @@ _ZERO_WIDTH = dict.fromkeys(map(ord, "​‌‍﻿"), None)
 # runs (incl. literal \n/\r/\t spellings) tolerated between
 # every token. Covers RSA/EC/OPENSSH/PGP/ENCRYPTED and
 # bare PRIVATE KEY with no per-variant literals.
+# Linear-time form (split-scope B-PERF-SPLIT): every run
+# that can be long (dash runs, separator runs, label
+# words and their hyphen segments) is possessive, and a
+# match may only start at the head of a dash run
+# ((?<!-)), so a long dash/separator/label string is
+# scanned once, never re-scanned from each position or
+# re-partitioned by backtracking. The label-word loop
+# itself stays lazy so a label word spelled PRIVATE
+# still lets the following PRIVATE KEY terminate the
+# header; its backtracking is over word count only,
+# each step consuming one whole word. KEY/BLOCK carry
+# a word boundary so PRIVATE KEYY is prose, not a header.
 _PEM_SEP = r"(?:\s|\\[nrt])"
-_PEM_RE = (r"-{3,}" + _PEM_SEP + r"*BEGIN"
-           r"(?:" + _PEM_SEP + r"+[A-Z0-9]+(?:-[A-Z0-9]+)*)*?"
-           + _PEM_SEP + r"+PRIVATE" + _PEM_SEP + r"+KEY"
-           r"(?:" + _PEM_SEP + r"+BLOCK)?"
-           r"(?:" + _PEM_SEP + r"*-{3,})?")
+_PEM_RE = (r"(?<!-)-{3,}+" + _PEM_SEP + r"*+BEGIN"
+           r"(?:" + _PEM_SEP + r"++[A-Z0-9]++"
+           r"(?:-[A-Z0-9]++)*+)*?"
+           + _PEM_SEP + r"++PRIVATE" + _PEM_SEP + r"++KEY\b"
+           r"(?:" + _PEM_SEP + r"++BLOCK\b)?+"
+           r"(?:" + _PEM_SEP + r"*+-{3,}+)?+")
+_PEM_PATTERN = re.compile(_PEM_RE, re.I)
+
+
+def _contains_pem_header(text: str) -> bool:
+    """The one PEM gate for every scan (strong-form,
+    placeholder-inner, rot13 re-scan): no BEGIN in the
+    folded text, no PEM regex run at all."""
+    return "begin" in text.lower() and bool(
+        _PEM_PATTERN.search(text))
 
 
 def _fold(text: str) -> str:
@@ -853,7 +875,8 @@ def _placeholder_inner_strong(inner: str) -> bool:
     if _SK_PROSE.search(inner) or _SK_IDENT.search(inner) \
             or _JWT.search(inner):
         return True
-    if any(p.search(inner) for p in _PREFIX_PATTERNS):
+    if any(p.search(inner) for p in _PREFIX_PATTERNS) \
+            or _contains_pem_header(inner):
         return True
     return _strong_value_shape(inner, "strong")
 
@@ -1116,7 +1139,8 @@ def _strong_scan(text: str, label: str, mode: str, depth: int) -> None:
         sk = _SK_IDENT if mode == "identifier" else _SK_PROSE
         if sk.search(variant) or _JWT.search(variant):
             _refuse(label, "strong-form")
-        if any(p.search(variant) for p in _PREFIX_PATTERNS):
+        if any(p.search(variant) for p in _PREFIX_PATTERNS) \
+                or _contains_pem_header(variant):
             _refuse(label, "strong-form")
         if _strong_value_shape(variant, mode):
             _refuse(label, "strong-form")
@@ -2354,7 +2378,6 @@ _PREFIX_PATTERNS = (
     re.compile(r"\bwhsec_[A-Za-z0-9]{10,}"),
     re.compile(r"\b(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{8,}"),
     re.compile(r"\bSG\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{16,}"),
-    re.compile(_PEM_RE, re.I),
     # Further known vendor key shapes (decision A layer 1:
     # a documented vendor prefix is a strong form, not a
     # descriptive word).
@@ -2958,10 +2981,10 @@ def _decoded_candidates(text: str):
     # ordinary prose never recurses.
     import codecs
     rotated = codecs.decode(text, "rot_13")
-    if rotated != text and re.search(
+    if rotated != text and (re.search(
             r"(?i)sk[-_.]|gh[pousr]_|AKIA|AIza|"
-            r"xox[baprs]-|glpat-|github_pat_|" + _PEM_RE,
-            rotated):
+            r"xox[baprs]-|glpat-|github_pat_",
+            rotated) or _contains_pem_header(rotated)):
         out.append(rotated)
     for cand in _B64_CANDIDATE.findall(text):
         token = cand.strip("-_=")
