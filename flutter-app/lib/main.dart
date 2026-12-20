@@ -37,6 +37,7 @@ import 'pages/skillpedia_page.dart';
 import 'pages/workspace_hubs.dart';
 import 'theme/app_theme.dart';
 import 'widgets/app_top_bar.dart';
+import 'widgets/lazy_keep_alive_stack.dart';
 import 'widgets/nav_badge.dart';
 import 'widgets/password_field.dart';
 import 'widgets/window_controls.dart';
@@ -1203,6 +1204,11 @@ class _MainShellState extends ConsumerState<MainShell> {
   int _taskCount = 0;
   final BadgeRefreshGate _badgeGate = BadgeRefreshGate();
   final BadgeRefreshGate _approvalGate = BadgeRefreshGate();
+  final BadgeRefreshThrottle _navBadgeThrottle = BadgeRefreshThrottle();
+
+  /// 每顶层页的 visit 代际: 切回已保活页时 +1, 无 SSE 页靠
+  /// 代际变化静默重拉 (B-FRESH), 不转圈不丢 State。
+  final List<int> _visitGenerations = List<int>.filled(6, 0);
   Set<String>? _seenPending;
 
   final UpdateService _updates = UpdateService();
@@ -1337,9 +1343,15 @@ class _MainShellState extends ConsumerState<MainShell> {
   /// 导航切换刷新角标: 本地 markRead/markUnread/归档/删除不发
   /// SSE 事件, 切页时对齐计数作兜底, 不挂旧数。
   void _selectNav(int index) {
-    setState(() => _selectedIndex = index);
-    _refreshBadges();
-    _refreshApprovals();
+    // 切回保活页代际+1 静默重拉 (B-FRESH); 角标兜底 15s 节流。
+    setState(() {
+      if (index != _selectedIndex) _visitGenerations[index]++;
+      _selectedIndex = index;
+    });
+    if (_navBadgeThrottle.tryAcquire(DateTime.now())) {
+      _refreshBadges();
+      _refreshApprovals();
+    }
   }
 
   void _connectStream() {
@@ -1381,21 +1393,41 @@ class _MainShellState extends ConsumerState<MainShell> {
 
   /// 角标 = GET /approvals 里 pending 条数; 新出现的 pending 在后台时弹系统通知。
   Future<void> _refreshApprovals({bool notify = false}) async {
+    _navBadgeThrottle.stamp(DateTime.now());
     final int generation = _approvalGate.begin();
     try {
       final api = ref.read(apiClientProvider);
-      final List<Approval> list =
-          await api.listApprovals(status: 'pending', limit: 100);
-      int totalPending = list.length;
-      try {
-        totalPending = await api.pendingApprovalCount();
-      } catch (_) {}
+      // 高延迟优化: 平时只拉 counts 小请求; 首次基线/新
+      // pending 通知才拉 list, 且与 counts 并发不再串行等。
+      final bool fetchList = shouldFetchPendingList(
+          hasBaseline: _seenPending != null, notify: notify);
+      final Future<int?> countFuture = () async {
+        try {
+          return await api.pendingApprovalCount();
+        } catch (_) {
+          return null;
+        }
+      }();
+      final Future<List<Approval>?> listFuture = () async {
+        if (!fetchList) return null;
+        try {
+          return await api.listApprovals(status: 'pending', limit: 100);
+        } catch (_) {
+          return null;
+        }
+      }();
+      final int? counted = await countFuture;
+      final List<Approval>? list = await listFuture;
       if (!_approvalGate.accept(generation)) return;
-      final List<Approval> pending =
-          list.where((Approval a) => a.status == 'pending').toList();
-      final Set<String> ids = pending.map((Approval a) => a.approvalId).toSet();
+      final List<Approval> pending = (list ?? const <Approval>[])
+          .where((Approval a) => a.status == 'pending')
+          .toList();
+      final int? totalPending = counted ?? (list == null ? null : pending.length);
+      if (totalPending == null) return; // 都失败: 保留旧值
       final Set<String>? seen = _seenPending;
-      _seenPending = ids;
+      if (list != null) {
+        _seenPending = pending.map((Approval a) => a.approvalId).toSet();
+      }
       if (mounted) setState(() => _pendingCount = totalPending);
       if (!notify || seen == null || appPrefs.value['notifyNewApprovals'] != true) {
         return;
@@ -1412,20 +1444,28 @@ class _MainShellState extends ConsumerState<MainShell> {
   /// 任务 = 未归档 submitted+working, 权限 = pending 审批
   /// (见 _refreshApprovals)。拉取失败保留旧值, 不弹错。
   Future<void> _refreshBadges() async {
+    _navBadgeThrottle.stamp(DateTime.now());
     final int generation = _badgeGate.begin();
     final ApiClient api = ref.read(apiClientProvider);
-    try {
-      final Map<String, dynamic> unread = await api.getUnread();
-      if (mounted && _badgeGate.accept(generation)) {
-        setState(() => _unreadCount = unreadTotalCount(unread));
-      }
-    } catch (_) {}
-    try {
-      final List<TaskItem> tasks = await api.listTasks();
-      if (mounted && _badgeGate.accept(generation)) {
-        setState(() => _taskCount = activeTaskCount(tasks));
-      }
-    } catch (_) {}
+    // 高延迟优化: 未读与任务计数并发, 任务只拉 counts 不拉
+    // 全量 list; 任一失败保留该项旧值, 不拖另一项。
+    final Future<void> unreadFuture = () async {
+      try {
+        final Map<String, dynamic> unread = await api.getUnread();
+        if (mounted && _badgeGate.accept(generation)) {
+          setState(() => _unreadCount = unreadTotalCount(unread));
+        }
+      } catch (_) {}
+    }();
+    final Future<void> taskFuture = () async {
+      try {
+        final int count = await api.activeTaskCount();
+        if (mounted && _badgeGate.accept(generation)) {
+          setState(() => _taskCount = count);
+        }
+      } catch (_) {}
+    }();
+    await Future.wait(<Future<void>>[unreadFuture, taskFuture]);
   }
 
   int _badgeCountFor(int index) => switch (index) {
@@ -1546,20 +1586,25 @@ class _MainShellState extends ConsumerState<MainShell> {
 
   @override
   Widget build(BuildContext context) {
-    final Widget page;
-    if (_selectedIndex == 0) {
-      page = AgentsPage(topBanner: _updateBanner());
-    } else if (_selectedIndex == 1) {
-      page = TasksHubPage(initialTab: _tasksInitialTab);
-    } else if (_selectedIndex == 2) {
-      page = const ApprovalsPage();
-    } else if (_selectedIndex == 3) {
-      page = const SkillpediaPage();
-    } else if (_selectedIndex == 4) {
-      page = AssetsHubPage(initialTab: _assetsInitialTab);
-    } else {
-      page = AdminHubPage(initialTab: _adminInitialTab);
-    }
+    // 高延迟优化: 懒保活, 切回已访问页不重拉不转圈, 未访问
+    // 页不 build 不发请求 (见 LazyKeepAliveStack)。
+    final Widget page = LazyKeepAliveStack(
+      index: _selectedIndex,
+      builders: <Widget Function()>[
+        () => AgentsPage(topBanner: _updateBanner()),
+        () => TasksHubPage(
+            initialTab: _tasksInitialTab,
+            visitGeneration: _visitGenerations[1]),
+        () => const ApprovalsPage(),
+        () => SkillpediaPage(visitGeneration: _visitGenerations[3]),
+        () => AssetsHubPage(
+            initialTab: _assetsInitialTab,
+            visitGeneration: _visitGenerations[4]),
+        () => AdminHubPage(
+            initialTab: _adminInitialTab,
+            visitGeneration: _visitGenerations[5]),
+      ],
+    );
     return Scaffold(
       backgroundColor: Colors.transparent,
       body: Stack(

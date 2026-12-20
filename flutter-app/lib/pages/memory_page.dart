@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -13,7 +15,11 @@ import '../core/l10n.dart';
 /// 上下文, 任务结束归档。过期条目标记「已过期」排最后; agent 写的
 /// 重要决定先待确认, 在这里点确认后全队才看得到。密钥不进记忆库。
 class MemoryPage extends ConsumerStatefulWidget {
-  const MemoryPage({super.key});
+  const MemoryPage({super.key, this.visitGeneration = 0});
+
+  /// 顶层导航 visit 代际 (壳层切回本页时 +1): 保活后切回靠
+  /// didUpdateWidget 察觉代际变化静默重拉, 不转圈不丢 State。
+  final int visitGeneration;
 
   @override
   ConsumerState<MemoryPage> createState() => _MemoryPageState();
@@ -25,6 +31,8 @@ class _MemoryPageState extends ConsumerState<MemoryPage> {
   String? _error;
   String _layerFilter = '';
   final Set<String> _busyIds = <String>{};
+  int _loadSeq = 0;
+  bool _hasLoaded = false;
 
   @override
   void initState() {
@@ -32,33 +40,49 @@ class _MemoryPageState extends ConsumerState<MemoryPage> {
     _load();
   }
 
-  Future<void> _load() async {
-    setState(() {
-      _loading = true;
-      _error = null;
-    });
+  @override
+  void didUpdateWidget(MemoryPage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.visitGeneration != widget.visitGeneration) {
+      unawaited(_load(silent: true));
+    }
+  }
+
+  Future<void> _load({bool silent = false}) async {
+    final int seq = ++_loadSeq;
+    if (!silent) {
+      setState(() {
+        _loading = true;
+        _error = null;
+      });
+    }
     try {
       final List<MemoryEntry> entries = await ref
           .read(apiClientProvider)
           .listMemories(layer: _layerFilter, includeArchived: true);
-      if (!mounted) return;
+      if (!mounted || seq != _loadSeq) return;
       setState(() {
         _entries = entries;
         _loading = false;
+        _error = null;
+        _hasLoaded = true;
       });
     } on ApiException catch (e) {
-      if (!mounted) return;
+      if (!mounted || seq != _loadSeq) return;
       setState(() {
         _loading = false;
-        _error = e.statusCode == 404
-            ? tr('当前 Hub 还没有共享记忆库, 升级 Hub 后再试')
-            : e.message;
+        // 静默重拉失败保留旧条目 (含空列表成功态), 不进错误屏。
+        if (!silent || !_hasLoaded) {
+          _error = e.statusCode == 404
+              ? tr('当前 Hub 还没有共享记忆库, 升级 Hub 后再试')
+              : e.message;
+        }
       });
     } catch (_) {
-      if (!mounted) return;
+      if (!mounted || seq != _loadSeq) return;
       setState(() {
         _loading = false;
-        _error = tr('加载记忆失败, 请重试');
+        if (!silent || !_hasLoaded) _error = tr('加载记忆失败, 请重试');
       });
     }
   }
@@ -244,7 +268,7 @@ class _MemoryPageState extends ConsumerState<MemoryPage> {
               actions: <Widget>[
                 IconButton(
                   tooltip: tr('刷新'),
-                  onPressed: _loading ? null : _load,
+                  onPressed: _loading ? null : () => _load(),
                   icon: const Icon(Icons.refresh),
                 ),
                 OutlinedButton.icon(
@@ -303,7 +327,7 @@ class _MemoryPageState extends ConsumerState<MemoryPage> {
           children: <Widget>[
             Text(_error!, style: TextStyle(color: theme.colorScheme.error)),
             const SizedBox(height: AppSpacing.sm),
-            FilledButton(onPressed: _load, child: Text(tr('重试'))),
+            FilledButton(onPressed: () => _load(), child: Text(tr('重试'))),
           ],
         ),
       );

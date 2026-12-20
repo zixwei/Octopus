@@ -15,7 +15,11 @@ import '../widgets/app_top_bar.dart';
 import '../core/l10n.dart';
 
 class BudgetPage extends ConsumerStatefulWidget {
-  const BudgetPage({super.key});
+  const BudgetPage({super.key, this.visitGeneration = 0});
+
+  /// 顶层导航 visit 代际 (壳层切回本页时 +1): 保活后切回靠
+  /// didUpdateWidget 察觉代际变化静默重拉, 不转圈不丢 State。
+  final int visitGeneration;
 
   @override
   ConsumerState<BudgetPage> createState() => _BudgetPageState();
@@ -30,6 +34,8 @@ class _BudgetPageState extends ConsumerState<BudgetPage> {
   Map<String, dynamic> _costTotalsByUnit = const {};
   bool _loading = true;
   String? _error;
+  int _loadSeq = 0;
+  bool _hasLoaded = false;
   final TextEditingController _limitController = TextEditingController();
   bool _saving = false;
   String? _saveError;
@@ -59,6 +65,14 @@ class _BudgetPageState extends ConsumerState<BudgetPage> {
   void initState() {
     super.initState();
     _init();
+  }
+
+  @override
+  void didUpdateWidget(BudgetPage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.visitGeneration != widget.visitGeneration) {
+      unawaited(_load(silent: true));
+    }
   }
 
   Future<void> _init() async {
@@ -122,6 +136,7 @@ class _BudgetPageState extends ConsumerState<BudgetPage> {
   Future<void> _load({bool silent = false}) async {
     final tenantId = _tenantId;
     if (tenantId == null || tenantId.isEmpty) return;
+    final int seq = ++_loadSeq;
     if (!silent) {
       setState(() {
         _loading = true;
@@ -133,20 +148,24 @@ class _BudgetPageState extends ConsumerState<BudgetPage> {
       final summary = await client.getBudgetSummary(tenantId);
       final eventsData = await client.listBudgetEvents(tenantId);
       final events = eventsData['events'];
-      if (!mounted) return;
+      if (!mounted || seq != _loadSeq) return;
       setState(() {
         _summary = summary;
         _events = events is List ? events : const [];
         _loading = false;
         _error = null;
+        _hasLoaded = true;
       });
       // 成本账单独拉, 不挡预算主体; 旧 Hub 没这接口时该区显示暂无。
       unawaited(_loadCostAgents());
     } catch (e) {
-      if (!mounted) return;
+      if (!mounted || seq != _loadSeq) return;
       setState(() {
         _loading = false;
-        _error = e is ApiException ? e.message : tr('加载预算信息失败');
+        // 静默重拉失败保留旧预算, 不进错误屏。
+        if (!silent || !_hasLoaded) {
+          _error = e is ApiException ? e.message : tr('加载预算信息失败');
+        }
       });
     }
   }

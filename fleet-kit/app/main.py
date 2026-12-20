@@ -2713,6 +2713,15 @@ def list_tasks(
     return _with_participants_batch(tasks)
 
 
+@app.get("/tasks/counts")
+def task_counts(auth=Depends(require_api_key)):
+    # Latency fix: nav badge needs one number, not 200 task rows.
+    # Registered before /tasks/{task_id} so "counts" is not an id.
+    # Same visibility as GET /tasks (tenant whole, agent participant).
+    return orchestration.count_active_tasks(
+        auth["tenant_id"], participant_agent_id=auth.get("agent_id"))
+
+
 def _get_task_for_tenant(task_id: str, tenant_id: str) -> dict:
     """Object-level authorization (T08 fix): a task is visible only to the
     tenant that owns it. A cross-tenant id returns 404, never 403, so the

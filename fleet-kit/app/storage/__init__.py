@@ -3637,6 +3637,39 @@ def list_tasks(tenant_id=None, group_id=None, participant_agent_id=None, project
     return out
 
 
+def count_active_tasks(tenant_id=None, participant_agent_id=None):
+    """Badge count without shipping the task list (latency fix).
+
+    Same visibility口径 as list_tasks: tenant scope, plus the
+    participant clause for agent credentials. Counts the whole
+    table (list_tasks is capped at the most recent 200, so the
+    old client-side badge undercounted beyond that). Active =
+    unarchived submitted/working, matching the app badge.
+    """
+    conditions = ["archived_at IS NULL",
+                  "status IN ('submitted', 'working')"]
+    params = []
+    if tenant_id:
+        conditions.append("tenant_id = ?")
+        params.append(tenant_id)
+    if participant_agent_id is not None:
+        conditions.append(_task_participant_clause("tasks"))
+        params.extend([participant_agent_id] * 6)
+    where = " WHERE " + " AND ".join(conditions)
+    with connect() as conn:
+        rows = conn.execute(
+            f"SELECT status, COUNT(*) AS count FROM tasks{where} "
+            "GROUP BY status",
+            tuple(params),
+        ).fetchall()
+    counts = {r["status"]: r["count"] for r in rows}
+    return {
+        "active": counts.get("submitted", 0) + counts.get("working", 0),
+        "submitted": counts.get("submitted", 0),
+        "working": counts.get("working", 0),
+    }
+
+
 # --- Workflow v0.1 (workflow-spec-v0.1) ---
 
 # Fixed lists, so the column names interpolated into the conditional
