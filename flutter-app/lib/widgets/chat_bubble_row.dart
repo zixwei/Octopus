@@ -60,7 +60,12 @@ class ChatBubbleRow extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     if (isOwn) {
+      // Row 默认撑满外层 ConstrainedBox 的 maxWidth (560/600), 气泡
+      // 只占实际宽度; 不靠 end 对齐时头像贴在气泡右侧、右边留空,
+      // 看起来在中间不靠右 (主人 2026-12-20 截图)。end 把气泡+头像
+      // 整组顶到行右缘, 头像即贴最右。
       return Row(
+        mainAxisAlignment: MainAxisAlignment.end,
         crossAxisAlignment: CrossAxisAlignment.start,
         children: <Widget>[
           Flexible(fit: FlexFit.loose, child: child),
