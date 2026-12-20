@@ -70,7 +70,7 @@ void main() {
     expect(adapter.calls, 3);
   });
 
-  test('GET 三次都超时才抛 timeout', () async {
+  test('GET 接收超时不重试 (服务端可能仍在算, 重试只放大慢查询)', () async {
     final _FlakyAdapter adapter = _FlakyAdapter(
       failures: 99,
       type: DioExceptionType.receiveTimeout,
@@ -85,7 +85,7 @@ void main() {
         ),
       ),
     );
-    expect(adapter.calls, 3);
+    expect(adapter.calls, 1);
   });
 
   test('非幂等 POST 不自动重试', () async {

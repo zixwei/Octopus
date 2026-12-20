@@ -1034,3 +1034,83 @@ def test_removed_non_assignee_endpoint_matrix(client):
     assert client.get(f"/tasks/{t3}", headers=KEYS["g3"]).status_code == 200
     # Current member reads another member copy.
     assert client.get(f"/tasks/{t1}", headers=KEYS["g2"]).status_code == 200
+
+
+def test_timeline_many_mapped_tasks_bounded_borrows_exact_tail(client, monkeypatch):
+    """2026-12-20 latency root: timeline borrowed 2+ pool connections
+    per mapped task and parsed full history before slicing (55-task
+    chat 6-36s live). Borrow count must stay O(1) in mapped tasks,
+    and the tail window / has_more / awaiting / attribution must stay
+    exact."""
+    cid = _chat(client, members=["g1"])["chat_id"]
+    n_tasks = 40
+    with storage.connect() as conn:
+        for i in range(n_tasks):
+            tid = f"lat-task-{i}"
+            conn.execute(
+                "INSERT INTO tasks (task_id, tenant_id, agent_id, title,"
+                " status, created_at, updated_at) VALUES (?,?,?,?,?,?,?)",
+                (tid, "tenant-a", "g1", f"t{i}", "completed",
+                 f"2026-12-20T00:{i:02d}:00+00:00",
+                 f"2026-12-20T00:{i:02d}:30+00:00"))
+            conn.execute(
+                "INSERT INTO group_chat_tasks (chat_id, task_id, agent_id,"
+                " kind, group_message_id, created_at) VALUES (?,?,?,?,?,?)",
+                (cid, tid, "g1", "dispatch", f"lat-gm-{i}",
+                 f"2026-12-20T00:{i:02d}:00+00:00"))
+            conn.execute(
+                "INSERT INTO group_messages (group_message_id, chat_id,"
+                " tenant_id, sender_agent_id, text, mentions,"
+                " client_idempotency_key, deliveries, created_at)"
+                " VALUES (?,?,?,?,?,?,?,?,?)",
+                (f"lat-gm-{i}", cid, "tenant-a", None, f"ask {i}", None,
+                 f"lat-key-{i}",
+                 json.dumps([{"agent_id": "g1", "task_id": tid,
+                              "mode": "dispatched"}]),
+                 f"2026-12-20T00:{i:02d}:00+00:00"))
+            conn.execute(
+                "INSERT INTO messages (idempotency_key, message_id,"
+                " event_id, task_id, tenant_id, sender_agent_id,"
+                " recipient_agent_id, event_type, payload, created_at)"
+                " VALUES (?,?,?,?,?,?,?,?,?,?)",
+                (f"lat-reply-{i}", f"lat-reply-{i}", f"lat-ev-{i}", tid,
+                 "tenant-a", "g1", "console", "reply",
+                 json.dumps({"text": f"answer {i}"}),
+                 f"2026-12-20T00:{i:02d}:10+00:00"))
+            # Non-assignee noise on the same task must stay excluded.
+            conn.execute(
+                "INSERT INTO messages (idempotency_key, message_id,"
+                " event_id, task_id, tenant_id, sender_agent_id,"
+                " recipient_agent_id, event_type, payload, created_at)"
+                " VALUES (?,?,?,?,?,?,?,?,?,?)",
+                (f"lat-noise-{i}", f"lat-noise-{i}", f"lat-nev-{i}", tid,
+                 "tenant-a", "g2", "console", "reply",
+                 json.dumps({"text": "noise"}),
+                 f"2026-12-20T00:{i:02d}:20+00:00"))
+        conn.commit()
+
+    borrows = {"n": 0}
+    real_connect = storage.connect
+
+    def counting_connect(*a, **kw):
+        borrows["n"] += 1
+        return real_connect(*a, **kw)
+
+    monkeypatch.setattr(storage, "connect", counting_connect)
+    r = client.get(f"/group-chats/{cid}/timeline?limit=10", headers=ADMIN)
+    assert r.status_code == 200, r.text
+    body = r.json()
+    # Auth + chat lookup + O(1) batch reads; old code needed 80+.
+    assert borrows["n"] <= 12, borrows
+    assert body["has_more"] is True
+    entries = body["entries"]
+    assert len(entries) == 10
+    # Last 5 ask/answer pairs, exact attribution, nobody awaiting.
+    assert [e["text"] for e in entries] == [
+        t for i in range(35, 40) for t in (f"ask {i}", f"answer {i}")]
+    for e in entries:
+        if e["kind"] == "message":
+            assert e["awaiting_reply_agent_ids"] == []
+        else:
+            assert e["in_reply_to"] == f"lat-gm-{e['text'].split()[1]}"
+            assert e["payload"] == {"text": e["text"]}

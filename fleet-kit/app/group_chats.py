@@ -225,18 +225,20 @@ def chat_view(chat, timeline=None):
     dialog shows it), last activity and a preview of the latest entry."""
     chat_id = chat["chat_id"]
     rows = db.list_group_chat_members(chat_id)
+    agents = db.get_agents_for([r["agent_id"] for r in rows])
     members, removed = [], []
     for row in rows:
-        view = _member_view(row, db.get_agent(row["agent_id"]))
+        view = _member_view(row, agents.get(row["agent_id"]))
         (members if row["status"] == "member" else removed).append(view)
     mappings = db.list_group_chat_tasks(chat_id)
-    open_count = 0
-    for m in mappings:
-        task = db.get_task(m["task_id"])
-        if task and task["status"] in OPEN_STATUSES:
-            open_count += 1
+    tasks = db.get_tasks_for([m["task_id"] for m in mappings])
+    open_count = sum(
+        1 for m in mappings
+        if (t := tasks.get(m["task_id"])) and t["status"] in OPEN_STATUSES)
     if timeline is None:
-        timeline = _timeline_entries(chat)
+        # Preview needs only the latest entry; never materialize the
+        # whole history for it (2026-12-20 latency root fix).
+        timeline, _total = _timeline_entries(chat, tail_limit=1)
     last_activity_at = chat["created_at"]
     preview = None
     if timeline:
@@ -983,7 +985,7 @@ def render_dispatch_body(chat, message, agent_id):
         f"{_display_name(a)} ({a})" for a in _current_member_ids(chat_id)
     ]
     history = []
-    for entry in _timeline_entries(chat):
+    for entry in _timeline_entries(chat)[0]:
         if entry["kind"] not in ("message", "reply"):
             continue
         if entry.get("group_message_id") == message["group_message_id"] and entry["kind"] == "message":
@@ -1022,7 +1024,7 @@ def render_dispatch_body(chat, message, agent_id):
 # --- timeline & files -------------------------------------------------------
 
 
-def _timeline_entries(chat):
+def _timeline_entries(chat, tail_limit=None):
     """Merged timeline, oldest first (spec §3.4). Three kinds only:
     - message: a group message (owner or member; once, not its per-task
       copies), carrying sender_agent_id (None for the owner);
@@ -1032,7 +1034,20 @@ def _timeline_entries(chat):
     - system: a mapped task that is failed/cancelled (with failure_reason).
     Not included: the task.body copies on mapped tasks,
     and messages other agents post on someone else's group task. A reply
-    of a member removed since stays, flagged member_removed."""
+    of a member removed since stays, flagged member_removed.
+
+    Returns (entries, total_count). With tail_limit, only the last
+    tail_limit entries are materialized (reply payloads parsed) while
+    total_count still counts the whole timeline, so callers keep exact
+    has_more / preview semantics without paying full-history parse.
+
+    Latency root fix (2026-12-20): this used to borrow a pool
+    connection per mapped task twice (get_task + list_messages) plus
+    per agent, parsing every payload + receipt, then slice the tail
+    in Python -- a 55-task chat took 6-36s live and starved the board
+    pane sharing the pool. Now O(1) borrows: members, group messages,
+    mappings, tasks_for, assignee replies_for, agents_for.
+    """
     chat_id = chat["chat_id"]
     members = {m["agent_id"]: m for m in db.list_group_chat_members(chat_id)}
     group_messages = db.list_group_messages(chat_id)
@@ -1043,27 +1058,30 @@ def _timeline_entries(chat):
             if d.get("task_id") and d.get("mode") in (MODE_DISPATCHED, MODE_APPENDED):
                 delivered.setdefault(d["task_id"], []).append(
                     (gm["created_at"], gm["group_message_id"]))
-    names = {}
+    tasks = db.get_tasks_for([m["task_id"] for m in mappings])
+    replies_by_task = db.list_assignee_reply_messages_for(
+        [m["task_id"] for m in mappings if m["task_id"] in tasks])
+    agent_ids = {t["agent_id"] for t in tasks.values()}
+    agent_ids.update(gm["sender_agent_id"] for gm in group_messages
+                     if gm.get("sender_agent_id"))
+    agents = db.get_agents_for(sorted(agent_ids))
 
     def name_of(agent_id):
-        if agent_id not in names:
-            names[agent_id] = _display_name(agent_id)
-        return names[agent_id]
+        agent = agents.get(agent_id)
+        if agent and agent.get("name"):
+            return agent["name"]
+        return agent_id
 
     entries = []
     replied = set()
-    tasks = {}
     for mapping in mappings:
-        task = db.get_task(mapping["task_id"])
+        task = tasks.get(mapping["task_id"])
         if not task:
             continue
-        tasks[task["task_id"]] = task
         assignee = task["agent_id"]
         removed = members.get(assignee, {}).get("status") == "removed"
         targets = sorted(delivered.get(task["task_id"], []))
-        for msg in db.list_messages(task["task_id"]):
-            if msg["sender_agent_id"] != assignee:
-                continue
+        for msg in replies_by_task.get(task["task_id"], []):
             in_reply_to = None
             for created_at, gm_id in targets:
                 if created_at <= msg["created_at"]:
@@ -1081,8 +1099,7 @@ def _timeline_entries(chat):
                 "task_kind": mapping["kind"],
                 "task_status": task["status"],
                 "event_type": msg["event_type"],
-                "text": _message_text(msg["payload"]),
-                "payload": msg["payload"],
+                "_payload_raw": msg["payload_raw"],
                 "in_reply_to": in_reply_to,
             })
         if task["status"] in SYSTEM_ROW_STATUSES:
@@ -1129,17 +1146,25 @@ def _timeline_entries(chat):
         })
     order = {"message": 0, "reply": 1, "system": 2}
     entries.sort(key=lambda e: (e["created_at"], order[e["kind"]]))
-    return entries
+    total = len(entries)
+    if tail_limit is not None:
+        entries = entries[-tail_limit:] if tail_limit > 0 else []
+    for e in entries:
+        raw = e.pop("_payload_raw", None)
+        if e["kind"] == "reply":
+            e["payload"] = db.parse_message_payload(raw)
+            e["text"] = _message_text(e["payload"])
+    return entries, total
 
 
 def timeline(tenant_id, chat_id, limit=TIMELINE_DEFAULT_LIMIT, agent_id=None):
     chat = _get_chat_or_404(tenant_id, chat_id, agent_id)
     limit = max(1, min(int(limit), TIMELINE_MAX_LIMIT))
-    entries = _timeline_entries(chat)
+    entries, total = _timeline_entries(chat, tail_limit=limit)
     return {
         "chat_id": chat_id,
-        "entries": entries[-limit:],
-        "has_more": len(entries) > limit,
+        "entries": entries,
+        "has_more": total > limit,
     }
 
 

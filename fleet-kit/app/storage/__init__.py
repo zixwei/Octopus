@@ -4255,6 +4255,53 @@ def get_tasks_for(task_ids):
     return result
 
 
+def list_assignee_reply_messages_for(task_ids):
+    """Assignee replies for many tasks in O(1) pool borrows.
+
+    The group timeline used to call list_messages(task) once per mapped
+    task (plus get_task per mapping): a 55-task chat borrowed ~110+
+    pool connections and parsed every payload + receipt per poll,
+    taking 6-36s live (2026-12-20) and starving every other pane.
+    This returns only the rows the timeline renders -- messages whose
+    sender is the task's assignee -- grouped by task_id, payload parsed
+    exactly as list_messages parses it, without receipts/meta (the
+    timeline never reads them). Order per task: created_at, rowid.
+    """
+    if not task_ids:
+        return {}
+    ids = list(dict.fromkeys(task_ids))
+    result = {}
+    with connect() as conn:
+        for i in range(0, len(ids), 400):
+            chunk = ids[i:i + 400]
+            placeholders = ",".join("?" for _ in chunk)
+            cur = conn.execute(
+                "SELECT m.task_id, m.message_id, m.created_at, "
+                "m.sender_agent_id, m.event_type, m.payload "
+                "FROM messages m JOIN tasks t ON t.task_id = m.task_id "
+                f"WHERE m.task_id IN ({placeholders}) "
+                "AND m.sender_agent_id = t.agent_id "
+                "ORDER BY m.task_id, m.created_at, m.rowid",
+                chunk,
+            )
+            for row in cur.fetchall():
+                d = clean_surrogates_deep(dict(row))
+                # Keep the raw payload text alongside the parsed form:
+                # callers rendering only a tail window parse lazily via
+                # parse_message_payload, so a long history does not pay
+                # JSON parsing for entries outside the window.
+                d["payload_raw"] = d.pop("payload")
+                result.setdefault(d["task_id"], []).append(d)
+    return result
+
+
+def parse_message_payload(raw):
+    """Payload parse identical to list_messages (poison-tolerant)."""
+    return _sanitize_nonfinite(
+        clean_surrogates_deep(loads_stored_json(
+            raw, {"_unparseable_payload": True})))
+
+
 def last_group_entries_for(chat_ids):
     if not chat_ids:
         return {}

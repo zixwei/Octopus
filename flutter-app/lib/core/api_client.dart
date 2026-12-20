@@ -243,6 +243,7 @@ class ApiClient {
           () => _dio.get<dynamic>(path,
               queryParameters: queryParameters, options: options),
           retryable: true,
+          retryReceiveTimeout: false,
         );
         return response.data;
       },
@@ -262,6 +263,7 @@ class ApiClient {
           () => _dio.get<dynamic>(path,
               queryParameters: queryParameters, options: options),
           retryable: true,
+          retryReceiveTimeout: false,
         );
         return response.data;
       },
@@ -1614,13 +1616,20 @@ class ApiClient {
     return GlobalSearchResult.fromJson(data);
   }
 
-  /// [retryable] 只给幂等请求 (GET、建成员等): 连接被掐/超时
-  /// 时按退避自动重试, 3 次都失败才把错误抛给界面。非幂等写
-  /// 请求结果未知时不自动重试, 避免重复执行; 有状态码的明确
-  /// 拒绝 (badResponse) 永不重试。
+  /// [retryable] 只给幂等请求 (GET、建成员等): 连接被掐时按退避
+  /// 自动重试, 3 次都失败才把错误抛给界面。非幂等写请求结果未知
+  /// 时不自动重试, 避免重复执行; 有状态码的明确拒绝
+  /// (badResponse) 永不重试。
+  ///
+  /// [retryReceiveTimeout] 默认 true 只给幂等写/下载: 接收超时
+  /// 意味着服务端可能仍在算, JSON GET 再重试只会把同一慢查询
+  /// 叠三份打回 Hub 池 (2026-12-20 群聊 timeline 6-36s, 重试
+  /// 放大成全屏超时), 故 get/getList 关掉; 连接类错误 (链路被
+  /// 掐, 服务端没在算) 照常重试自愈。
   Future<Response<dynamic>> _request(
     Future<Response<dynamic>> Function() action, {
     bool retryable = false,
+    bool retryReceiveTimeout = true,
   }) async {
     int attempt = 0;
     while (true) {
@@ -1630,7 +1639,8 @@ class ApiClient {
         final bool transient = error.response == null &&
             (error.type == DioExceptionType.connectionTimeout ||
                 error.type == DioExceptionType.sendTimeout ||
-                error.type == DioExceptionType.receiveTimeout ||
+                (retryReceiveTimeout &&
+                    error.type == DioExceptionType.receiveTimeout) ||
                 error.type == DioExceptionType.connectionError ||
                 error.type == DioExceptionType.unknown);
         if (!retryable || !transient || attempt >= _retryDelays.length) {
