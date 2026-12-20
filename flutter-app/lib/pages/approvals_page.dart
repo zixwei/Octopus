@@ -553,10 +553,12 @@ class _ApprovalsPageState extends ConsumerState<ApprovalsPage> {
   // 始终允许, 操作卡/预算/工作流/花钱删除类不出现此按钮。
   static const Set<String> _alwaysAllowOperations = <String>{
     'rest.send_task',
+    'rest.send_message',
     'rest.group_send',
     'rest.post_blackboard',
     'rest.update_task_status',
     'mcp.send_task',
+    'mcp.send_message',
     'mcp.group_send',
     'mcp.post_blackboard',
     'mcp.update_task_status',
