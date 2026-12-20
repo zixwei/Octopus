@@ -2648,20 +2648,26 @@ def _with_participants_batch(tasks: list) -> list:
     """One grouped DISTINCT query for the whole page, not per task."""
     if not tasks:
         return tasks
-    ids = [t["task_id"] for t in tasks]
-    marks = ",".join("?" * len(ids))
+    ids = [t["task_id"] for t in tasks
+           if isinstance(t, dict) and t.get("task_id")]
     parties = {tid: set() for tid in ids}
-    with db.connect() as conn:
-        rows = conn.execute(
-            f"SELECT DISTINCT task_id, sender_agent_id, recipient_agent_id"
-            f" FROM messages WHERE task_id IN ({marks})", ids).fetchall()
-    for row in rows:
-        parties[row[0]].add(row[1])
-        parties[row[0]].add(row[2])
+    if ids:
+        marks = ",".join("?" * len(ids))
+        with db.connect() as conn:
+            rows = conn.execute(
+                f"SELECT DISTINCT task_id, sender_agent_id,"
+                f" recipient_agent_id FROM messages"
+                f" WHERE task_id IN ({marks})", ids).fetchall()
+        for row in rows:
+            parties[row[0]].add(row[1])
+            parties[row[0]].add(row[2])
     out = []
     for t in tasks:
+        if not isinstance(t, dict):
+            out.append(t)
+            continue
         item = dict(t)
-        ids_set = parties.get(t["task_id"], set()) | {
+        ids_set = parties.get(t.get("task_id"), set()) | {
             t.get("agent_id"), t.get("created_by_agent_id")}
         item["participant_agent_ids"] = sorted(i for i in ids_set if i)
         out.append(item)

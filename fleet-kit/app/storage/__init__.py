@@ -4934,6 +4934,12 @@ def insert_message(envelope, direct_guard_agent_id=None):
     with connect() as conn:
         if direct_guard_agent_id is not None:
             conn.execute("BEGIN IMMEDIATE")
+            dup = conn.execute(
+                "SELECT 1 FROM messages WHERE idempotency_key IN (?, ?)",
+                (key, legacy)).fetchone()
+            if dup:
+                conn.rollback()
+                return False
             rows = conn.execute(
                 "SELECT sender_agent_id, recipient_agent_id FROM messages"
                 " WHERE task_id = ?", (envelope["task_id"],)).fetchall()

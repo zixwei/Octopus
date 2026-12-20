@@ -361,3 +361,14 @@ def test_concurrent_third_party_join_serialized_by_guard(
             " AND sender_agent_id = 'console'").fetchall()]
     assert any("secret" in t for t in texts)
     assert not any("after-join" in t for t in texts)
+
+
+def test_batch_degraded_rows_no_crash(monkeypatch):
+    monkeypatch.setattr(main.db, "connect", lambda: _FakeConn([]))
+    out = main._with_participants_batch(
+        [{"agent_id": "muse"}, "junk",
+         {"task_id": "t1", "agent_id": "muse",
+          "created_by_agent_id": "console"}])
+    assert out[0]["participant_agent_ids"] == ["muse"]
+    assert out[1] == "junk"
+    assert out[2]["participant_agent_ids"] == ["console", "muse"]
