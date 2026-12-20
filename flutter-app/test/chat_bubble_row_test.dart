@@ -34,6 +34,50 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  // 主人 2026-12-20 截图: 自己头像在中间不靠右。根因 Row 撑满
+  // ConstrainedBox maxWidth, 头像贴气泡右侧留空。几何钉死: 短/长/
+  // 窄三形头像右缘都贴容器右缘, 气泡右缘+间距=头像左缘。
+  testWidgets('own avatar pinned to far right (short/long/narrow)',
+      (WidgetTester tester) async {
+    Future<void> pump(double pane, String text) async {
+      await tester.pumpWidget(MaterialApp(
+        home: Scaffold(
+          body: SizedBox(
+            width: pane,
+            child: Align(
+              alignment: Alignment.centerRight,
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 560),
+                child: ChatBubbleRow(
+                  isOwn: true,
+                  child: Container(
+                    key: const Key('own-bubble'),
+                    padding: const EdgeInsets.all(12),
+                    child: Text(text),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ));
+      await tester.pump();
+      final Finder avatar = find.byKey(const Key('own-chat-avatar'));
+      final Finder bubble = find.byKey(const Key('own-bubble'));
+      expect(tester.getTopRight(avatar).dx, pane,
+          reason: 'pane=$pane avatar must hug far right');
+      expect(tester.getTopRight(bubble).dx + 8,
+          tester.getTopLeft(avatar).dx,
+          reason: 'pane=$pane bubble adjacent to avatar');
+      expect(tester.takeException(), isNull);
+    }
+
+    await pump(800, '通讯测试,收到请回复');
+    await pump(800, 'long message ' * 40);
+    await pump(320, 'hi');
+    await pump(320, 'long message ' * 40);
+  });
+
   testWidgets('teammate bubble: official logo avatar on the left',
       (WidgetTester tester) async {
     await tester.pumpWidget(wrap(const SizedBox(
