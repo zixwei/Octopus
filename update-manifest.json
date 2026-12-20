@@ -1,7 +1,7 @@
 {
-  "notes": "0.1.88: quota sync and smart account switching (#303), member quota/reset display (#331), runway format-whitelist guard (#312), decision inbox and one-click approvals (#355), sync hardening (#353), approvals backlog cleanup (#354), hub latency timeout (#357). In-program upgrade available.",
-  "version": "0.1.88",
-  "windows_sha256": "fa78f7c5bb8fccf5267dd8c86eaa44feab50e88719cad85827bda4143014d5b7",
+  "notes": "0.1.89: plugin ecosystem format-whitelist guard (#322), 1:1 conversation shows only the two parties (#356). In-program upgrade available.",
+  "version": "0.1.89",
+  "windows_sha256": "1c216ac4263ba01539cbf16fd5cddf5897b97b0d8e9a800cc9e2f662ac93b53a",
   "windows_size_mb": 43.9,
-  "windows_url": "https://github.com/zixwei/Octopus/releases/download/v0.1.88/octopus-setup-0.1.88.exe"
+  "windows_url": "https://github.com/zixwei/Octopus/releases/download/v0.1.89/octopus-setup-0.1.89.exe"
 }
