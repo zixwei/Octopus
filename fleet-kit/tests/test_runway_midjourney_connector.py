@@ -662,7 +662,7 @@ def _placeholder_inner_ids(text):
 # call sites must not pre-strip.
 _WRAP_OPEN = "([{\"'`"
 _WRAP_CLOSE = ")]}>\"'`"
-_GLUE_RE = re.compile(r"[_\-./ ]+")
+_GLUE_RE = re.compile(r"[_\-./ \t]+")
 _SEP_STRONG = (
     r"[\]\)\}>\"'`]*\s*"
     r"(?:(?:->|=>|\u2192|\u21d2|:=|::|[:=|])\s*)+")
@@ -672,6 +672,12 @@ _SEP_WEAK = (
 _SEP_IS = (
     r"[\]\)\}>\"'`]*\s+(?:is|\u4e3a|\u662f)\s+"
     r"|[\]\)\}>\"'`]*\s*(?:\u4e3a|\u662f)\s*")
+# Space tier: only entries whose syntax is space-separated
+# (Bearer/Basic, CLI) opt in via _bound_value(allow_space);
+# prose space-only separation stays a known limitation.
+# Precedence (Nexus glm-5p3): strong, is, weak, space --
+# maximal strong run first, never the space tier.
+_SEP_SPACE = r"[\]\)\}>\"'`]*\s+"
 _PLACEHOLDER_PREFIX_RE = re.compile(
     r"(\$\{[A-Z_][A-Z0-9_]{0,63}\}"
     r"|\$[A-Z_][A-Z0-9_]{0,63}"
@@ -795,10 +801,12 @@ def _strong_ids(text, depth=0):
     # judged by the strict value shape, never by its
     # first character class. Placeholder first.
     for m in re.finditer(
-        r"(?i)(?:(?<=[a-z])|\b)(Bearer|Basic)"
-        r"(?:\s*[:=|]\s*|\s+)([^\s,;|]+)", text
+        r"(?i)(?:(?<=[a-z])|\b)(Bearer|Basic)", text
     ):
-        token = _clean_value(m.group(2))
+        bound = _bound_value(text[m.end():], allow_space=True)
+        if not bound:
+            continue
+        token = _clean_value(bound[0])
         if _is_placeholder(token):
             continue
         pair = f"{m.group(1)} {token}".lower()
@@ -813,7 +821,8 @@ def _strong_ids(text, depth=0):
     ):
         if not m.group(2) and not m.group(3):
             continue
-        token = _clean_value(m.group(3))
+        token = _clean_value(
+            m.group(3).lstrip("=|:>"))
         if _is_placeholder(token):
             continue
         if token.lower().startswith(
@@ -846,9 +855,11 @@ def _strong_ids(text, depth=0):
     # placeholder assignment stays legal.
     if re.search(r"(?i)\bsshpass\s+(?:-p|--password)", text):
         ids.add("STR-06")
-    for m in re.finditer(
-            r"(?i)\bsshpass\s*[:=]\s*([^\s,;|]+)", text):
-        token = _clean_value(m.group(1))
+    for m in re.finditer(r"(?i)\bsshpass\b", text):
+        bound = _bound_value(text[m.end():])
+        if not bound:
+            continue
+        token = _clean_value(bound[0])
         if not _is_placeholder(token) \
                 and _value_shape(token):
             ids.add("STR-06")
@@ -1084,23 +1095,37 @@ _LABEL_COMPONENTS = {
 
 _IDENT_RE = re.compile(
     r"[A-Za-z][A-Za-z0-9]*"
-    r"(?:[_\-./]+[A-Za-z0-9]+| {1,3}[A-Za-z][A-Za-z0-9]*){0,6}")
+    r"(?:[_\-./ \t]+[A-Za-z0-9]+){0,6}")
 _VALUE_RE = re.compile(r"[^\s,;|]+")
 
 
-def _bound_value(rest):
-    """Shared separator grammar -> (value, strict) or None.
+def _bound_span(rest, allow_space=False, terminators=None):
+    """Shared separator grammar, single entry for every
+    bound-value surface (binding, STR-04, CLI, query,
+    fragment, comment, SSHPASS). Precedence: strong, is,
+    weak, space (opt-in). Returns
+    (value, strict, value_start, value_end) or None.
     Placeholder judgement stays in _clean_value."""
-    for pattern, strict in ((_SEP_STRONG, False),
-                            (_SEP_IS, False),
-                            (_SEP_WEAK, True)):
+    tiers = [(_SEP_STRONG, False), (_SEP_IS, False),
+             (_SEP_WEAK, True)]
+    if allow_space:
+        tiers.append((_SEP_SPACE, False))
+    value_re = _VALUE_RE if terminators is None else re.compile(
+        r"[^\s" + re.escape(terminators) + r"]+")
+    for pattern, strict in tiers:
         sep = re.match(pattern, rest, re.I)
         if not sep:
             continue
-        vm = _VALUE_RE.match(rest[sep.end():])
+        vm = value_re.match(rest[sep.end():])
         if vm:
-            return vm.group(0), strict
+            return (vm.group(0), strict, sep.end(),
+                    sep.end() + vm.end())
     return None
+
+
+def _bound_value(rest, allow_space=False, terminators=None):
+    span = _bound_span(rest, allow_space, terminators)
+    return (span[0], span[1]) if span else None
 
 
 def _binding_ids(text):
@@ -1135,7 +1160,7 @@ def _binding_ids(text):
         ident = m.group(0)
         # Chunk-boundary prefixes of the maximal ident.
         ends = [len(ident)]
-        for gm in re.finditer(r"[_\-./ ]+", ident):
+        for gm in _GLUE_RE.finditer(ident):
             ends.append(gm.start())
         for end in ends:
             candidate = ident[:end]
@@ -1176,26 +1201,35 @@ def _binding_ids(text):
                     token, strict=strict):
                 ids.add("LBL-03")
                 ids.add("LBL-04")
-    # CLI entry: same components, same clean value.
+    # CLI entry: same components, same separator grammar
+    # (space tier opted in), same clean value.
     for m in re.finditer(
-            r"--?([A-Za-z][A-Za-z0-9_\-./]*)"
-            r"(?:=|\s+|\s*\|\s*)([^\s,;|]+)", text):
-        if _label_match(_components(m.group(1)), _LABELS):
-            token = _clean_value(m.group(2))
-            if not _is_placeholder(token) \
-                    and _value_shape(token):
-                ids.add("LBL-04")
-    # Query + fragment entry: ? & ; | # delimiters.
+            r"--?([A-Za-z](?:[A-Za-z0-9_\-./]*[A-Za-z0-9])?)", text):
+        if not _label_match(_components(m.group(1)), _LABELS):
+            continue
+        bound = _bound_value(text[m.end():], allow_space=True)
+        if not bound:
+            continue
+        token = _clean_value(bound[0])
+        if not _is_placeholder(token) \
+                and _value_shape(token):
+            ids.add("LBL-04")
+    # Query + fragment entry: ? & ; | # delimiters, same
+    # separator grammar, query value terminators.
     for m in re.finditer(
-            r"[?&#;|]([A-Za-z][A-Za-z0-9_\-./]*)"
-            r"\s*=\s*([^\s&;|#\"\'`,]+)", text):
-        if _label_match(_components(m.group(1)),
-                        _QUERY_LABELS | _LABELS):
-            token = _clean_value(m.group(2))
-            if not _is_placeholder(token) \
-                    and _value_shape(token):
-                ids.add("LBL-02")
-                ids.add("LBL-04")
+            r"[?&#;|]([A-Za-z](?:[A-Za-z0-9_\-./]*[A-Za-z0-9])?)", text):
+        if not _label_match(_components(m.group(1)),
+                            _QUERY_LABELS | _LABELS):
+            continue
+        bound = _bound_value(text[m.end():],
+                             terminators="&;|#\"\'`,")
+        if not bound:
+            continue
+        token = _clean_value(bound[0])
+        if not _is_placeholder(token) \
+                and _value_shape(token):
+            ids.add("LBL-02")
+            ids.add("LBL-04")
     return ids
 
 
@@ -1534,14 +1568,15 @@ def _comment_ids(line, pinned_bearer=False):
     # separator is the shared grammar.
     for view in _views(body):
         m = re.match(
-            r"^[`\"\'\(\[]*"
-            r"([A-Za-z0-9_][A-Za-z0-9_\-.]*)"
-            r"[`\"\'\)\]]*\s*"
-            r"(?:->|=>|\u2192|:=|::|[:=|])\s*(\S.*)$",
-            view)
+            r"^[" + re.escape(_WRAP_OPEN) + r"]*"
+            r"([A-Za-z0-9_](?:[A-Za-z0-9_\-.]*[A-Za-z0-9_])?)", view)
         if not m:
             continue
-        name, rest = m.group(1), m.group(2).strip()
+        span = _bound_span(view[m.end():])
+        if not span:
+            continue
+        name = m.group(1)
+        rest = view[m.end() + span[2]:].strip()
         tokens = rest.split()
         first = _clean_value(tokens[0]) if tokens else ""
         header = bool(re.fullmatch(
@@ -2953,3 +2988,98 @@ def test_attempt49_holdout_dimensions():
         failures.append(("H-CRASH", "bracket-host"))
     assert not failures, failures
     assert blocked >= 40 and legal >= 10, (blocked, legal)
+
+
+# --- attempt50 matrix (B-ROOT single-entry audit) ----------
+# Separator grammar is one definition: the same strong
+# separator set must bind at every entry (binding, STR-04,
+# CLI, query, fragment, comment, SSHPASS), tab glue runs
+# fold, and legal controls stay legal at every entry.
+_A50_SEPS = [": ", "=", " | ", " -> ", " => ", " :: ",
+             " := ", ":-> ", "||", "->"]
+
+
+def test_attempt50_separator_consistency_matrix():
+    blocked = legal = 0
+    for sep in _A50_SEPS:
+        entries = [
+            f"password{sep}hunter2x",
+            f"Bearer{sep}Abc12345x",
+            f"Basic{sep}Abc12345x",
+            f"--password{sep}hunter2x",
+            f"?sig{sep}hunter2x",
+            f"#sig{sep}hunter2x",
+            f"SSHPASS{sep}hunter2x",
+        ]
+        for text in entries:
+            assert _prose_ids(text), text
+            blocked += 1
+        assert "FMT-TOML-04" in _comment_ids(
+            f"# foo{sep}hunter2x"), sep
+        blocked += 1
+    # Tab glue runs fold like space glue runs.
+    for text in ("api\t\tkey: hunter2x",
+                 "token\tvalue: hunter2x",
+                 "api \t key: hunter2x"):
+        assert _prose_ids(text), text
+        blocked += 1
+    # Legal controls at every entry: placeholder-first and
+    # metadata suffix / pinned pair stay legal.
+    for sep in _A50_SEPS:
+        for text in (f"password{sep}${{OCTOPUS_KEY}}",
+                     f"Bearer{sep}${{OCTOPUS_KEY}}",
+                     f"--api-key{sep}${{OCTOPUS_KEY}}",
+                     f"?sig{sep}${{OCTOPUS_KEY}}",
+                     f"tokenCount{sep}hunter2x"):
+            assert _prose_ids(text) == set(), (
+                text, _prose_ids(text))
+            legal += 1
+    assert _prose_ids("Basic authentication") == set()
+    assert _prose_ids("password hunter2x") == set()
+    legal += 2
+    assert blocked >= 80 and legal >= 50, (blocked, legal)
+
+
+def test_attempt50_holdout_separator_entry_combos():
+    rng = _random.Random(int(_SEED[:16], 16) ^ 0xA50)
+    seen = set()
+    blocked = legal = 0
+    failures = []
+
+    def expect(text, should):
+        nonlocal blocked, legal
+        if (text, should) in seen:
+            return
+        seen.add((text, should))
+        ids = _prose_ids(text)
+        if should:
+            blocked += 1
+            if not ids:
+                failures.append(text)
+        else:
+            legal += 1
+            if ids:
+                failures.append((text, ids))
+
+    letters = "abcdefghijklmnopqrstuvwxyz"
+    for _ in range(48):
+        sep = rng.choice(_A50_SEPS)
+        entry = rng.choice([
+            "password{sep}{tok}", "Bearer{sep}Abc{tok}",
+            "--token-value{sep}{tok}", "?jwt{sep}{tok}",
+            "#code{sep}{tok}", "SSHPASS{sep}{tok}",
+            "apiKeyValue{sep}{tok}"])
+        tok = "".join(rng.choice(letters) for _ in range(6)) \
+            + rng.choice("0123456789") + "x"
+        expect(entry.format(sep=sep, tok=tok), True)
+    for _ in range(24):
+        sep = rng.choice(_A50_SEPS)
+        entry = rng.choice([
+            "password{sep}${{OCTOPUS_KEY}}",
+            "tokenType{sep}{tok}",
+            "--api-key{sep}${{OCTOPUS_KEY}}"])
+        tok = "".join(rng.choice(letters) for _ in range(6)) \
+            + rng.choice("0123456789") + "x"
+        expect(entry.format(sep=sep, tok=tok), False)
+    assert not failures, failures
+    assert blocked >= 40 and legal >= 20, (blocked, legal)
