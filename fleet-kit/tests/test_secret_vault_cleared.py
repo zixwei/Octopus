@@ -185,12 +185,16 @@ def test_cleared_monotonic_rejections(client):
     r = _put(client, CLEARED, {"cleared_stamp": 5000,
                                "cleared_kind": "real", "label": "a"})
     assert r.status_code == 200, r.text
-    for bad in ({"cleared_stamp": 4999, "cleared_kind": "real"},
-                {"cleared_stamp": None, "cleared_kind": None},
-                {"cleared_stamp": 6000, "cleared_kind": "migrationFence"},
-                {"cleared_stamp": 6000, "cleared_kind": None}):
+    for bad, status in (
+            ({"cleared_stamp": 4999, "cleared_kind": "real"}, 409),
+            ({"cleared_stamp": None, "cleared_kind": None}, 409),
+            ({"cleared_stamp": 6000,
+              "cleared_kind": "migrationFence"}, 409),
+            # Stamp without kind is a shape error, rejected before
+            # the monotonicity check.
+            ({"cleared_stamp": 6000, "cleared_kind": None}, 400)):
         r = _put(client, CLEARED, bad)
-        assert r.status_code == 409, (bad, r.text)
+        assert r.status_code == status, (bad, r.text)
     # Same stamp/kind identity update is allowed.
     r = _put(client, CLEARED, {"cleared_stamp": 5000,
                                "cleared_kind": "real", "label": "b"})
