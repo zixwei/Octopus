@@ -620,18 +620,24 @@ def _account_ref_reserved_prefix(value):
             and len(value) >= 24)
 
 
-def _account_ref_format_ok(value):
-    """Slug 1-32 or canonical lowercase UUID (version/variant
-    bits unchecked), and not N1-reserved. Shared by write and
-    read paths; read path checks the stored value as-is, no
-    strip (design section 1, ruling 5)."""
+def _account_ref_shape_ok(value):
+    """Slug 1-32 or canonical lowercase UUID shape only
+    (version/variant bits unchecked), before the N1 reserved
+    prefix refusal. The write path reports the format reason
+    for shape failures first (M-TEXT-R30)."""
     if not isinstance(value, str) or not value:
-        return False
-    if _account_ref_reserved_prefix(value):
         return False
     if len(value) <= 32 and _ACCOUNT_SLUG_RE.fullmatch(value):
         return True
     return bool(_ACCOUNT_UUID_RE.fullmatch(value))
+
+
+def _account_ref_format_ok(value):
+    """Shape plus not N1-reserved. Shared by write and read
+    paths; read path checks the stored value as-is, no strip
+    (design section 1, ruling 5)."""
+    return (_account_ref_shape_ok(value)
+            and not _account_ref_reserved_prefix(value))
 
 
 _COPULAS = ("is", "are", "equals", "was", "为", "是")
@@ -720,7 +726,7 @@ def _segment_binding_hit(variant):
                 continue
             if low in _STRONG_SUBJECTS or low in _WEAK_SUBJECTS:
                 j = i + 1
-                if j < len(segments) and \
+                while j < len(segments) and \
                         segments[j].lower() in _FILLER:
                     j += 1
                 explicit = False
@@ -787,13 +793,20 @@ def _prose_binding_hit(variant):
     be a whole token: tokenizer/monkey/author never trigger."""
     text = _join_compound_subjects(variant)
     # Explicit: subject [=|=>|:|copula] token, optionally with
-    # one filler before the copula/colon (secret code is X),
-    # optionally quoted on either side ({"password": "X"}).
+    # filler words before the operator/copula separated by
+    # any non-alphanumeric run (whitespace, hyphen,
+    # underscore, dot, slash, parenthesis) and repeatable
+    # (token_value=X, token string value = X, secret code is
+    # X; B-BIND-R30), optionally a separator before the
+    # operator (token-=X), optionally quoted on either side
+    # ({"password": "X"}, {"token_value": "X"}).
     for m in re.finditer(
             r"(?i)(?<![A-Za-z0-9])(" + _SUBJECT_ALT + r")"
-            r"(?![A-Za-z0-9])[\"')\]]?"
-            r"(?:\s+(?:value|code|string|text))?"
-            r"\s*(?:=>|=|:|is\b|are\b|equals\b|was\b|为|是)"
+            r"(?![A-Za-z0-9])"
+            r"(?:[^A-Za-z0-9]+(?:value|code|string|text)"
+            r"(?![A-Za-z0-9]))*"
+            r"[\s_.\-/]*[\"')\]]?\s*"
+            r"(?:=>|=|:|is\b|are\b|equals\b|was\b|为|是)"
             r"\s*[\"']?([^\s\"']+)", text):
         if _bound_token(m.group(2)):
             return True
@@ -802,7 +815,7 @@ def _prose_binding_hit(variant):
             r"(?i)(?<![A-Za-z0-9])(" + _SUBJECT_ALT + r")"
             r"(?![A-Za-z0-9])"
             r"(?:\s*[-—|]\s+|\s+)"
-            r"(?:(?:value|code|string|text)(?:\s+|\s*[-—|]\s+))?"
+            r"(?:(?:value|code|string|text)(?:\s+|\s*[-—|]\s+))*"
             r"[\"']?([^\s\"']+)", text):
         if _structural_value(m.group(2)):
             return True
@@ -1047,15 +1060,15 @@ def _validate(row, tenant_id, now):
             return None, f"{name} too long"
     if not fields["agent_id"] or not fields["account_ref"]:
         return None, "missing agent_id/account_ref"
-    if _account_ref_reserved_prefix(fields["account_ref"]):
-        return None, ("account_ref format invalid: reserved "
-                      "credential-shaped prefix")
-    if not _account_ref_format_ok(fields["account_ref"]):
+    if not _account_ref_shape_ok(fields["account_ref"]):
         return None, ("account_ref format invalid: use a "
                       "lowercase slug (a-z, 0-9, single hyphens "
                       "between segments, 1-32 chars, e.g. "
                       "claude-acc-01) or a canonical lowercase "
                       "UUID (8-4-4-4-12)")
+    if _account_ref_reserved_prefix(fields["account_ref"]):
+        return None, ("account_ref format invalid: reserved "
+                      "credential-shaped prefix")
     for name in ("provider", "unit"):
         if _secret_shaped_value(fields[name]):
             return None, (f"secret-shaped value refused in {name}: "
@@ -1224,7 +1237,7 @@ def _stored_number(value):
     return number if math.isfinite(number) else None
 
 
-def _stored_text(row, name, errors):
+def _stored_text(row, name, errors, noted=None):
     """Stored text as-is (read path never strips, ruling 5).
     None reads as empty; any other non-str stored value is
     non-conforming (N4): degraded + [redacted] + pinned note,
@@ -1234,13 +1247,16 @@ def _stored_text(row, name, errors):
         return ""
     if not isinstance(value, str):
         errors.append(f"{name} not text")
+        if noted is not None:
+            noted.add(name)
         return "[redacted]"
     return value
 
 
 def _view(row, now, ttl):
     errors = []
-    text = {name: _stored_text(row, name, errors)
+    noted = set()
+    text = {name: _stored_text(row, name, errors, noted)
             for name in ("agent_id", "account_ref", "provider",
                          "source", "unit")}
     # Direct-DB rows can hold values the write path would now
@@ -1251,9 +1267,13 @@ def _view(row, now, ttl):
     # the invalid note form. Empty account_ref/agent_id redact;
     # empty provider/unit are legal.
     def _redact(name, note):
-        if text[name] != "[redacted]":
+        # Note by field, never by value equality: a stored
+        # literal "[redacted]" that fails consistency must
+        # still degrade (B-READ-R30 sentinel fail-open).
+        if name not in noted:
             errors.append(f"{name} {note}")
-            text[name] = "[redacted]"
+            noted.add(name)
+        text[name] = "[redacted]"
 
     if not _account_ref_format_ok(text["account_ref"]):
         _redact("account_ref", "invalid (redacted)")

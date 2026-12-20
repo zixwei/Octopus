@@ -1046,3 +1046,139 @@ def test_v261_independent_holdout_generative():
         if not _screen(f"token-{word}{digits}"):
             misjudged.append(("segment-digit", word + digits))
     assert misjudged == [], misjudged[:10]
+
+
+def test_r30_filler_separator_cross():
+    # B-BIND-R30: explicit binding filler separated by space,
+    # hyphen, or underscore, repeatable, operator optionally
+    # preceded by a separator. Expectations derived from the
+    # N2/N3 grammar: explicit operator/copula refuses any
+    # token; adjacency without an operator refuses only a
+    # structural value.
+    subjects = ["token", "secret", "password", "key", "auth",
+                "api_key", "access_token", "client_secret"]
+    fillers = ["value", "code", "string", "text"]
+    reject = []
+    for s in subjects:
+        for sep in (" ", "_", "-"):
+            for n in (0, 1, 2):
+                glue = "".join(sep + fillers[i % len(fillers)]
+                               for i in range(n))
+                for op in ("=banana", ": banana", "=>banana",
+                           " is banana", "=abc12345"):
+                    reject.append(f"{s}{glue}{op}")
+        for pre in ("-", "_", "--", "-_", " - "):
+            reject += [f"{s}{pre}=banana", f"{s}{pre}:banana"]
+    reject += ['{"token_value": "banana"}',
+               "{'secret_code': 'banana'}",
+               "(token_value)=banana",
+               "token_value_is_banana",
+               "token--value--code=>banana",
+               # separator siblings beyond the checklist cross
+               "token.value=banana", "token/value=banana",
+               "token(value)=banana", "token, value = banana",
+               "token.=banana", "token: value",
+               "secret code: code"]
+    escapes = [c for c in reject if not _screen(c)]
+    assert escapes == [], f"{len(escapes)}/{len(reject)} escapes"
+    allow = []
+    for s in subjects:
+        for sep in (" ", "_", "-"):
+            for n in (0, 1, 2):
+                glue = "".join(sep + fillers[i % len(fillers)]
+                               for i in range(n))
+                allow.append(f"{s}{glue}{sep}banana")
+    allow += ["token values = banana", "token valuex = banana",
+              "Secret Manager", "token-abcdefgh"]
+    false_blocks = [c for c in allow if _screen(c)]
+    assert false_blocks == [], \
+        f"{len(false_blocks)}/{len(allow)} false blocks"
+    # Adjacency through repeated fillers still refuses a
+    # structural value (segment layer).
+    for c in ["token value code abc12345",
+              "token-value-code-abc12345",
+              "token_value_code_abc12345"]:
+        assert _screen(c), c
+
+
+def test_r30_filler_holdout_generative():
+    # Independent hold-out for B-BIND-R30: seed disjoint from
+    # the main cross and from seed 303261; hold-out subjects
+    # and random pure-letter values.
+    rnd = random.Random(303312)
+    subjects = ["passwd", "passkey", "credentials",
+                "sessionkey", "masterkey", "cookie", "bearer"]
+    fillers = ["value", "code", "string", "text"]
+    misjudged = []
+    for _ in range(300):
+        s = rnd.choice(subjects)
+        sep = rnd.choice((" ", "_", "-"))
+        n = rnd.randint(0, 3)
+        glue = "".join(sep + rnd.choice(fillers)
+                       for _ in range(n))
+        word = "".join(rnd.choice(string.ascii_lowercase)
+                       for _ in range(rnd.randint(3, 10)))
+        if word in fillers:
+            continue
+        op = rnd.choice(("=", ": ", "=>", " is "))
+        if not _screen(f"{s}{glue}{op}{word}"):
+            misjudged.append(("explicit", s, glue, op, word))
+        # Adjacency in space form: a long hyphenated random
+        # string is judged by the strong-shape layer, which
+        # is not the adjacency expectation under test here
+        # (hyphen/underscore adjacency allow is in the main
+        # cross above).
+        spaced = " ".join([s] + [f for f in
+                                 glue.replace("_", " ")
+                                 .replace("-", " ").split()]
+                          + [word])
+        if _screen(spaced):
+            misjudged.append(("adjacency", spaced))
+    assert misjudged == [], misjudged[:10]
+
+
+def test_r30_read_path_sentinel_literal():
+    # B-READ-R30: a stored literal "[redacted]" failing its
+    # field consistency check must degrade with a note, never
+    # read fresh/pickable; fields whose consistency rule the
+    # literal satisfies keep their ordinary verdict.
+    now = _now()
+    ttl = quota_sync._ttl()
+    for name in ("account_ref", "source"):
+        view = quota_sync._view(
+            _view_row(**{name: "[redacted]"}), now, ttl)
+        assert view["degraded"] is True, (name, view)
+        assert view["status"] == "unknown", (name, view)
+        assert view[name] == "[redacted]", (name, view)
+        assert f"{name} invalid (redacted)" in view["error"], view
+    for name in ("agent_id", "provider", "unit"):
+        view = quota_sync._view(
+            _view_row(**{name: "[redacted]"}), now, ttl)
+        assert view["degraded"] is False, (name, view)
+        assert view[name] == "[redacted]", (name, view)
+    # Combination: non-text field plus sentinel literal in a
+    # consistency-checked field notes both, once each.
+    view = quota_sync._view(
+        _view_row(provider=12345, source="[redacted]"),
+        now, ttl)
+    assert view["degraded"] is True, view
+    assert view["status"] == "unknown", view
+    assert "provider not text" in view["error"], view
+    assert "source invalid (redacted)" in view["error"], view
+    assert view["error"].count("provider") == 1, view
+    assert "12345" not in json.dumps(view)
+
+
+def test_r30_reserved_prefix_reason_order(client):
+    # M-TEXT-R30: shape failure reports the format reason even
+    # when the value also carries a reserved prefix; only a
+    # shape-compliant reserved value reports the prefix reason.
+    for ref in ["sk-" + "_" * 21, "rk-" + "A" * 21,
+                "sk-" + "a" * 30]:
+        out = quota_sync.sync("tenant-a", [
+            _row("fast", 0.5, account_ref=ref)])
+        assert out["synced"] == 0, (ref, out)
+        assert out["rejected"][0]["reason"] == _FORMAT_REASON, out
+    out = quota_sync.sync("tenant-a", [
+        _row("fast", 0.5, account_ref="sk-" + "a" * 21)])
+    assert out["rejected"][0]["reason"] == _PREFIX_REASON, out
