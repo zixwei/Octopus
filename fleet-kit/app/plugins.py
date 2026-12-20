@@ -984,9 +984,18 @@ def _strong_scan(text: str, label: str, mode: str, depth: int) -> None:
                 _scan_text(cand, label, "strong", depth + 1)
 
 
+# Placeholder forms are captured whole (closing braces kept) at
+# the extraction layer, uniformly for prose/strong/shell scans;
+# a placeholder immediately followed by token characters is not
+# a placeholder and falls back to the generic capture.
+_PLACEHOLDER_TOKEN = (
+    r"(?:\$\{[A-Z_][A-Z0-9_]{0,63}\}"
+    r"|\{\{[A-Z_][A-Z0-9_]{0,63}\}\})"
+    r"(?![A-Za-z0-9_.-])")
 _ASSIGN_RE = re.compile(
     r"(?<![A-Za-z0-9_.-])[\"']?(_*[A-Za-z][A-Za-z0-9_.-]*)[\"']?"
-    r"\s*(?::=|:|=)\s*[\"']?([^\s\"',;\]}&?#]+)")
+    r"\s*(?::=|:|=)\s*[\"']?(" + _PLACEHOLDER_TOKEN
+    + r"|[^\s\"',;\]}&?#]+)")
 _FLAG_RE = re.compile(
     r"(?<![\w-])-{1,2}(_*[A-Za-z][A-Za-z0-9_.-]*)"
     r"(?:\s*(?::=|:|=)\s*[\"']?([^\s\"']+)|[ \t]+[\"']?([^\s\"']+))?")
@@ -1126,7 +1135,16 @@ def _scan_args(args: list, label: str) -> None:
         if m:
             _header_string_scan(m.group(1), label)
             continue
-        flag = re.fullmatch(r"-{1,2}(_*[A-Za-z][A-Za-z0-9_.-]*)", arg)
+        # A flag/assignment element whose inline value is empty
+        # (trailing =, := or :) pairs with the next element,
+        # exactly like the bare flag form.
+        flag = re.fullmatch(
+            r"-{1,2}(_*[A-Za-z][A-Za-z0-9_.-]*)(?::=|:|=)?", arg)
+        if flag is None:
+            bare = re.fullmatch(
+                r"(_*[A-Za-z][A-Za-z0-9_.-]*)(?::=|:|=)", arg)
+            if bare is not None and nxt is not None:
+                _judge_pair(bare.group(1), nxt, "strong", label)
         if flag:
             name = flag.group(1)
             lname = name.lower()
@@ -1460,6 +1478,8 @@ def _command_ok(command: str) -> bool:
         return False
     if "://" in command or not any(c.isalnum() for c in command):
         return False
+    if re.match(r"[/\\]{2}", command):
+        return False  # UNC network-share form (design N8)
     parts = re.split(r"[/\\]", command.lstrip("/\\"))
     for i, part in enumerate(parts):
         if i == 0 and re.fullmatch(r"[A-Za-z]:", part):
@@ -1484,6 +1504,16 @@ def _source_checked(source) -> str:
 
 
 
+def _strong_form_name(name: str) -> bool:
+    """True when a field name itself is a strong-form credential
+    string; such names are never echoed back in warnings."""
+    try:
+        _scan_text(name, "manifest", "strongform")
+    except PluginError:
+        return True
+    return False
+
+
 def validate_manifest(manifest) -> dict:
     """校验并归一 manifest; 返回 {manifest, risk, warnings, sha256}。
 
@@ -1504,7 +1534,7 @@ def validate_manifest(manifest) -> dict:
     for k in sorted(manifest):
         if k in _KNOWN_FIELDS:
             continue
-        if _WARN_NAME.match(k):
+        if _WARN_NAME.match(k) and not _strong_form_name(k):
             warnings.append(f"unknown field ignored: {k}")
         else:
             unnamed += 1

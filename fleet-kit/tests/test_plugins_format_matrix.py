@@ -1,4 +1,4 @@
-"""Format-whitelist design v2.3 matrix (attempt43).
+"""Format-whitelist design v2.3 matrix (attempt44).
 
 Expectations are encoded independently from the finalized design
 text (seed 32243 disclosed); the generator does not import
@@ -203,6 +203,79 @@ def test_category_prose_and_empty_fields():
     bad(lambda m: m["interface"].update(category="x" * 65))
     ok(lambda m: m.update(license="", interface={
         "displayName": "Demo", "category": "tools", "brandColor": ""}))
+
+
+def test_placeholder_forms_all_contexts():
+    # ${} / {{}} / $ placeholder forms pass in prose, prompt,
+    # hooks shell and args contexts alike (B-PH-R43 family).
+    for form in ("${API_KEY}", "{{API_KEY}}", "$API_KEY"):
+        ok(lambda m, f=form: m.update(
+            description=f"set api_key={f} please"))
+        ok(lambda m, f=form: m["interface"].update(
+            defaultPrompt=f"use client_secret={f}"))
+        ok(lambda m, f=form: m.update(hooks={
+            "Stop": [{"command": f"run api_key={f}"}]}))
+        ok(lambda m, f=form: m.update(mcpServers={"x": {
+            "command": "npx", "args": [f"--api-key={f}"]}}))
+    ok(lambda m: m.update(description='api_key="${API_KEY}"'))
+    # placeholder glued to a literal is not a placeholder
+    bad(lambda m: m.update(
+        description="api_key=${API_KEY}leakvalue123"))
+    bad(lambda m: m.update(description="api_key=${api_key}"))
+    bad(lambda m: m.update(description="api_key=abc123def456"))
+
+
+def test_warnings_never_echo_strong_names():
+    # Strong-form unknown field names are count-only in warnings;
+    # exact-label and ordinary names still echo (B-WARN-R43).
+    strong = "sk-" + "a" * 39
+    r = ok(lambda m: m.update(**{strong: 1}))
+    assert all(strong not in w for w in r["warnings"])
+    assert any("unknown fields ignored: 1" in w
+               for w in r["warnings"])
+    r = ok(lambda m: m.update(**{"ghp_" + "A" * 20: 1}))
+    assert all("ghp_" not in w for w in r["warnings"])
+    r = ok(lambda m: m.update(api_key="${API_KEY}"))
+    assert any("api_key" in w for w in r["warnings"])
+    r = ok(lambda m: m.update(futureField=1))
+    assert any("futureField" in w for w in r["warnings"])
+
+
+def test_command_unc_forms_rejected():
+    # UNC double-separator prefixes reject in every slash mix;
+    # single-slash absolute and drive-letter forms pass
+    # (B-CMD-R43, design N8).
+    for cmd in ("\\\\server\\share\\npx.exe",
+                "//server/share/npx", "\\/server/share/npx",
+                "/\\server/share/npx"):
+        bad(lambda m, c=cmd: m.update(
+            mcpServers={"x": {"command": c}}))
+    for cmd in ("/usr/bin/npx", "C:\\tools\\npx.exe", "npx"):
+        ok(lambda m, c=cmd: m.update(
+            mcpServers={"x": {"command": c}}))
+
+
+def test_args_trailing_separator_pairs():
+    # Empty inline value (trailing = / := / :) pairs with the
+    # next element, in args and in hooks shell (B-ARGS-R43).
+    for args in (["--api-key=", "banana"],
+                 ["--api-key:=", "banana"],
+                 ["--api-key:", "banana"],
+                 ["-api-key=", "banana"],
+                 ["api_key=", "banana"],
+                 ["--pass=", "banana"],
+                 ["--user=", "user:banana"]):
+        bad(lambda m, a=args: m.update(mcpServers={"x": {
+            "command": "npx", "args": a}}))
+    for args in (["--api-key=", "${API_KEY}"],
+                 ["--verbose=", "banana"],
+                 ["--api-key=", "--verbose"]):
+        ok(lambda m, a=args: m.update(mcpServers={"x": {
+            "command": "npx", "args": a}}))
+    bad(lambda m: m.update(hooks={
+        "Stop": [{"command": "run --api-key= banana"}]}))
+    ok(lambda m: m.update(hooks={
+        "Stop": [{"command": "run --api-key= ${API_KEY}"}]}))
 
 
 def test_fixed_point():
