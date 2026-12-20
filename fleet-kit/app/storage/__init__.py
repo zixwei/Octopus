@@ -13,7 +13,9 @@ import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
-from app import config
+from app import config, delivery_wake
+from app.messaging import (clean_surrogates, clean_surrogates_deep,
+                           loads_stored_json)
 from app.storage import job_queue  # noqa: F401  (P2 split)
 from app.storage import pool as _pool
 from app.storage.pool import (  # noqa: F401  (re-exported for callers/tests)
@@ -87,7 +89,14 @@ CREATE TABLE IF NOT EXISTS agents (
     reconnect_count INTEGER NOT NULL DEFAULT 0,
     last_reconnect_at TEXT,
     last_disconnect_reason TEXT,
-    last_reconnect_event_id TEXT
+    last_reconnect_event_id TEXT,
+    -- Member self-report (2026-12-18 merged nav): runtime location
+    -- ('cloud' resident / 'local') and the member's own model. Octopus
+    -- supports no model itself; these are display attributes only,
+    -- '' = not reported. Additive: old clients never send them.
+    runtime_location TEXT NOT NULL DEFAULT '',
+    model_name TEXT NOT NULL DEFAULT '',
+    model_provider TEXT NOT NULL DEFAULT ''
 );
 -- Per-episode reconnect dedupe (F1): every counted recovery event id,
 -- not just the last one -- a retry of an older episode arriving after
@@ -143,6 +152,15 @@ CREATE TABLE IF NOT EXISTS approvals (
     created_at TEXT NOT NULL,
     decided_at TEXT,
     reviewer_agent_id TEXT
+);
+CREATE TABLE IF NOT EXISTS approval_grants (
+    grant_id TEXT PRIMARY KEY,
+    tenant_id TEXT NOT NULL,
+    requested_by TEXT NOT NULL,
+    operation TEXT NOT NULL,
+    created_by TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    UNIQUE(tenant_id, requested_by, operation)
 );
 CREATE TABLE IF NOT EXISTS tasks (
     task_id TEXT PRIMARY KEY,
@@ -319,9 +337,15 @@ CREATE INDEX IF NOT EXISTS idx_shared_files_tenant
 -- default) / ephemeral (one task's context, archived or destroyed at
 -- task end). Every write is signed (author_kind/author_agent_id) with
 -- source + verified_at + optional valid_until (expiry is computed, the
--- row is never silently deleted). Important shared writes by an agent
--- land as status='pending' until the tenant confirms. Each update
--- snapshots the prior version into memory_revisions for rollback.
+-- row is never silently deleted). Every shared-layer write by an
+-- agent (create / edit / layer move / rollback / import) lands as
+-- status='pending' in the confirmation queue until the tenant
+-- confirms it (status='active') or rejects it (status='rejected',
+-- or the pre-submit state is restored for an edit). Each update
+-- snapshots the prior version into memory_revisions for rollback,
+-- and every submit / confirm / reject / delete / undo is journaled
+-- in memory_write_ops so an effective write can be undone in chain
+-- order and the trace survives the undo (and the delete).
 CREATE TABLE IF NOT EXISTS memories (
     memory_id TEXT PRIMARY KEY,
     tenant_id TEXT NOT NULL,
@@ -336,7 +360,7 @@ CREATE TABLE IF NOT EXISTS memories (
     author_agent_id TEXT,
     important INTEGER NOT NULL DEFAULT 0,
     status TEXT NOT NULL DEFAULT 'active'
-        CHECK (status IN ('active', 'pending', 'archived')),
+        CHECK (status IN ('active', 'pending', 'archived', 'rejected')),
     task_id TEXT,
     verified_at TEXT NOT NULL,
     valid_until TEXT,
@@ -360,7 +384,7 @@ CREATE TABLE IF NOT EXISTS memory_revisions (
     -- the history channel after a later version is confirmed.
     -- Default 'pending' fails closed for pre-column snapshots.
     status TEXT NOT NULL DEFAULT 'pending'
-        CHECK (status IN ('active', 'pending', 'archived')),
+        CHECK (status IN ('active', 'pending', 'archived', 'rejected')),
     category TEXT NOT NULL DEFAULT '',
     title TEXT NOT NULL,
     content TEXT NOT NULL,
@@ -371,6 +395,42 @@ CREATE TABLE IF NOT EXISTS memory_revisions (
     created_at TEXT NOT NULL,
     PRIMARY KEY (memory_id, version)
 );
+-- Write journal for the confirmation queue + undo chain. One row per
+-- submit (create/update/rollback/delete) and per decision
+-- (confirm/reject/undo). before_json/after_json are full row
+-- snapshots (null on create/delete) so undo restores the exact
+-- pre-write state, including resurrecting a deleted row with its
+-- revisions (kept in before_json under "_revisions"). Snapshots are
+-- never returned through the API; the ops view strips them. Rows
+-- are append-only except decision/undone markers: undo and delete
+-- never remove journal rows, so the trace outlives the entry.
+-- group_id ties the submits of one pending streak together (an
+-- agent editing its own pending entry twice is one queue item:
+-- reject restores the state before the streak, confirm makes the
+-- streak effective, undo of the confirmed streak restores the
+-- pre-streak state).
+CREATE TABLE IF NOT EXISTS memory_write_ops (
+    seq INTEGER PRIMARY KEY AUTOINCREMENT,
+    op_id TEXT NOT NULL UNIQUE,
+    tenant_id TEXT NOT NULL,
+    memory_id TEXT NOT NULL,
+    kind TEXT NOT NULL
+        CHECK (kind IN ('create', 'update', 'rollback', 'delete',
+                        'confirm', 'reject', 'undo')),
+    actor_kind TEXT NOT NULL DEFAULT 'tenant',
+    actor_agent_id TEXT,
+    decision TEXT NOT NULL DEFAULT 'effective'
+        CHECK (decision IN ('pending', 'effective', 'rejected',
+                            'undone', 'recorded')),
+    group_id TEXT,
+    undoes_op_id TEXT,
+    undone_by_op_id TEXT,
+    before_json TEXT,
+    after_json TEXT,
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_memory_write_ops_entry
+    ON memory_write_ops(tenant_id, memory_id, seq);
 -- T11 A2A push: per-task TaskPushNotificationConfig (Bearer/Basic).
 CREATE TABLE IF NOT EXISTS push_configs (
     task_id TEXT PRIMARY KEY,
@@ -432,6 +492,8 @@ CREATE INDEX IF NOT EXISTS idx_audit_actor_seq ON audit_log (actor, seq);
 CREATE INDEX IF NOT EXISTS idx_audit_actor_target_seq ON audit_log (actor, target, seq);
 -- list_messages (task_id = ? ORDER BY created_at), receipts by message_id
 CREATE INDEX IF NOT EXISTS idx_messages_task_created ON messages (task_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_messages_sender_task ON messages (sender_agent_id, task_id);
+CREATE INDEX IF NOT EXISTS idx_messages_recipient_task ON messages (recipient_agent_id, task_id);
 CREATE INDEX IF NOT EXISTS idx_messages_message_id ON messages (message_id);
 -- GET /tasks (tenant_id = ? ORDER BY created_at)
 CREATE INDEX IF NOT EXISTS idx_tasks_tenant_created ON tasks (tenant_id, created_at);
@@ -1331,6 +1393,12 @@ def init_db() -> None:
             conn.execute(
                 "ALTER TABLE agents ADD COLUMN disconnected_at TEXT"
             )
+        for _col in ("runtime_location", "model_name", "model_provider"):
+            if _col not in cols:
+                conn.execute(
+                    f"ALTER TABLE agents ADD COLUMN {_col} "
+                    "TEXT NOT NULL DEFAULT ''"
+                )
         # Migrate older tasks tables (no creator column). NULL = created
         # with a tenant/admin credential.
         task_cols = {
@@ -1485,10 +1553,7 @@ def init_db() -> None:
                     (a["tenant_id"], a["agent_id"])).fetchone()["n"]
                 if have:
                     continue
-                try:
-                    caps = json.loads(a["capabilities"] or "[]")
-                except ValueError:
-                    caps = []
+                caps = loads_stored_json(a["capabilities"], [], str)
                 for cap in caps if isinstance(caps, list) else []:
                     cap = str(cap).strip()
                     if cap:
@@ -1505,6 +1570,84 @@ def init_db() -> None:
                 "ALTER TABLE memory_revisions ADD COLUMN status TEXT "
                 "NOT NULL DEFAULT 'pending'"
             )
+        # Confirmation queue: 'rejected' joins the status CHECK on
+        # memories / memory_revisions. SQLite cannot alter a CHECK,
+        # so rebuild each table whose stored DDL predates it. Column
+        # lists are explicit (never SELECT *) so a rebuild cannot
+        # silently reshuffle fields.
+        for _table, _cols, _ddl in (
+            ("memories",
+             "memory_id, tenant_id, layer, owner_agent_id, category, "
+             "title, content, source, author_kind, author_agent_id, "
+             "important, status, task_id, verified_at, valid_until, "
+             "confirmed_by, confirmed_at, version, created_at, "
+             "updated_at",
+             """CREATE TABLE memories_new (
+                    memory_id TEXT PRIMARY KEY,
+                    tenant_id TEXT NOT NULL,
+                    layer TEXT NOT NULL DEFAULT 'private'
+                        CHECK (layer IN ('shared', 'private',
+                                         'ephemeral')),
+                    owner_agent_id TEXT,
+                    category TEXT NOT NULL DEFAULT '',
+                    title TEXT NOT NULL,
+                    content TEXT NOT NULL,
+                    source TEXT NOT NULL DEFAULT '',
+                    author_kind TEXT NOT NULL DEFAULT 'tenant',
+                    author_agent_id TEXT,
+                    important INTEGER NOT NULL DEFAULT 0,
+                    status TEXT NOT NULL DEFAULT 'active'
+                        CHECK (status IN ('active', 'pending',
+                                           'archived', 'rejected')),
+                    task_id TEXT,
+                    verified_at TEXT NOT NULL,
+                    valid_until TEXT,
+                    confirmed_by TEXT,
+                    confirmed_at TEXT,
+                    version INTEGER NOT NULL DEFAULT 1,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                )"""),
+            ("memory_revisions",
+             "memory_id, tenant_id, version, layer, status, category, "
+             "title, content, source, editor_kind, editor_agent_id, "
+             "valid_until, created_at",
+             """CREATE TABLE memory_revisions_new (
+                    memory_id TEXT NOT NULL,
+                    tenant_id TEXT NOT NULL,
+                    version INTEGER NOT NULL,
+                    layer TEXT NOT NULL,
+                    status TEXT NOT NULL DEFAULT 'pending'
+                        CHECK (status IN ('active', 'pending',
+                                           'archived', 'rejected')),
+                    category TEXT NOT NULL DEFAULT '',
+                    title TEXT NOT NULL,
+                    content TEXT NOT NULL,
+                    source TEXT NOT NULL DEFAULT '',
+                    editor_kind TEXT NOT NULL DEFAULT 'tenant',
+                    editor_agent_id TEXT,
+                    valid_until TEXT,
+                    created_at TEXT NOT NULL,
+                    PRIMARY KEY (memory_id, version)
+                )"""),
+        ):
+            _sql_row = conn.execute(
+                "SELECT sql FROM sqlite_master "
+                "WHERE type = 'table' AND name = ?", (_table,)).fetchone()
+            if _sql_row and "'rejected'" not in (_sql_row[0] or ""):
+                conn.execute(_ddl)
+                conn.execute(
+                    f"INSERT INTO {_table}_new ({_cols}) "
+                    f"SELECT {_cols} FROM {_table}")
+                conn.execute(f"DROP TABLE {_table}")
+                conn.execute(
+                    f"ALTER TABLE {_table}_new RENAME TO {_table}")
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_memories_tenant_layer "
+            "ON memories(tenant_id, layer, updated_at)")
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_memories_owner "
+            "ON memories(tenant_id, owner_agent_id, layer)")
         conn.commit()
 
 
@@ -2580,18 +2723,147 @@ def get_approval(approval_id, tenant_id=None):
         return dict(row) if row else None
 
 
-def list_approvals(tenant_id=None):
+def list_approvals(tenant_id=None, status=None, limit=None, offset=0):
     with connect() as conn:
-        if tenant_id is None:
-            rows = conn.execute(
-                "SELECT * FROM approvals ORDER BY created_at"
-            ).fetchall()
+        where, params = [], []
+        if tenant_id is not None:
+            where.append("tenant_id=?")
+            params.append(tenant_id)
+        if status is not None:
+            where.append("status=?")
+            params.append(status)
+        sql = "SELECT * FROM approvals"
+        if where:
+            sql += " WHERE " + " AND ".join(where)
+        if limit is not None:
+            sql += " ORDER BY created_at DESC, approval_id DESC LIMIT ? OFFSET ?"
+            params += [int(limit), int(offset or 0)]
         else:
-            rows = conn.execute(
-                "SELECT * FROM approvals WHERE tenant_id=? ORDER BY created_at",
-                (tenant_id,),
-            ).fetchall()
+            sql += " ORDER BY created_at, approval_id"
+        rows = conn.execute(sql, params).fetchall()
         return [dict(r) for r in rows]
+
+
+def approval_counts(tenant_id):
+    with connect() as conn:
+        rows = conn.execute(
+            "SELECT status, COUNT(*) AS count FROM approvals "
+            "WHERE tenant_id=? GROUP BY status",
+            (tenant_id,),
+        ).fetchall()
+        return {r["status"]: r["count"] for r in rows}
+
+
+def insert_approval_grant(grant_id, tenant_id, requested_by, operation,
+                          created_by, created_at):
+    """Create a standing "always allow" grant. INSERT OR IGNORE keeps the
+    UNIQUE(tenant_id, requested_by, operation) constraint from raising;
+    the existing row wins and is returned."""
+    with connect() as conn:
+        conn.execute(
+            "INSERT OR IGNORE INTO approval_grants "
+            "(grant_id, tenant_id, requested_by, operation, created_by, "
+            " created_at) VALUES (?, ?, ?, ?, ?, ?)",
+            (grant_id, tenant_id, requested_by, operation, created_by,
+             created_at))
+    return get_approval_grant(tenant_id, requested_by, operation)
+
+
+def list_approval_grants(tenant_id):
+    with connect() as conn:
+        rows = conn.execute(
+            "SELECT * FROM approval_grants WHERE tenant_id = ? "
+            "ORDER BY created_at",
+            (tenant_id,)).fetchall()
+        return [dict(r) for r in rows]
+
+
+def get_approval_grant(tenant_id, requested_by, operation):
+    with connect() as conn:
+        row = conn.execute(
+            "SELECT * FROM approval_grants WHERE tenant_id = ? "
+            "AND requested_by = ? AND operation = ?",
+            (tenant_id, requested_by, operation)).fetchone()
+        return dict(row) if row is not None else None
+
+
+def delete_approval_grant(grant_id, tenant_id):
+    with connect() as conn:
+        cur = conn.execute(
+            "DELETE FROM approval_grants WHERE grant_id = ? "
+            "AND tenant_id = ?",
+            (grant_id, tenant_id))
+        return cur.rowcount > 0
+
+
+def void_pending_approvals(operations, decided_by, decided_at):
+    """Bulk-deny pending approvals for exactly these operations.
+    Original reason text is kept; only status/decision fields move.
+    Returns the number of rows voided.
+
+    Audit parity with set_approval_decision (wuse B1, PR #354): every
+    voided row emits an approval.decided hub event in the same
+    transaction, same envelope shape, so the bulk void leaves the
+    same audit trail (and console refresh signal) as deciding each
+    row one by one. Idempotent: a second run matches no pending
+    rows and emits no events.
+
+    Correspondence (wuse B1-R2): BEGIN IMMEDIATE takes the write lock
+    before any read, so no concurrent grant/insert can swap rows
+    between selection and update; and the UPDATE ... RETURNING set
+    -- the rows this statement actually voided -- is the only set
+    events are emitted for. Event set == voided set by construction,
+    not by a rowcount assert (a count-preserving swap defeats one).
+    """
+    ops = [o for o in operations if isinstance(o, str) and o]
+    if not ops:
+        return 0
+    marks = ",".join("?" for _ in ops)
+    with connect() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        rows = conn.execute(
+            "UPDATE approvals SET status='denied', decided_by=?, "
+            "decided_at=? WHERE status='pending' "
+            f"AND operation IN ({marks}) "
+            "RETURNING approval_id, tenant_id, operation, target, reason",
+            (decided_by, decided_at, *ops),
+        ).fetchall()
+        if not rows:
+            conn.commit()
+            return 0
+        from app.messaging import build_envelope
+
+        for row in rows:
+            # Tenant-scoped target resolution, same as
+            # set_approval_decision: only a task of the row's own
+            # tenant may be the envelope task_id.
+            target_row = conn.execute(
+                "SELECT 1 FROM tasks WHERE task_id = ? AND tenant_id = ?",
+                (row["target"], row["tenant_id"]),
+            ).fetchone()
+            resolved_task_id = (
+                row["target"] if target_row else row["approval_id"]
+            )
+            envelope = build_envelope(
+                tenant_id=row["tenant_id"],
+                sender_agent_id=decided_by,
+                recipient_agent_id="console",
+                task_id=resolved_task_id,
+                event_type="approval.decided",
+                payload={
+                    "approval_id": row["approval_id"],
+                    "decision": "denied",
+                    "reason": row["reason"],
+                    "decided_by": decided_by,
+                },
+            )
+            insert_hub_event(
+                conn, tenant_id=row["tenant_id"],
+                task_id=resolved_task_id,
+                event_type="approval.decided", envelope=envelope,
+            )
+        conn.commit()
+        return len(rows)
 
 
 def set_approval_decision(approval_id, status, decided_by, decided_at, reason, tenant_id=None):
@@ -2675,7 +2947,8 @@ def unconsume_approval(approval_id):
 
 def record_agent_heartbeat(agent_id, last_seen_at, tenant_id=None,
                            reconnected=False, disconnect_reason=None,
-                           reconnect_event_id=None):
+                           reconnect_event_id=None, runtime_location=None,
+                           model_name=None, model_provider=None):
     """One heartbeat write. A reconnect recovery increments the ledger
     exactly once per disconnect event: the client retries the recovery
     report until it lands, carrying the same event id, and only an id
@@ -2735,6 +3008,23 @@ def record_agent_heartbeat(agent_id, last_seen_at, tenant_id=None,
                 "UPDATE agents SET last_seen_at = ? "
                 "WHERE agent_id = ? AND tenant_id = ?",
                 (last_seen_at, agent_id, tenant_id),
+            )
+        # Member self-report rides the heartbeat; only fields actually
+        # sent change, empty/invalid values never clear a prior report.
+        _sets, _params = [], []
+        if runtime_location in ("cloud", "local"):
+            _sets.append("runtime_location = ?")
+            _params.append(runtime_location)
+        for _col, _val in (("model_name", model_name),
+                           ("model_provider", model_provider)):
+            if isinstance(_val, str) and _val.strip():
+                _sets.append(f"{_col} = ?")
+                _params.append(_val.strip()[:120])
+        if _sets and cur.rowcount > 0:
+            _scope = "agent_id = ?" + (" AND tenant_id = ?" if tenant_id else "")
+            conn.execute(
+                f"UPDATE agents SET {', '.join(_sets)} WHERE {_scope}",
+                _params + [agent_id] + ([tenant_id] if tenant_id else []),
             )
         conn.commit()
         return cur.rowcount > 0
@@ -2805,7 +3095,15 @@ def set_task_status_atomic(
     payload shape. A retry (failed -> submitted) clears the reason and
     counts the attempt in the same UPDATE as well (S1C12 semantics
     unchanged). Fields are omitted, never null placeholders.
+    F6r-residual: reason is surrogate-cleaned before the bind, so a
+    granted cancel/return cannot fail on the codec and burn its grant.
     """
+    reason = clean_surrogates(reason)
+    acting_agent_id = clean_surrogates(acting_agent_id)
+    task_id = clean_surrogates(task_id)
+    from_status = clean_surrogates(from_status)
+    to_status = clean_surrogates(to_status)
+    updated_at = clean_surrogates(updated_at)
     with connect() as conn:
         if to_status in ("failed", "cancelled"):
             # #qsbm6z: a returned dispatch lands as cancelled with the
@@ -2883,6 +3181,8 @@ def set_task_status_atomic(
                 assignee=row["agent_id"], reason=reason,
                 updated_at=updated_at)
         conn.commit()
+        if moved:
+            _notify_list_view_write(row["tenant_id"])
         return moved
 
 
@@ -2953,6 +3253,8 @@ def complete_task_with_report(task_id, agent_id, from_status, updated_at):
                 from_status=from_status, to_status="completed",
                 actor=agent_id, assignee=agent_id, updated_at=updated_at)
         conn.commit()
+        if cur.rowcount > 0:
+            _notify_list_view_write(row["tenant_id"])
         return cur.rowcount > 0
 
 
@@ -2990,11 +3292,9 @@ def _parse_audit_detail(raw):
     text is never echoed back (it could carry a hidden file id).
     Chain verification re-hashes the marker, so such a row simply
     fails verification instead of crashing it."""
-    try:
-        detail = json.loads(raw)
-    except (TypeError, ValueError):
-        return {"_unparseable_detail": True}
-    return detail if isinstance(detail, dict) else {"_unparseable_detail": True}
+    # Round 10 B1: the loader deep-cleans "\ud800" escapes itself;
+    # chain verify then honestly fails that row instead of crashing.
+    return loads_stored_json(raw, {"_unparseable_detail": True})
 
 
 def get_audit_entry(seq):
@@ -3055,6 +3355,10 @@ def _insert_message_row(conn, envelope):
     connection (no commit). Shared by insert_message and the atomic
     dispatch path in insert_task, so both write the same row shape.
     Raises sqlite3.IntegrityError on a duplicate idempotency key."""
+    # Normalization layer: direct/republish callers bypassing
+    # build_envelope still cannot persist a raw surrogate; cleaning
+    # in place keeps the caller's returned message renderable.
+    envelope.update(clean_surrogates_deep(envelope))
     conn.execute(
         "INSERT INTO messages (idempotency_key, message_id, event_id, task_id, tenant_id, sender_agent_id, recipient_agent_id, event_type, payload, created_at, context_id, correlation_id, trace_id, protocol, protocol_version) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
         (
@@ -3208,16 +3512,21 @@ def get_task(task_id):
         row = conn.execute(
             "SELECT * FROM tasks WHERE task_id = ?", (task_id,)
         ).fetchone()
-    return dict(row) if row else None
+    return clean_surrogates_deep(dict(row)) if row else None
 
 
 def set_task_status(task_id, status, updated_at):
     with connect() as conn:
-        conn.execute(
+        row = conn.execute(
+            "SELECT tenant_id FROM tasks WHERE task_id = ?", (task_id,)
+        ).fetchone()
+        cur = conn.execute(
             "UPDATE tasks SET status = ?, updated_at = ? WHERE task_id = ?",
             (status, updated_at, task_id),
         )
         conn.commit()
+        if cur.rowcount > 0 and row is not None:
+            _notify_list_view_write(row["tenant_id"])
 
 
 def set_task_archived(task_id, archived_at):
@@ -3235,6 +3544,9 @@ def delete_task(task_id):
     """#wff3cu: hard-delete a task and its messages/deliveries/reads.
     The audit log keeps the record; returns False when absent."""
     with connect() as conn:
+        row = conn.execute(
+            "SELECT tenant_id FROM tasks WHERE task_id = ?", (task_id,)
+        ).fetchone()
         cur = conn.execute("DELETE FROM tasks WHERE task_id = ?", (task_id,))
         if cur.rowcount == 0:
             conn.rollback()
@@ -3247,10 +3559,12 @@ def delete_task(task_id):
                 conn.execute(
                     f"DELETE FROM {table} WHERE task_id = ?", (task_id,))
         conn.commit()
+        if row is not None:
+            _notify_list_view_write(row["tenant_id"])
         return True
 
 
-def list_tasks(tenant_id=None, group_id=None, participant_agent_id=None, project_id=None):
+def list_tasks(tenant_id=None, group_id=None, participant_agent_id=None, project_id=None, limit=200):
     with connect() as conn:
         conditions = []
         params = []
@@ -3266,19 +3580,29 @@ def list_tasks(tenant_id=None, group_id=None, participant_agent_id=None, project
         if participant_agent_id is not None:
             # #qela9z: an agent credential only sees tasks it takes part
             # in -- assignee, creator, or sender/recipient of a message.
-            conditions.append(
-                "(agent_id = ? OR created_by_agent_id = ? OR EXISTS ("
-                "SELECT 1 FROM messages WHERE messages.task_id = tasks.task_id"
-                " AND (messages.sender_agent_id = ?"
-                " OR messages.recipient_agent_id = ?)))"
-            )
-            params.extend([participant_agent_id] * 4)
+            conditions.append(_task_participant_clause("tasks"))
+            params.extend([participant_agent_id] * 6)
         where = f" WHERE {' AND '.join(conditions)}" if conditions else ""
-        rows = conn.execute(
-            f"SELECT * FROM tasks{where} ORDER BY created_at",
-            tuple(params),
-        ).fetchall()
-    return [dict(r) for r in rows]
+        if limit is None:
+            rows = conn.execute(
+                f"SELECT * FROM tasks{where} ORDER BY created_at, rowid",
+                tuple(params),
+            ).fetchall()
+        else:
+            # Most recent N, still returned oldest-first (client order).
+            limit = max(1, min(int(limit), 1000))
+            rows = conn.execute(
+                f"SELECT * FROM (SELECT *, rowid AS _rowid FROM tasks{where} "
+                "ORDER BY created_at DESC, rowid DESC LIMIT ?) "
+                "ORDER BY created_at, _rowid",
+                tuple(params) + (limit,),
+            ).fetchall()
+    out = []
+    for r in rows:
+        d = dict(r)
+        d.pop("_rowid", None)
+        out.append(clean_surrogates_deep(d))
+    return out
 
 
 # --- Workflow v0.1 (workflow-spec-v0.1) ---
@@ -3472,7 +3796,8 @@ GROUP_CHAT_COLUMNS = ("name", "status", "pinned_at", "deleted_at")
 
 
 def _group_chat_row(row):
-    return dict(row) if row else None
+    # F6r phase 2 read tolerance (stored-poison name etc.).
+    return clean_surrogates_deep(dict(row)) if row else None
 
 
 def _group_message_row(row):
@@ -3480,9 +3805,34 @@ def _group_message_row(row):
         return None
     d = dict(row)
     d.setdefault("sender_agent_id", None)
-    d["mentions"] = json.loads(d["mentions"]) if d["mentions"] else None
-    d["deliveries"] = json.loads(d["deliveries"]) if d["deliveries"] else []
-    return d
+    d["mentions"] = loads_stored_json(d["mentions"], None, str)
+    d["deliveries"] = loads_stored_json(d["deliveries"], [], dict)
+    # Stored poison in JSON columns revives on loads; degrade on read.
+    return clean_surrogates_deep(d)
+
+
+
+# List-view write hooks: group_chats registers its cache invalidator
+# here so EVERY storage write that can change the group list view
+# (chat row, members, group messages, task mappings, reply messages)
+# invalidates through one pipeline, including bypass writers such as
+# github_link that insert group messages directly.
+_list_view_hooks = []
+
+
+def register_list_view_hook(fn):
+    if fn not in _list_view_hooks:
+        _list_view_hooks.append(fn)
+
+
+def _notify_list_view_write(tenant_id):
+    if not tenant_id:
+        return
+    for fn in list(_list_view_hooks):
+        try:
+            fn(tenant_id)
+        except Exception:
+            pass
 
 
 def insert_group_chat(chat, member_ids, envelope):
@@ -3515,6 +3865,7 @@ def insert_group_chat(chat, member_ids, envelope):
         insert_hub_event(conn, tenant_id=chat["tenant_id"], task_id=chat["chat_id"],
                          event_type="group.created", envelope=envelope)
         conn.commit()
+        _notify_list_view_write(chat["tenant_id"])
         return chat["chat_id"], True
 
 
@@ -3541,7 +3892,7 @@ def list_group_chats(tenant_id):
             "SELECT * FROM group_chats WHERE tenant_id = ? AND status = 'active' ORDER BY created_at, rowid",
             (tenant_id,),
         ).fetchall()
-    return [dict(r) for r in rows]
+    return [clean_surrogates_deep(dict(r)) for r in rows]
 
 
 def update_group_chat(chat_id, changes, event_type, envelope):
@@ -3566,6 +3917,8 @@ def update_group_chat(chat_id, changes, event_type, envelope):
             insert_hub_event(conn, tenant_id=row["tenant_id"], task_id=chat_id,
                              event_type=event_type, envelope=envelope)
         conn.commit()
+        if moved:
+            _notify_list_view_write(row["tenant_id"])
         return moved
 
 
@@ -3619,6 +3972,7 @@ def add_group_chat_member(chat_id, agent_id, added_at, envelope, max_members):
         insert_hub_event(conn, tenant_id=tenant["tenant_id"], task_id=chat_id,
                          event_type="group.member.added", envelope=envelope)
         conn.commit()
+        _notify_list_view_write(tenant["tenant_id"])
         return "added"
 
 
@@ -3657,6 +4011,7 @@ def remove_group_chat_member(chat_id, agent_id, removed_at, envelope):
         insert_hub_event(conn, tenant_id=tenant["tenant_id"], task_id=chat_id,
                          event_type="group.member.removed", envelope=envelope)
         conn.commit()
+        _notify_list_view_write(tenant["tenant_id"])
         return "removed"
 
 
@@ -3664,6 +4019,7 @@ def insert_group_message(row, envelope):
     """Insert a group message (with its delivery plan) and its group.message
     event in one transaction. Returns (group_message_id, stored): a
     (chat_id, client_idempotency_key) already taken writes nothing."""
+    row.update(clean_surrogates_deep(row))
     with connect() as conn:
         try:
             conn.execute(
@@ -3688,6 +4044,7 @@ def insert_group_message(row, envelope):
         insert_hub_event(conn, tenant_id=row["tenant_id"], task_id=row["chat_id"],
                          event_type="group.message", envelope=envelope)
         conn.commit()
+        _notify_list_view_write(row["tenant_id"])
         return row["group_message_id"], True
 
 
@@ -3703,7 +4060,8 @@ def get_group_message_by_key(chat_id, client_idempotency_key):
     with connect() as conn:
         row = conn.execute(
             "SELECT * FROM group_messages WHERE chat_id = ? AND client_idempotency_key = ?",
-            (chat_id, client_idempotency_key),
+            (clean_surrogates(chat_id),
+             clean_surrogates(client_idempotency_key)),
         ).fetchone()
     return _group_message_row(row)
 
@@ -3723,7 +4081,8 @@ def update_group_message_deliveries(group_message_id, deliveries):
     with connect() as conn:
         conn.execute(
             "UPDATE group_messages SET deliveries = ? WHERE group_message_id = ?",
-            (json.dumps(deliveries), group_message_id),
+            (json.dumps(clean_surrogates_deep(deliveries)),
+             clean_surrogates(group_message_id)),
         )
         conn.commit()
 
@@ -3748,7 +4107,15 @@ def insert_group_chat_task(chat_id, task_id, agent_id, kind, group_message_id,
         if inserted:
             conn.execute("UPDATE group_chats SET updated_at = ? WHERE chat_id = ?",
                          (created_at, chat_id))
+        tenant_id = None
+        if inserted:
+            trow = conn.execute(
+                "SELECT tenant_id FROM group_chats WHERE chat_id = ?", (chat_id,)
+            ).fetchone()
+            tenant_id = trow["tenant_id"] if trow else None
         conn.commit()
+        if inserted:
+            _notify_list_view_write(tenant_id)
         return inserted
 
 
@@ -3761,6 +4128,28 @@ def get_group_chat_task(chat_id, task_id):
     return dict(row) if row else None
 
 
+def is_group_chat_task(task_id):
+    with connect() as conn:
+        row = conn.execute(
+            "SELECT 1 FROM group_chat_tasks WHERE task_id = ? LIMIT 1",
+            (task_id,)).fetchone()
+    return row is not None
+
+
+def is_group_chat_task_member(task_id, agent_id):
+    """True when task_id is mapped to a group chat (group_chat_tasks,
+    the trusted mapping) and agent_id is a current member of it."""
+    with connect() as conn:
+        row = conn.execute(
+            "SELECT 1 FROM group_chat_tasks gct "
+            "JOIN group_chat_members gcm ON gcm.chat_id = gct.chat_id "
+            "WHERE gct.task_id = ? AND gcm.agent_id = ? "
+            "AND gcm.status = 'member' LIMIT 1",
+            (task_id, agent_id),
+        ).fetchone()
+    return row is not None
+
+
 def list_group_chat_tasks(chat_id):
     with connect() as conn:
         rows = conn.execute(
@@ -3768,6 +4157,249 @@ def list_group_chat_tasks(chat_id):
             (chat_id,),
         ).fetchall()
     return [dict(r) for r in rows]
+
+
+def list_group_chat_members_for(chat_ids):
+    if not chat_ids:
+        return []
+    ids = list(dict.fromkeys(chat_ids))
+    rows = []
+    with connect() as conn:
+        for i in range(0, len(ids), 400):
+            chunk = ids[i:i + 400]
+            placeholders = ",".join("?" for _ in chunk)
+            cur = conn.execute(
+                f"SELECT rowid AS _rowid, * FROM group_chat_members "
+                f"WHERE chat_id IN ({placeholders}) "
+                f"ORDER BY added_at, rowid",
+                chunk,
+            )
+            for row in cur.fetchall():
+                rows.append(dict(row))
+    rows.sort(
+        key=lambda r: (
+            r.get("added_at") is not None,
+            r.get("added_at"),
+            r["_rowid"],
+        )
+    )
+    for r in rows:
+        r.pop("_rowid", None)
+    return rows
+
+
+def list_group_chat_tasks_for(chat_ids):
+    if not chat_ids:
+        return []
+    ids = list(dict.fromkeys(chat_ids))
+    rows = []
+    with connect() as conn:
+        for i in range(0, len(ids), 400):
+            chunk = ids[i:i + 400]
+            placeholders = ",".join("?" for _ in chunk)
+            cur = conn.execute(
+                f"SELECT rowid AS _rowid, * FROM group_chat_tasks "
+                f"WHERE chat_id IN ({placeholders}) "
+                f"ORDER BY created_at, rowid",
+                chunk,
+            )
+            for row in cur.fetchall():
+                rows.append(dict(row))
+    rows.sort(
+        key=lambda r: (
+            r.get("created_at") is not None,
+            r.get("created_at"),
+            r["_rowid"],
+        )
+    )
+    for r in rows:
+        r.pop("_rowid", None)
+    return rows
+
+
+def get_agents_for(agent_ids):
+    if not agent_ids:
+        return {}
+    ids = list(dict.fromkeys(agent_ids))
+    result = {}
+    with connect() as conn:
+        for i in range(0, len(ids), 400):
+            chunk = ids[i:i + 400]
+            placeholders = ",".join("?" for _ in chunk)
+            cur = conn.execute(
+                f"SELECT * FROM agents WHERE agent_id IN ({placeholders})",
+                chunk,
+            )
+            for row in cur.fetchall():
+                d = dict(row)
+                result[d["agent_id"]] = d
+    return result
+
+
+def get_tasks_for(task_ids):
+    if not task_ids:
+        return {}
+    ids = list(dict.fromkeys(task_ids))
+    result = {}
+    with connect() as conn:
+        for i in range(0, len(ids), 400):
+            chunk = ids[i:i + 400]
+            placeholders = ",".join("?" for _ in chunk)
+            cur = conn.execute(
+                f"SELECT * FROM tasks WHERE task_id IN ({placeholders})",
+                chunk,
+            )
+            for row in cur.fetchall():
+                d = dict(row)
+                result[d["task_id"]] = clean_surrogates_deep(d)
+    return result
+
+
+def last_group_entries_for(chat_ids):
+    if not chat_ids:
+        return {}
+    ids = list(dict.fromkeys(chat_ids))
+    best = {}
+
+    with connect() as conn:
+        conn.execute("DROP TABLE IF EXISTS temp._last_entry_chat_ids")
+        conn.execute(
+            "CREATE TEMP TABLE _last_entry_chat_ids (chat_id PRIMARY KEY)"
+        )
+        conn.executemany(
+            "INSERT OR IGNORE INTO _last_entry_chat_ids (chat_id) VALUES (?)",
+            [(cid,) for cid in ids],
+        )
+
+        message_rows = conn.execute(
+            """
+            SELECT chat_id, created_at, sender_agent_id, text
+            FROM (
+                SELECT
+                    gm.chat_id AS chat_id,
+                    gm.created_at AS created_at,
+                    gm.sender_agent_id AS sender_agent_id,
+                    gm.text AS text,
+                    ROW_NUMBER() OVER (
+                        PARTITION BY gm.chat_id
+                        ORDER BY gm.created_at DESC, gm.rowid DESC
+                    ) AS rn
+                FROM group_messages gm
+                JOIN temp._last_entry_chat_ids ci
+                  ON ci.chat_id = gm.chat_id
+            )
+            WHERE rn = 1
+            """
+        ).fetchall()
+
+        for row in message_rows:
+            d = dict(row)
+            entry = {
+                "kind": "message",
+                "created_at": d["created_at"],
+                "sender_agent_id": d["sender_agent_id"],
+                "text": d["text"],
+            }
+            key = (
+                d["created_at"] is not None,
+                d["created_at"],
+                0,
+            )
+            cid = d["chat_id"]
+            prev = best.get(cid)
+            if prev is None or key > prev[0]:
+                best[cid] = (key, entry)
+
+        reply_rows = conn.execute(
+            """
+            SELECT chat_id, created_at, agent_id, payload
+            FROM (
+                SELECT
+                    gct.chat_id AS chat_id,
+                    m.created_at AS created_at,
+                    t.agent_id AS agent_id,
+                    m.payload AS payload,
+                    ROW_NUMBER() OVER (
+                        PARTITION BY gct.chat_id
+                        ORDER BY m.created_at DESC, gct.created_at DESC, gct.rowid DESC, m.rowid DESC
+                    ) AS rn
+                FROM messages m
+                JOIN group_chat_tasks gct
+                  ON gct.task_id = m.task_id
+                JOIN tasks t
+                  ON t.task_id = m.task_id
+                JOIN temp._last_entry_chat_ids ci
+                  ON ci.chat_id = gct.chat_id
+                WHERE m.sender_agent_id = t.agent_id
+            )
+            WHERE rn = 1
+            """
+        ).fetchall()
+
+        for row in reply_rows:
+            d = dict(row)
+            payload = _sanitize_nonfinite(clean_surrogates_deep(
+                loads_stored_json(d["payload"], {"_unparseable_payload": True})))
+            entry = {
+                "kind": "reply",
+                "created_at": d["created_at"],
+                "agent_id": d["agent_id"],
+                "payload": payload,
+            }
+            key = (
+                d["created_at"] is not None,
+                d["created_at"],
+                1,
+            )
+            cid = d["chat_id"]
+            prev = best.get(cid)
+            if prev is None or key > prev[0]:
+                best[cid] = (key, entry)
+
+        system_rows = conn.execute(
+            """
+            SELECT chat_id, updated_at, agent_id, status
+            FROM (
+                SELECT
+                    gct.chat_id AS chat_id,
+                    t.updated_at AS updated_at,
+                    t.agent_id AS agent_id,
+                    t.status AS status,
+                    ROW_NUMBER() OVER (
+                        PARTITION BY gct.chat_id
+                        ORDER BY t.updated_at DESC, gct.created_at DESC, gct.rowid DESC, t.rowid DESC
+                    ) AS rn
+                FROM tasks t
+                JOIN group_chat_tasks gct
+                  ON gct.task_id = t.task_id
+                JOIN temp._last_entry_chat_ids ci
+                  ON ci.chat_id = gct.chat_id
+                WHERE t.status IN ('failed', 'cancelled')
+            )
+            WHERE rn = 1
+            """
+        ).fetchall()
+
+        for row in system_rows:
+            d = dict(row)
+            entry = {
+                "kind": "system",
+                "created_at": d["updated_at"],
+                "agent_id": d["agent_id"],
+                "status": d["status"],
+            }
+            key = (
+                d["updated_at"] is not None,
+                d["updated_at"],
+                2,
+            )
+            cid = d["chat_id"]
+            prev = best.get(cid)
+            if prev is None or key > prev[0]:
+                best[cid] = (key, entry)
+
+        conn.execute("DROP TABLE IF EXISTS temp._last_entry_chat_ids")
+    return {cid: value[1] for cid, value in best.items()}
 
 
 def find_open_group_chat_task(chat_id, agent_id):
@@ -3830,8 +4462,12 @@ def insert_ledger_in_txn(conn, *, tenant_id, task_id, event_type, actor="",
         "INSERT OR IGNORE INTO task_ledger "
         "(tenant_id, task_id, event_type, actor, recipient, detail_json, "
         "idempotency_key, created_at) VALUES (?,?,?,?,?,?,?,?)",
-        (tenant_id, task_id, event_type, actor or "", recipient or "",
-         json.dumps(detail or {}, ensure_ascii=False), idempotency_key,
+        (clean_surrogates(tenant_id), clean_surrogates(task_id),
+         clean_surrogates(event_type),
+         clean_surrogates(actor or ""), clean_surrogates(recipient or ""),
+         json.dumps(clean_surrogates_deep(detail or {}),
+                    ensure_ascii=False),
+         clean_surrogates(idempotency_key),
          created_at or _ledger_now()),
     )
     return cur.rowcount > 0
@@ -3857,14 +4493,17 @@ def list_task_ledger(tenant_id, task_id, limit=500):
     out = []
     for r in rows:
         d = dict(r)
-        d["detail"] = json.loads(d.pop("detail_json") or "{}")
+        d["detail"] = clean_surrogates_deep(
+            loads_stored_json(d.pop("detail_json"),
+                              {"_unparseable_detail": True}))
         d.pop("idempotency_key", None)
-        out.append(d)
+        out.append(clean_surrogates_deep(d))
     return out
 
 
 def delivery_id_for(tenant_id, kind, ref_id, recipient_agent_id):
-    raw = f"{tenant_id}|{kind}|{ref_id}|{recipient_agent_id}".encode()
+    raw = clean_surrogates(
+        f"{tenant_id}|{kind}|{ref_id}|{recipient_agent_id}").encode()
     return "dlv-" + hashlib.sha256(raw).hexdigest()[:32]
 
 
@@ -3901,6 +4540,16 @@ def create_delivery_in_txn(conn, *, tenant_id, task_id, recipient_agent_id,
         "VALUES (?,?,?,?,?,?,?,?,1,?,?,?,?,?)",
         (did, tenant_id, task_id, recipient_agent_id, kind, ref_id, level,
          status, ack_max_attempts(), next_retry, now, now, now))
+    if status == "pending":
+        # Wake the recipient's long-poll once this row is visible:
+        # after commit when the connection supports it, else now
+        # (watch fallback recheck bounds any early-wake miss).
+        wake = lambda: delivery_wake.notify(tenant_id, recipient_agent_id)
+        on_commit = getattr(conn, "on_commit", None)
+        if on_commit is not None:
+            on_commit(wake)
+        else:
+            wake()
     return did
 
 
@@ -3920,8 +4569,11 @@ def get_delivery(tenant_id, delivery_id):
 
 
 def list_deliveries(tenant_id, recipient_agent_id=None, status=None,
-                    task_id=None, limit=200):
-    sql = "SELECT * FROM deliveries WHERE tenant_id = ?"
+                    task_id=None, limit=200, before_cursor=None):
+    """Newest first (2026-12-19: oldest-first hid new deliveries
+    behind 200 stale rows). Each row carries `cursor` (rowid); pass
+    the last row's cursor as before_cursor for the next older page."""
+    sql = "SELECT rowid AS cursor, * FROM deliveries WHERE tenant_id = ?"
     params = [tenant_id]
     if task_id:
         sql += " AND task_id = ?"
@@ -3932,10 +4584,29 @@ def list_deliveries(tenant_id, recipient_agent_id=None, status=None,
     if status:
         sql += " AND status = ?"
         params.append(status)
-    sql += " ORDER BY created_at, delivery_id LIMIT ?"
-    params.append(limit)
+    if before_cursor is not None:
+        sql += " AND rowid < ?"
+        params.append(int(before_cursor))
+    sql += " ORDER BY rowid DESC LIMIT ?"
+    params.append(max(1, min(int(limit), 500)))
     with connect() as conn:
         return [dict(r) for r in conn.execute(sql, params).fetchall()]
+
+
+def prune_deliveries(acked_days=30, notice_days=30, undelivered_days=90):
+    """Delete terminal delivery rows past retention so the table (and
+    every list/watch scan) stays small. Pending rows are never
+    pruned. Returns deleted count."""
+    with connect() as conn:
+        cur = conn.execute(
+            "DELETE FROM deliveries WHERE "
+            "(status = 'acked' AND acked_at IS NOT NULL AND acked_at < ?) "
+            "OR (status = 'notice' AND created_at < ?) "
+            "OR (status = 'undelivered' AND updated_at < ?)",
+            (_iso_days_ago(acked_days), _iso_days_ago(notice_days),
+             _iso_days_ago(undelivered_days)))
+        conn.commit()
+        return cur.rowcount
 
 
 def watch_deliveries(tenant_id, recipient_agent_id, since=0, limit=50):
@@ -4112,6 +4783,11 @@ def insert_hub_event(conn, *, tenant_id, task_id, event_type, envelope) -> int:
     tenant_seq) constraint backs the allocation up. Returns the new
     tenant_seq.
     """
+    tenant_id = clean_surrogates(tenant_id)
+    task_id = clean_surrogates(task_id)
+    event_type = clean_surrogates(event_type)
+    if isinstance(envelope, dict):
+        envelope.update(clean_surrogates_deep(envelope))
     row = conn.execute(
         "INSERT INTO tenant_cursors (tenant_id, last_tenant_seq) VALUES (?, 1) "
         "ON CONFLICT(tenant_id) DO UPDATE SET last_tenant_seq = last_tenant_seq + 1 "
@@ -4128,7 +4804,7 @@ def insert_hub_event(conn, *, tenant_id, task_id, event_type, envelope) -> int:
             tenant_id,
             task_id,
             event_type,
-            json.dumps(envelope),
+            json.dumps(clean_surrogates_deep(envelope)),
             envelope.get("created_at") or now_iso(),
             tenant_seq,
         ),
@@ -4248,6 +4924,7 @@ def insert_message(envelope):
     message_id) and False is returned, so the caller fetches that row."""
     from app.messaging import legacy_form_of_key
 
+    envelope.update(clean_surrogates_deep(envelope))
     key = envelope["idempotency_key"]
     legacy = legacy_form_of_key(key)
     with connect() as conn:
@@ -4295,6 +4972,7 @@ def insert_message(envelope):
                     created_at=envelope.get("created_at"),
                     level=envelope.get("level") or "normal")
             conn.commit()
+            _notify_list_view_write(envelope["tenant_id"])
             return True
         except sqlite3.IntegrityError:
             return False
@@ -4318,8 +4996,10 @@ def get_message_by_key(idempotency_key):
             ).fetchone()
     if not row:
         return None
-    d = dict(row)
-    d["payload"] = _sanitize_nonfinite(json.loads(d["payload"]))
+    d = clean_surrogates_deep(dict(row))
+    d["payload"] = _sanitize_nonfinite(
+            clean_surrogates_deep(loads_stored_json(
+                d["payload"], {"_unparseable_payload": True})))
     return d
 
 
@@ -4331,8 +5011,10 @@ def get_message_by_id(message_id):
         ).fetchone()
     if not row:
         return None
-    d = dict(row)
-    d["payload"] = _sanitize_nonfinite(json.loads(d["payload"]))
+    d = clean_surrogates_deep(dict(row))
+    d["payload"] = _sanitize_nonfinite(
+            clean_surrogates_deep(loads_stored_json(
+                d["payload"], {"_unparseable_payload": True})))
     return d
 
 
@@ -4374,8 +5056,12 @@ def record_receipt(message_id, recipient_agent_id, tenant_id, received_at):
 
 def get_receipt(message_id):
     with connect() as conn:
+        # Pin the selection rule: schema allows one row per recipient,
+        # so a multi-recipient message resolves to the lowest
+        # recipient_agent_id, matching list_messages (#337 B1).
         row = conn.execute(
-            "SELECT * FROM message_receipts WHERE message_id = ?",
+            "SELECT * FROM message_receipts WHERE message_id = ? "
+            "ORDER BY recipient_agent_id LIMIT 1",
             (message_id,),
         ).fetchone()
     return dict(row) if row else None
@@ -4387,14 +5073,36 @@ def list_messages(task_id):
             "SELECT * FROM messages WHERE task_id = ? ORDER BY created_at",
             (task_id,),
         ).fetchall()
+        # Receipts in one query on the same connection: the old
+        # per-message get_receipt borrowed a pool connection per row
+        # (Hub hemostasis round 4, GET /tasks/{id}/messages was the
+        # top borrow route after round 2).
+        receipts = {}
+        ids = [r["message_id"] for r in rows]
+        for i in range(0, len(ids), 500):
+            chunk = ids[i:i + 500]
+            marks = ",".join("?" * len(chunk))
+            for rr in conn.execute(
+                    f"SELECT * FROM message_receipts "
+                    f"WHERE message_id IN ({marks}) "
+                    f"ORDER BY message_id, recipient_agent_id", chunk):
+                # First-wins: multi-recipient rows resolve to the
+                # lowest recipient_agent_id, as get_receipt does;
+                # last-wins flipped the observable choice (#337 B1).
+                receipts.setdefault(rr["message_id"], dict(rr))
     out = []
     first_at = None
     agent_steps = 0
     for r in rows:
-        d = dict(r)
-        d["payload"] = _sanitize_nonfinite(json.loads(d["payload"]))
+        # F6r-residual: tolerate already-stored poison (a surrogate
+        # message persisted before this fix) instead of 500ing the
+        # whole list on render.
+        d = clean_surrogates_deep(dict(r))
+        d["payload"] = _sanitize_nonfinite(
+            clean_surrogates_deep(loads_stored_json(
+                d["payload"], {"_unparseable_payload": True})))
         # Delivery receipt, if the recipient has confirmed receipt.
-        d["receipt"] = get_receipt(d["message_id"])
+        d["receipt"] = receipts.get(d["message_id"])
         # Reply meta for the bubble footer (owner 2026-12-14: steps /
         # duration must be real, not "未知"): steps = agent messages
         # in this task up to and including this one; duration =
@@ -4794,7 +5502,7 @@ def list_budget_events(tenant_id, limit=100):
     out = []
     for r in rows:
         d = dict(r)
-        d["detail"] = json.loads(d["detail"]) if d["detail"] else {}
+        d["detail"] = loads_stored_json(d["detail"], {})
         out.append(d)
     return out
 
@@ -4988,7 +5696,7 @@ def get_webhook_key(kid):
     if row is None:
         return None
     d = dict(row)
-    d["public_key_jwk"] = json.loads(d["public_key_jwk"])
+    d["public_key_jwk"] = loads_stored_json(d["public_key_jwk"], {})
     return d
 
 
@@ -5014,7 +5722,7 @@ def list_webhook_keys(tenant_id):
     out = []
     for row in rows:
         d = dict(row)
-        d["public_key_jwk"] = json.loads(d["public_key_jwk"])
+        d["public_key_jwk"] = loads_stored_json(d["public_key_jwk"], {})
         out.append(d)
     return out
 
@@ -5100,7 +5808,7 @@ def get_agent_card_key(kid):
     if row is None:
         return None
     key = dict(row)
-    key["public_key_jwk"] = json.loads(key["public_key_jwk"])
+    key["public_key_jwk"] = loads_stored_json(key["public_key_jwk"], {})
     return key
 
 
@@ -5127,7 +5835,7 @@ def list_agent_card_keys(tenant_id, agent_id):
     out = []
     for row in rows:
         key = dict(row)
-        key["public_key_jwk"] = json.loads(key["public_key_jwk"])
+        key["public_key_jwk"] = loads_stored_json(key["public_key_jwk"], {})
         out.append(key)
     return out
 
@@ -5171,7 +5879,7 @@ def get_agent_card(agent_id):
     if row is None:
         return None
     card = dict(row)
-    card["card_json"] = json.loads(card["card_json"])
+    card["card_json"] = loads_stored_json(card["card_json"], {})
     card["card"] = card["card_json"]
     return card
 
@@ -5567,15 +6275,23 @@ def redeem_connect_code(code_hash, agent_key_hash, now_iso, now_dt,
         import re as _re
         slug = _re.sub(r"[^a-z0-9._-]+", "-", self_name.lower()).strip("-._")
         slug = slug[:64].strip("-._")
-        if self_name and not row["name"] and slug in (
-                "console", "orchestrator", "worker"):
+        # Reserved: system actors + principal tokens (user/owner/lead/
+        # sweeper, octopus.fleet.constants.RESERVED_AGENT_IDS; F1).
+        reserved_ids = ("console", "orchestrator", "worker",
+                        "user", "owner", "lead", "sweeper")
+        if agent_id and agent_id.strip().lower() in reserved_ids:
+            # Owner-prefilled reserved id (legacy code row): refuse
+            # without spending the code.
+            conn.rollback()
+            return "invalid_name", None
+        if self_name and not row["name"] and slug in reserved_ids:
             # Reserved system role: a self-reported display name must
             # not claim it, whether or not the owner prefilled an
             # agent_id (owner-prefilled name wins and is unaffected).
             conn.rollback()
             return "invalid_name", None
         if not agent_id:
-            if slug and slug not in ("console", "orchestrator", "worker"):
+            if slug and slug not in reserved_ids:
                 agent_id = slug
                 self_derived = True
             else:
@@ -5632,10 +6348,7 @@ def redeem_connect_code(code_hash, agent_key_hash, now_iso, now_dt,
                 (agent_id, tenant_id, name, "remote-agent",
                  row["capabilities"], "Active", now_iso, self_product),
             )
-            try:
-                _caps = json.loads(row["capabilities"] or "[]")
-            except ValueError:
-                _caps = []
+            _caps = loads_stored_json(row["capabilities"], [], str)
             _replace_capabilities_in_txn(
                 conn, tenant_id, agent_id,
                 [(str(c).strip(), "secondary", "")
@@ -5666,8 +6379,8 @@ def redeem_connect_code(code_hash, agent_key_hash, now_iso, now_dt,
                     " WHERE subscription_id=?",
                     (valid["subscription_id"],),
                 )
-            ref = hashlib.sha256(
-                f"{tenant_id}:{agent_id}:connect-code".encode()
+            ref = hashlib.sha256(clean_surrogates(
+                f"{tenant_id}:{agent_id}:connect-code").encode()
             ).hexdigest()
             # A released/expired row may already hold this ref; the unique
             # index only covers status='valid', so reuse is safe unless
@@ -5884,10 +6597,22 @@ def _message_text_expr(alias):
 
 
 def _task_participant_clause(alias):
+    # Group-mapped tasks: current members only (removed members lose
+    # access except own assigned copy); other tasks: assignee,
+    # creator, or message party. 6 placeholders, same agent id.
     return (
-        f"({alias}.agent_id = ? OR {alias}.created_by_agent_id = ? OR EXISTS ("
-        f"SELECT 1 FROM messages pm WHERE pm.task_id = {alias}.task_id"
-        " AND (pm.sender_agent_id = ? OR pm.recipient_agent_id = ?)))"
+        f"(({alias}.agent_id = ? AND EXISTS (SELECT 1 FROM group_chat_tasks gct0"
+        f" WHERE gct0.task_id = {alias}.task_id))"
+        f" OR (EXISTS (SELECT 1 FROM group_chat_tasks gct"
+        f" JOIN group_chat_members gcm ON gcm.chat_id = gct.chat_id"
+        f" WHERE gct.task_id = {alias}.task_id AND gcm.agent_id = ?"
+        " AND gcm.status = 'member'))"
+        f" OR (NOT EXISTS (SELECT 1 FROM group_chat_tasks gct2"
+        f" WHERE gct2.task_id = {alias}.task_id)"
+        f" AND ({alias}.agent_id = ? OR {alias}.created_by_agent_id = ?"
+        f" OR EXISTS (SELECT 1 FROM messages pm"
+        f" WHERE pm.task_id = {alias}.task_id"
+        " AND (pm.sender_agent_id = ? OR pm.recipient_agent_id = ?)))))"
     )
 
 
@@ -5914,7 +6639,7 @@ def search_tasks(tenant_id, pattern, participant_agent_id=None, limit=20):
     params = [pattern, tenant_id, pattern, pattern]
     if participant_agent_id is not None:
         conditions.append(_task_participant_clause("t"))
-        params.extend([participant_agent_id] * 4)
+        params.extend([participant_agent_id] * 6)
     params.append(limit)
     with connect() as conn:
         rows = conn.execute(
@@ -6221,7 +6946,7 @@ def search_task_messages(tenant_id, pattern, participant_agent_id=None,
     params = [tenant_id, tenant_id, pattern]
     if participant_agent_id is not None:
         conditions.append(_task_participant_clause("t"))
-        params.extend([participant_agent_id] * 4)
+        params.extend([participant_agent_id] * 6)
     params.append(limit)
     with connect() as conn:
         rows = conn.execute(
@@ -6391,6 +7116,56 @@ def get_memory_revision(memory_id, tenant_id, version):
             (memory_id, tenant_id, version),
         ).fetchone()
     return dict(row) if row is not None else None
+
+
+def insert_memory_op(row):
+    """Append one write-journal row; returns it with its seq."""
+    with connect() as conn:
+        cur = conn.execute(
+            "INSERT INTO memory_write_ops "
+            "(op_id, tenant_id, memory_id, kind, actor_kind, "
+            " actor_agent_id, decision, group_id, undoes_op_id, "
+            " undone_by_op_id, before_json, after_json, created_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (row["op_id"], row["tenant_id"], row["memory_id"],
+             row["kind"], row["actor_kind"], row.get("actor_agent_id"),
+             row.get("decision") or "effective", row.get("group_id"),
+             row.get("undoes_op_id"), row.get("undone_by_op_id"),
+             row.get("before_json"), row.get("after_json"),
+             row["created_at"]),
+        )
+        conn.commit()
+        seq = cur.lastrowid
+    return {**row, "seq": seq}
+
+
+def list_memory_ops(memory_id, tenant_id):
+    """Journal for one entry, oldest first, tenant-scoped. Survives
+    deletion of the entry itself (that is the point)."""
+    with connect() as conn:
+        rows = conn.execute(
+            "SELECT * FROM memory_write_ops "
+            "WHERE memory_id = ? AND tenant_id = ? ORDER BY seq ASC",
+            (memory_id, tenant_id),
+        ).fetchall()
+    return [dict(r) for r in rows]
+
+
+def update_memory_op(op_id, tenant_id, fields):
+    """Decision markers only (decision / undone_by_op_id); journal
+    content itself is never rewritten."""
+    allowed = {k: v for k, v in fields.items()
+               if k in ("decision", "undone_by_op_id")}
+    if not allowed:
+        return
+    assignments = ", ".join(f"{k} = ?" for k in allowed)
+    with connect() as conn:
+        conn.execute(
+            f"UPDATE memory_write_ops SET {assignments} "
+            "WHERE op_id = ? AND tenant_id = ?",
+            (*allowed.values(), op_id, tenant_id),
+        )
+        conn.commit()
 
 
 # --- Cost ledger (app/cost_ledger.py) ---
@@ -6805,10 +7580,8 @@ def touch_agent_runner(
 
 def _handoff_row_to_dict(row) -> dict:
     d = dict(row)
-    try:
-        d["artifacts"] = json.loads(d.pop("artifacts_json", "[]") or "[]")
-    except Exception:
-        d["artifacts"] = []
+    d["artifacts"] = loads_stored_json(
+        d.pop("artifacts_json", "[]"), [], str)
     return d
 
 
@@ -6956,11 +7729,9 @@ def inbox_mark_unread(tenant_id, agent_id, reader="console", message_id=None):
 def _blackboard_row_to_dict(row) -> dict:
     d = dict(row)
     d["pinned"] = bool(d.get("pinned", 0))
-    try:
-        d["mentions"] = json.loads(d.pop("mentions_json", "[]") or "[]")
-    except Exception:
-        d["mentions"] = []
-    return d
+    d["mentions"] = loads_stored_json(
+        d.pop("mentions_json", "[]"), [], str)
+    return clean_surrogates_deep(d)
 
 
 def get_blackboard_post(tenant_id: str, post_id: str) -> dict | None:
@@ -7025,7 +7796,7 @@ def list_active_tasks(
             "ORDER BY updated_at DESC, created_at DESC LIMIT ?",
             tuple(params),
         ).fetchall()
-    return [dict(r) for r in rows]
+    return [clean_surrogates_deep(dict(r)) for r in rows]
 
 
 def set_task_project(tenant_id: str, task_id: str, project_id: str | None) -> bool:

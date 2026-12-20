@@ -28,7 +28,7 @@ from app.identity.keyhash import hash_key, hash_key_map
 
 OPERATOR_KEY = "op-key-0123456789abcdef-xyz"
 TENANT_KEYS = {"key-a": "tenant-a", "key-b": "tenant-b"}
-AGENT_KEYS = {"key-worker": {"agent_id": "worker", "tenant_id": "tenant-a"}}
+AGENT_KEYS = {"key-worker": {"agent_id": "worker-a", "tenant_id": "tenant-a"}}
 ADMIN = {"X-API-Key": "key-a"}
 WORKER = {"X-API-Key": "key-worker"}
 OP = {"X-API-Key": OPERATOR_KEY}
@@ -55,9 +55,9 @@ def client():
     from app.main import app
 
     c = TestClient(app)
-    r = c.post("/agents", json={"agent_id": "worker", "name": "w", "endpoint": "http://w"}, headers=ADMIN)
+    r = c.post("/agents", json={"agent_id": "worker-a", "name": "w", "endpoint": "http://w"}, headers=ADMIN)
     assert r.status_code == 200, r.text
-    admit_agent(c, "key-a", "worker")
+    admit_agent(c, "key-a", "worker-a")
     return c
 
 
@@ -129,7 +129,7 @@ def test_tenant_key_with_malformed_tenant_id_is_refused(client, monkeypatch, bad
 
 
 def test_agent_key_with_malformed_tenant_id_is_refused(client, monkeypatch, fresh_db):
-    keys = dict(AGENT_KEYS, **{"key-evil-agent": {"agent_id": "worker", "tenant_id": "sys:operator"}})
+    keys = dict(AGENT_KEYS, **{"key-evil-agent": {"agent_id": "worker-a", "tenant_id": "sys:operator"}})
     monkeypatch.setenv("AI_FLEET_AGENT_API_KEYS", json.dumps(hash_key_map(keys)))
     assert client.get("/tasks", headers={"X-API-Key": "key-evil-agent"}).status_code == 401
     # Filed as unauthenticated, never under the malformed (system) actor.

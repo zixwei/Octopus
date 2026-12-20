@@ -71,3 +71,45 @@ suspended/void/open).
   return-expired`, `heartbeat --attempt T#k` renews the fleet lease.
   The app tasks page lists every fleet card with status label, holder
   （待接手人 when pending) and lease expiry.
+
+## Six-field task card (2026-12-17 fleet consensus)
+
+Async dispatch dispatches cards, not chat messages. A card may carry
+six fields (all-or-none at creation; legacy cards unchanged):
+
+1. `instruction` — original words (`kind=original, source=user`) or a
+   member relay (`kind=relay, source=<member>`); a relay is never
+   judged as the owner's words.
+2. `deliverables` — what must exist at delivery.
+3. `acceptance_criteria` — `{text, check}`; check is how it is measured.
+4. `non_goals` — `{text, judge}`; judge is how a violation is decided.
+5. `change_log` — amendments via `POST /fleet/tasks/{id}/amend`
+   `{change, impact, ...}`; each bumps `instruction_version`.
+6. `conclusion` — bound at deliver to instruction version + head;
+   amendment or a different head makes it stale.
+
+Machine gates: claim locks the instruction version (claimer may pass
+`instruction_version` + `restatement`; mismatch refused), unresolved
+items block claim/deliver/accept, `priority` orders the claim pool and
+a `blocking_release` （堵版） card blocks claiming lower-priority cards,
+review accept refuses a stale/head-mismatched conclusion, and
+`GET /fleet/tasks/{id}/merge-gate?head=<sha>` returns ok/blockers for
+the merge check (merged head must equal the PASS head). Merge gate is
+ok only for a DONE card whose conclusion verdict is `accepted`;
+delivered-not-accepted and returned-for-changes never pass. Amend is
+restricted to the dispatcher, reviewer, or owner principal (never the
+current holder/executor), terminal DONE/VOID cards cannot be amended,
+and only the owner may set `kind=original`. Owner authority derives
+from the auth principal kind, not the agent-id string: `user`/`owner`/
+`lead`/`sweeper` are reserved principal tokens (refused at connect-code
+create/redeem and agent registration), and a legacy agent carrying one
+acts as `agent:<id>`, never as the owner. Six-field shapes are
+strictly typed (list-of-strings, non-blank text, bounded int priority);
+bad shapes are refused, and stored shapes are revalidated on load with
+safe defaults so one poisoned card cannot crash the board (status
+table, questions and action cards decode per-entry the same way;
+malformed entries degrade or are quarantined, never raise). A card
+carrying any six-field content but missing/malforming part of it after
+decode is partial: review accept and the merge gate fail closed until
+the six fields are restored and re-reviewed; legacy all-empty cards
+keep their previous behavior.

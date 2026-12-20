@@ -62,10 +62,18 @@ def client():
     from app.main import app
     c = TestClient(app)
     for agent_id in ("console", "coder", "reviewer"):
-        r = c.post("/agents", json={"agent_id": agent_id, "name": agent_id,
-                                    "endpoint": f"http://{agent_id}"},
-                   headers=ADMIN)
-        assert r.status_code == 200, r.text
+        if agent_id == "console":
+            # Reserved system sender: seeded directly (F1r).
+            from app.messaging import now_iso
+
+            storage.insert_agent(agent_id, "tenant-a", agent_id,
+                                 f"http://{agent_id}", [],
+                                 "Pending", now_iso())
+        else:
+            r = c.post("/agents", json={"agent_id": agent_id, "name": agent_id,
+                                        "endpoint": f"http://{agent_id}"},
+                       headers=ADMIN)
+            assert r.status_code == 200, r.text
         admit_agent(c, "key-a", agent_id, account_ref=f"gap34-{agent_id}")
     return c
 
@@ -284,17 +292,8 @@ def test_remote_mcp_send_task_omitted_level_resolves_by_sender(client):
         return json.loads(res["content"][0]["text"])["data"]["task_id"]
 
     # Tenant credential dispatches as console/owner -> effective
-    # urgent, which is CONFIRM tier: grant first, then it lands urgent.
-    r = client.post("/mcp", headers=ADMIN, json={
-        "jsonrpc": "2.0", "id": 1, "method": "tools/call",
-        "params": {"name": "send_task", "arguments": {
-            "agent_id": "coder", "title": "mcp owner"}}})
-    res = r.json()["result"]
-    assert res["isError"] is True, res
-    approval_id = json.loads(res["content"][0]["text"])["approval_id"]
-    assert client.post(f"/approvals/{approval_id}/approve",
-                       headers=ADMIN, json={}).status_code == 200
-    owner_task = send(ADMIN, "mcp owner", approval_id=approval_id)
+    # urgent, ALLOW without approval (2026-12-19).
+    owner_task = send(ADMIN, "mcp owner")
     # Agent credential -> normal; explicit level wins either way.
     agent_task = send(REVIEWER, "mcp agent")
     explicit_task = send(ADMIN, "mcp explicit", level="normal")

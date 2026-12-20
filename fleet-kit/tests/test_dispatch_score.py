@@ -1,8 +1,8 @@
 """Dispatch score ledger: auto-record, score, recommend (no auto-dispatch)."""
 import json
 import os
-import sys
 from datetime import datetime, timedelta, timezone
+import sys
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 from conftest import admit_agent
@@ -18,6 +18,10 @@ AGENT_KEYS = {"key-fast": {"agent_id": "fast", "tenant_id": "tenant-a"}}
 ADMIN = {"X-API-Key": "key-a"}
 AGENT = {"X-API-Key": "key-fast"}
 ADMIN_B = {"X-API-Key": "key-b"}
+
+
+def _recent(days_ago=0):
+    return (datetime.now(timezone.utc) - timedelta(days=days_ago)).isoformat()
 
 
 @pytest.fixture(autouse=True)
@@ -105,23 +109,23 @@ def test_import_history_dedup_source_and_unknown(client):
     rows = [
         {"source": "crosswalk", "external_id": "c1", "agent_id": "fast",
          "task_type": "unclassified", "event": "completed", "verified": True,
-         "created_at": "2026-12-10T00:00:00+00:00", "duration_s": 600},
+         "created_at": _recent(3), "duration_s": 600},
         {"source": "notion", "verified": True, "task_type": "unclassified", "external_id": "n1", "agent_id": "fast",
-         "event": "completed", "created_at": "2026-12-11T00:00:00+00:00"},
+         "event": "completed", "created_at": _recent(2)},
         {"source": "feishu", "verified": True, "task_type": "unclassified", "external_id": "f1", "agent_id": "fast",
-         "event": "completed", "created_at": "2026-12-12T00:00:00+00:00"},
+         "event": "completed", "created_at": _recent(1)},
         {"source": "google-drive", "verified": True, "task_type": "unclassified", "external_id": "g1", "agent_id": "fast",
-         "event": "failed", "created_at": "2026-12-13T00:00:00+00:00"},
+         "event": "failed", "created_at": _recent(0)},
         {"source": "notion", "external_id": "n2", "agent_id": "fast",
-         "event": "unknown", "created_at": "2026-12-13T00:00:00+00:00"},
+         "event": "unknown", "created_at": _recent(0)},
         {"source": "telegram", "verified": True, "external_id": "tg848", "agent_id": "wuse",
          "task_type": "telegram-review", "event": "completed",
-         "created_at": "2026-12-12T23:39:44+00:00"},
+         "created_at": _recent(1)},
         {"source": "crosswalk", "external_id": "c3", "agent_id": "fast",
          "task_type": "unclassified", "event": "completed",
-         "created_at": "2026-12-13T00:00:00+00:00"},
+         "created_at": _recent(0)},
         {"source": "crosswalk", "external_id": "c2",
-         "event": "completed", "created_at": "2026-12-13T00:00:00+00:00"},
+         "event": "completed", "created_at": _recent(0)},
     ]
     r = client.post("/dispatch/import-history", json={"rows": rows},
                     headers=ADMIN)
@@ -136,14 +140,10 @@ def test_import_history_dedup_source_and_unknown(client):
 
 
 def _good_row(**over):
-    # Relative to now (r30 B-CI-R29): a fixed created_at
-    # slides out of the default 7-day scores window as
-    # calendar time passes and the readback goes empty.
     row = {"source": "crosswalk", "external_id": "x1",
            "agent_id": "fast", "task_type": "unclassified",
            "event": "completed", "verified": True,
-           "created_at": (datetime.now(timezone.utc)
-                          - timedelta(days=1)).isoformat()}
+           "created_at": _recent(0)}
     row.update(over)
     return row
 

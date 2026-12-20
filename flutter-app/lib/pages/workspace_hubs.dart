@@ -106,11 +106,12 @@ class _AssetsHubPageState extends State<AssetsHubPage> {
   }
 }
 
-/// 管理聚合页: 完整保留原有「连接器」「预算」「密钥库」三页, 零删减一键切换。
+/// 工具聚合页 (2026-12-18 合并版):「工具」「预算」「密钥库」三页。
+/// 工具不会回复任何问题, 不能 @ 不能派单, 只能被队员调用。
 class AdminHubPage extends StatefulWidget {
   const AdminHubPage({super.key, this.initialTab = 0});
 
-  /// 0 = 连接器, 1 = 预算, 2 = 密钥库
+  /// 0 = 工具, 1 = 预算, 2 = 密钥库
   final int initialTab;
 
   @override
@@ -145,7 +146,7 @@ class _AdminHubPageState extends State<AdminHubPage> {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: <Widget>[
         _HubTabBar(
-          tabs: <String>[tr('连接器'), tr('预算'), tr('密钥库')],
+          tabs: <String>[tr('工具'), tr('预算'), tr('密钥库')],
           selected: _tab,
           onSelected: (int i) => setState(() => _tab = i),
         ),

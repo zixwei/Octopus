@@ -59,6 +59,15 @@ def fresh_db(tmp_path, monkeypatch):
 
 
 def _register(c, agent_id, headers=ADMIN):
+    if agent_id == "console":
+        # Reserved system sender: seeded directly (F1r).
+        from app.messaging import now_iso
+
+        storage.insert_agent(agent_id, "tenant-a",
+                             agent_id.upper(),
+                             f"http://{agent_id}", [],
+                             "Pending", now_iso())
+        return
     r = c.post("/agents", json={"agent_id": agent_id,
                                 "name": agent_id.upper(),
                                 "endpoint": f"http://{agent_id}"},

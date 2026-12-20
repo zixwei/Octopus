@@ -7,6 +7,9 @@ import json
 import logging
 from datetime import datetime, timezone
 
+from app import _p0_path  # noqa: F401  (repo-root octopus on sys.path)
+from octopus.fleet.constants import RESERVED_AGENT_IDS
+
 from app.messaging import now_iso
 from app import native_agents
 from app import storage as db
@@ -96,8 +99,16 @@ def validate_capabilities(capabilities) -> list:
 
 
 def register_agent(
-    tenant_id: str, agent_id: str, name: str, endpoint: str, capabilities: list
+    tenant_id: str, agent_id: str, name: str, endpoint: str, capabilities: list,
+    *, allow_reserved: bool = False
 ) -> dict:
+    # F1r: reserved system/principal ids (console/orchestrator/worker +
+    # user/owner/lead/sweeper) are never mintable agents on any creation
+    # path. allow_reserved exists only to seed a pre-existing legacy row
+    # in tests/migrations; HTTP creation never passes it.
+    if not allow_reserved and isinstance(agent_id, str) \
+            and agent_id.strip().lower() in RESERVED_AGENT_IDS:
+        raise ValueError("reserved_agent_id")
     capabilities = validate_capabilities(capabilities)
     existing = db.get_agent(agent_id)
     if existing:
@@ -234,7 +245,9 @@ def suspend_agent(tenant_id: str, agent_id: str) -> dict:
 
 
 def heartbeat(tenant_id: str, agent_id: str, reconnected: bool = False,
-              disconnect_reason=None, reconnect_event_id=None) -> dict:
+              disconnect_reason=None, reconnect_event_id=None,
+              runtime_location=None, model_name=None,
+              model_provider=None) -> dict:
     if not db.get_agent(agent_id, tenant_id=tenant_id):
         raise ValueError(f"agent {agent_id} not found")
     reason = None
@@ -250,7 +263,8 @@ def heartbeat(tenant_id: str, agent_id: str, reconnected: bool = False,
     db.record_agent_heartbeat(
         agent_id, now_iso(), tenant_id=tenant_id,
         reconnected=bool(reconnected), disconnect_reason=reason,
-        reconnect_event_id=event_id)
+        reconnect_event_id=event_id, runtime_location=runtime_location,
+        model_name=model_name, model_provider=model_provider)
     return get_agent(agent_id, tenant_id)
 
 

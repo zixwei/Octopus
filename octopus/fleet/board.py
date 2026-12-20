@@ -1,19 +1,46 @@
 from __future__ import annotations
 import threading
+import unicodedata
 from dataclasses import fields as dc_fields, replace as dc_replace
 from datetime import datetime, timezone, timedelta
 from typing import Callable, Optional
 
 from .constants import (LEASE_DEFAULT, LEASE_MAX, HEARTBEAT_MAX_GAP, BREAKER_SAME_METHOD,
                         BREAKER_TASK_ATTEMPTS, SNAPSHOT_MAX_LINES, QUESTION_DEFAULT_AFTER,
-                        LEAD_ROLE)
+                        LEAD_ROLE, OWNER_ROLE, USER_ROLE)
 from .models import (AgentStatus, TaskStatus, TASK_STATUS_LABELS, TASK_TRANSITIONS,
                      AttemptStatus, ActionKind, CardStatus,
-                     Attempt, Snapshot, Event, Task, Heartbeat, Question, ActionCard)
+                     Attempt, Snapshot, Event, Task, Heartbeat, Question, ActionCard, Instruction, Conclusion,
+                     clean_surrogates)
 
 
 class FleetError(Exception):
     pass
+
+
+# Blank-rendering glyphs whose Unicode category looks like content
+# (Lo/So): hangul fillers and braille blank render as empty space.
+# U+FFFD/U+FFFC included (F5r): a lone surrogate sanitizes to U+FFFD,
+# and a field made only of replacement/object-replacement chars is
+# content-free, so poisoned six fields stay gate-closed.
+_BLANK_GLYPHS = frozenset("\u115f\u1160\u2800\u3164\uffa0\ufffd\ufffc")
+# Categories that never carry content on their own: control, format,
+# surrogate, private-use, unassigned, and combining marks (Mn/Mc/Me)
+# with no base character. Punctuation, symbols and emoji still count.
+_NON_CONTENT_CATS = frozenset(
+    ("Cc", "Cf", "Cs", "Co", "Cn", "Mn", "Mc", "Me"))
+
+
+def _visible(s) -> bool:
+    """S-F4/F4r: text is visible only with at least one genuinely
+    content-bearing character. Whitespace, format chars (U+200B ZWSP),
+    control chars, blank glyphs, standalone combining marks and
+    unassigned/private-use code points are all blank; a six-field card
+    made only of those must not pass the completeness gate."""
+    return isinstance(s, str) and any(
+        not ch.isspace() and ch not in _BLANK_GLYPHS
+        and unicodedata.category(ch) not in _NON_CONTENT_CATS
+        for ch in s)
 
 
 def _now() -> datetime:
@@ -21,6 +48,7 @@ def _now() -> datetime:
 
 
 def parse_attempt(attempt_id: str):
+    attempt_id = clean_surrogates(attempt_id)
     task_id, _, k = attempt_id.partition("#")
     if not k.isdigit():
         raise FleetError(f"bad attempt id {attempt_id!r}, expected T-NNN#k")
@@ -55,7 +83,10 @@ class Board:
         return ev
 
     def _norm(self, role):
-        return role.strip().lower() if isinstance(role, str) else role
+        # F5r: roles are dict keys / trust comparisons; clean first so
+        # a surrogate role can neither freeze saves nor slip a match.
+        return clean_surrogates(role).strip().lower() \
+            if isinstance(role, str) else role
 
     def _snapshot_lines(self, snapshot) -> int:
         return len(render_snapshot(snapshot).splitlines()) - 1  # minus header
@@ -72,12 +103,14 @@ class Board:
             longest.pop(0)
 
     def _task(self, task_id) -> Task:
+        task_id = clean_surrogates(task_id)
         t = self.tasks.get(task_id)
         if not t:
             raise FleetError(f"unknown task {task_id}")
         return t
 
     def _attempt(self, attempt_id):
+        attempt_id = clean_surrogates(attempt_id)
         task_id, _ = parse_attempt(attempt_id)
         t = self._task(task_id)
         for a in t.attempts:
@@ -86,6 +119,7 @@ class Board:
         raise FleetError(f"unknown attempt {attempt_id}")
 
     def _require_current(self, attempt_id, role) -> Task:
+        attempt_id = clean_surrogates(attempt_id)
         t, a = self._attempt(attempt_id)
         role = self._norm(role)
         if t.current_attempt != attempt_id or a.status != AttemptStatus.ACTIVE:
@@ -130,9 +164,160 @@ class Board:
         return role in {self._norm(t.dispatcher), self._norm(t.reviewer)}
 
     # ---------- tasks ----------
+    @staticmethod
+    def _str_list(value, name):
+        """Strict list[str]: a bare string is one bad shape, never an
+        iterable of characters; non-str/blank items are refused, not
+        coerced (B3: silent mangling)."""
+        if value is None:
+            return []
+        if isinstance(value, (str, bytes, dict)) \
+                or not isinstance(value, (list, tuple)):
+            raise FleetError(f"{name} must be a list of strings")
+        out = []
+        for item in value:
+            item = clean_surrogates(item)
+            if not _visible(item):
+                raise FleetError(f"{name} items must be non-blank strings")
+            out.append(item)
+        return out
+
+    @staticmethod
+    def _criteria_list(value, name, key):
+        if value is None:
+            return []
+        if isinstance(value, (str, bytes, dict)) \
+                or not isinstance(value, (list, tuple)):
+            raise FleetError(f"{name} must be a list of objects")
+        out = []
+        for c in value:
+            if not isinstance(c, dict) \
+                    or not isinstance(c.get("text"), str) \
+                    or not _visible(clean_surrogates(c["text"])) \
+                    or not isinstance(c.get(key), str) \
+                    or not _visible(clean_surrogates(c[key])):
+                raise FleetError(
+                    f"each {name} entry needs text + {key} as non-blank strings")
+            out.append({"text": clean_surrogates(c["text"]),
+                        key: clean_surrogates(c[key])})
+        return out
+
+    @staticmethod
+    def _instruction_obj(value):
+        if value is None:
+            return Instruction()
+        if isinstance(value, Instruction):
+            instr = value
+        elif isinstance(value, dict):
+            value = {clean_surrogates(k): v for k, v in value.items()}
+            extra = set(value) - {"text", "kind", "source"}
+            if extra:
+                raise FleetError(f"instruction has unknown fields {sorted(extra)}")
+            instr = Instruction(**{k: value[k] for k in
+                                   ("text", "kind", "source") if k in value})
+        else:
+            raise FleetError("instruction must be an object {text, kind, source}")
+        for f in ("text", "kind", "source"):
+            if not isinstance(getattr(instr, f), str):
+                raise FleetError(f"instruction.{f} must be a string")
+        return instr
+
+    @staticmethod
+    def _validate_six_field(instruction, deliverables, acceptance_criteria, non_goals):
+        """Six-field gate at creation: if any field is given, all are
+        required and each must be machine-checkable in shape. Returns
+        the normalized (instruction, deliverables, criteria, non_goals);
+        bad shapes raise FleetError, never TypeError/silent mangling."""
+        instruction = Board._instruction_obj(instruction)
+        deliverables = Board._str_list(deliverables, "deliverables")
+        acceptance_criteria = Board._criteria_list(
+            acceptance_criteria, "acceptance_criteria", "check")
+        non_goals = Board._criteria_list(non_goals, "non_goals", "judge")
+        given = [_visible(instruction.text), bool(deliverables),
+                 bool(acceptance_criteria), bool(non_goals)]
+        if not any(given):
+            return instruction, deliverables, acceptance_criteria, non_goals
+        if not all(given):
+            raise FleetError("six-field card needs instruction, deliverables, "
+                             "acceptance_criteria and non_goals together")
+        if instruction.kind not in ("original", "relay"):
+            raise FleetError("instruction.kind must be original or relay")
+        if not _visible(instruction.source):
+            raise FleetError("instruction.source must be non-blank")
+        if instruction.kind == "original" and instruction.source not in ("user", "owner"):
+            raise FleetError("original instruction must come from the user; "
+                             "a member paraphrase is kind=relay with its source")
+        if instruction.kind == "relay" and instruction.source in ("user", "owner"):
+            raise FleetError("relay instruction must name the member it came from")
+        return instruction, deliverables, acceptance_criteria, non_goals
+
+    @staticmethod
+    def _six_field_blocker(t):
+        """F3 fail-closed: a card carrying any six-field content must
+        carry all of it, well-shaped. Stored-shape poisoning that
+        decode coerces away (instruction blanked, deliverables /
+        criteria dropped to []) leaves a partial card; gates must not
+        pass it on the strength of a conclusion bound to evidence that
+        no longer exists. A legacy all-empty card returns None."""
+        instr = t.instruction
+        text = instr.text if isinstance(getattr(instr, "text", None), str) else ""
+        kind = instr.kind if isinstance(getattr(instr, "kind", None), str) else ""
+        source = instr.source if isinstance(getattr(instr, "source", None), str) else ""
+        def str_list_ok(v):
+            return isinstance(v, (list, tuple)) and bool(v) and all(
+                _visible(x) for x in v)
+        def criteria_ok(v, key):
+            return isinstance(v, (list, tuple)) and bool(v) and all(
+                isinstance(c, dict) and isinstance(c.get("text"), str)
+                and _visible(c["text"]) and isinstance(c.get(key), str)
+                and _visible(c[key]) for c in v)
+        instr_ok = _visible(text) and (
+            (kind == "original" and source in (USER_ROLE, OWNER_ROLE))
+            or (kind == "relay" and _visible(source)
+                and source not in (USER_ROLE, OWNER_ROLE)))
+        parts = [instr_ok, str_list_ok(t.deliverables),
+                 criteria_ok(t.acceptance_criteria, "check"),
+                 criteria_ok(t.non_goals, "judge")]
+        present = [_visible(text), bool(t.deliverables),
+                   bool(t.acceptance_criteria), bool(t.non_goals)]
+        partial = getattr(t, "six_field_partial", False)
+        if not any(present):
+            # F3r: total wipe. A card that once carried six-field
+            # content (six_field_seen, or amendment markers) but now
+            # reads all-empty lost its evidence to decode coercion /
+            # destruction; a surviving conclusion must not pass gates.
+            # A true legacy card (never seen, v1, no change log) keeps
+            # current behavior.
+            if getattr(t, "six_field_seen", False) \
+                    or getattr(t, "change_log", None) \
+                    or getattr(t, "instruction_version", 1) > 1:
+                return ("six-field card wiped (all six fields empty but "
+                        "the card carried six-field content); restore "
+                        "the six fields and re-review")
+            if partial:
+                return ("six-field card incomplete/partial (blank or "
+                        "malformed gate-list entry dropped at decode); "
+                        "restore the six fields and re-review")
+            return None  # legacy card: no six-field content at all
+        if all(parts) and not partial:
+            return None
+        missing = [name for name, ok in zip(
+            ("instruction", "deliverables", "acceptance_criteria",
+             "non_goals"), parts) if not ok]
+        if partial and not missing:
+            missing = ["blank/malformed gate-list entry"]
+        return ("six-field card incomplete/partial (missing or malformed: "
+                + ", ".join(missing)
+                + "); restore the six fields and re-review")
+
     def add_task(self, task_id, title, depends_on=(), parent=None, status=TaskStatus.OPEN,
-                 dispatcher=None, reviewer=None, assignee=None, acceptance=()) -> Task:
+                 dispatcher=None, reviewer=None, assignee=None, acceptance=(),
+                 instruction=None, deliverables=(), acceptance_criteria=(),
+                 non_goals=(), priority=0, blocking_release=False,
+                 unresolved=()) -> Task:
         with self._lock:
+            task_id = clean_surrogates(task_id)
+            title = clean_surrogates(title)
             if task_id in self.tasks:
                 raise FleetError(f"{task_id} exists")
             status = TaskStatus(status)
@@ -146,23 +331,60 @@ class Board:
                 status = TaskStatus.PENDING_HANDOFF
             if status == TaskStatus.PENDING_HANDOFF and not assignee:
                 raise FleetError("pending_handoff （待接手） needs a designated assignee")
-            t = Task(task_id, title, list(depends_on), status=status, parent=parent,
+            if not isinstance(task_id, str) or not task_id.strip() \
+                    or not isinstance(title, str) or not title.strip():
+                raise FleetError("task_id and title must be non-blank strings")
+            if isinstance(priority, bool) or not isinstance(priority, int) \
+                    or not -100 <= priority <= 100:
+                raise FleetError("priority must be an int in [-100, 100]")
+            if not isinstance(blocking_release, bool):
+                raise FleetError("blocking_release must be a bool")
+            explicit_instruction = instruction is not None
+            (instruction, deliverables, acceptance_criteria,
+             non_goals) = self._validate_six_field(
+                instruction, deliverables, acceptance_criteria, non_goals)
+            if explicit_instruction and not _visible(instruction.text):
+                # Whitespace-only instruction is a bad shape, not a
+                # legacy card (B3).
+                raise FleetError("instruction.text must be non-blank")
+            t = Task(task_id, title, self._str_list(depends_on, "depends_on"),
+                     status=status, parent=parent,
                      dispatcher=self._norm(dispatcher) if dispatcher else None,
                      reviewer=reviewer,
-                     assignee=assignee)
+                     assignee=assignee, instruction=instruction,
+                     deliverables=deliverables,
+                     acceptance_criteria=acceptance_criteria,
+                     non_goals=non_goals,
+                     priority=priority, blocking_release=blocking_release,
+                     unresolved=self._str_list(unresolved, "unresolved"),
+                     six_field_seen=_visible(instruction.text))
             if acceptance:
-                t.snapshot.acceptance = list(acceptance)
+                t.snapshot.acceptance = self._str_list(acceptance, "acceptance")
             self.tasks[task_id] = t
             return t
 
     def claimable(self):
         with self._lock:
-            return [t for t in self.tasks.values()
-                    if t.status == TaskStatus.OPEN and all(self._dep_done(d) for d in t.depends_on)]
+            return sorted(
+                (t for t in self.tasks.values()
+                 if t.status == TaskStatus.OPEN and not t.unresolved
+                 and all(self._dep_done(d) for d in t.depends_on)),
+                key=lambda t: (-t.priority, t.id))
+
+    def _release_blocker(self, t):
+        """堵版: an unfinished blocking-release card of higher priority
+        blocks claiming lower-priority cards (coordinator dispatches by
+        堵版, not pure first-come)."""
+        for o in self.tasks.values():
+            if o.id != t.id and o.blocking_release and o.priority > t.priority \
+                    and o.status not in (TaskStatus.DONE, TaskStatus.VOID):
+                return o
+        return None
 
     # ---------- 2. claim + lease ----------
     def claim(self, task_id, role, lease: Optional[timedelta] = None,
-              expected_version: Optional[int] = None) -> str:
+              expected_version: Optional[int] = None, restatement="",
+              instruction_version: Optional[int] = None) -> str:
         with self._lock:
             role = self._norm(role)
             t = self._task(task_id)
@@ -183,6 +405,17 @@ class Board:
             missing = [d for d in t.depends_on if not self._dep_done(d)]
             if missing:
                 raise FleetError(f"{task_id} has unfinished deps {missing}")
+            if t.unresolved:
+                raise FleetError(f"{task_id} has unresolved items {t.unresolved}; "
+                                 "resolve or give a default before claiming")
+            blocker = self._release_blocker(t)
+            if blocker is not None:
+                raise FleetError(f"{task_id} blocked by 堵版 card {blocker.id} "
+                                 f"(priority {blocker.priority} > {t.priority})")
+            if instruction_version is not None \
+                    and instruction_version != t.instruction_version:
+                raise FleetError(f"{task_id} instruction is v{t.instruction_version}, "
+                                 f"claimer read v{instruction_version}; re-read the card")
             lease = LEASE_DEFAULT if lease is None else lease
             if lease <= timedelta(0):
                 raise FleetError("lease must be positive")
@@ -193,6 +426,8 @@ class Board:
             t.attempts.append(Attempt(aid, role, now))
             t.status, t.holder, t.current_attempt = TaskStatus.CLAIMED, role, aid
             t.assignee = None
+            t.claimed_instruction_version = t.instruction_version
+            t.restatement = restatement or ""
             t.lease_length, t.lease_expires = lease, now + lease
             self._event(t, role, "claim", aid)
             self._set_status(role, AgentStatus.WORKING, aid, t.lease_expires, "claimed")
@@ -242,6 +477,7 @@ class Board:
             now = self.clock()
             return [r for r, hb in self.status_table.items()
                     if hb.status in (AgentStatus.WORKING, AgentStatus.BLOCKED)
+                    and hb.at is not None
                     and now - hb.at > HEARTBEAT_MAX_GAP]
 
     def sweep(self, actor="sweeper") -> dict:
@@ -270,11 +506,14 @@ class Board:
             return {"lost": lost, "defaulted": defaulted}
 
     # ---------- delivery / review ----------
-    def deliver(self, attempt_id, role, output_ref) -> bool:
+    def deliver(self, attempt_id, role, output_ref, head="") -> bool:
         """True: task moved to review. False: stale attempt, kept as reference only.
         B1: a wrong-role delivery on the live, current attempt is rejected,
         not marked stale; only attempts that are no longer current take the
         stale path, and an already-expired attempt keeps its EXPIRED status."""
+        attempt_id = clean_surrogates(attempt_id)
+        output_ref = clean_surrogates(output_ref)
+        head = clean_surrogates(head)
         with self._lock:
             role = self._norm(role)
             t, a = self._attempt(attempt_id)
@@ -287,15 +526,27 @@ class Board:
                 t.reference_outputs.append(f"{attempt_id}: {output_ref}")
                 self._event(t, role, "deliver", attempt_id, "stale: reference only")
                 return False
+            if t.unresolved:
+                raise FleetError(f"{t.id} has unresolved items {t.unresolved}; "
+                                 "cannot deliver until resolved")
+            if t.claimed_instruction_version is not None \
+                    and t.claimed_instruction_version != t.instruction_version:
+                raise FleetError(f"{t.id} instruction changed to v{t.instruction_version} "
+                                 f"since claim (v{t.claimed_instruction_version}); "
+                                 "re-read and re-claim before delivering")
             a.status, a.ended_at = AttemptStatus.DELIVERED, self.clock()
+            t.conclusion = Conclusion(t.instruction_version, head or output_ref,
+                                      "delivered", role)
             t.status, t.lease_expires = TaskStatus.IN_REVIEW, None
             t.reference_outputs.append(f"{attempt_id}: {output_ref}")
             self._event(t, role, "deliver", attempt_id, output_ref)
             self._set_status(role, AgentStatus.DONE, attempt_id, None, "delivered")
             return True
 
-    def review(self, task_id, reviewer, accept: bool, note="") -> None:
+    def review(self, task_id, reviewer, accept: bool, note="", head=None,
+               instruction_version=None) -> None:
         with self._lock:
+            head = clean_surrogates(head)
             t = self._task(task_id)
             if t.status != TaskStatus.IN_REVIEW:
                 raise FleetError(f"{task_id} is not in review")
@@ -306,13 +557,156 @@ class Board:
                 raise FleetError(
                     f"only the dispatcher ({t.dispatcher}) or reviewer ({t.reviewer}) "
                     f"may complete {task_id}; {reviewer} may not")
+            if accept and t.unresolved:
+                raise FleetError(f"{task_id} has unresolved items {t.unresolved}; "
+                                 "cannot accept")
+            if accept:
+                partial = self._six_field_blocker(t)
+                if partial:
+                    raise FleetError(f"{task_id} {partial}; cannot accept")
+            if accept and t.conclusion is not None:
+                c = t.conclusion
+                if c.stale or c.instruction_version != t.instruction_version:
+                    raise FleetError(f"{task_id} conclusion is stale (bound to instruction "
+                                     f"v{c.instruction_version}, card is v{t.instruction_version}); "
+                                     "re-review against the current instruction")
+                if head is not None and c.head != head:
+                    raise FleetError(f"{task_id} conclusion bound to head {c.head}, "
+                                     f"not {head}; re-review the new head")
+                if instruction_version is not None \
+                        and instruction_version != t.instruction_version:
+                    raise FleetError(f"{task_id} instruction is v{t.instruction_version}, "
+                                     f"reviewer read v{instruction_version}")
             ref = t.current_attempt or t.id
             if accept:
+                if t.conclusion is not None:
+                    t.conclusion.verdict, t.conclusion.by = "accepted", reviewer
                 t.status = TaskStatus.DONE
                 self._event(t, reviewer, "accept_done", ref, note)
             else:
+                if t.conclusion is not None:
+                    t.conclusion.verdict, t.conclusion.by = "returned", reviewer
                 self._event(t, reviewer, "return_for_changes", ref, note)
                 self._reopen(t)
+
+    # ---------- six-field amendment / merge gate ----------
+    def amend_instruction(self, task_id, role, change, impact, instruction=None,
+                          deliverables=None, acceptance_criteria=None,
+                          non_goals=None, unresolved=None,
+                          principal_kind=None) -> Task:
+        """Instruction change: appended to change_log with impact scope,
+        instruction_version bumps, prior conclusion goes stale.
+
+        Guard (B2/F1): only the dispatcher, the reviewer, or the
+        tenant/owner principal may amend; the current holder (executor)
+        never may, so it cannot clear its own unresolved items or
+        rewrite the criteria it is judged by. Owner authority comes
+        from the principal kind, not the role string: an agent
+        principal (principal_kind="agent") named "user"/"owner" is
+        just an agent. principal_kind=None keeps the direct-Board
+        convention that role user/owner is the owner principal (the
+        Hub wiring always passes the auth kind). DONE/VOID cards are
+        terminal. Only the owner principal may set kind=original — an
+        agent amendment naming the owner's words is a relay."""
+        with self._lock:
+            change = clean_surrogates(change)
+            impact = clean_surrogates(impact)
+            t = self._task(task_id)
+            role = self._norm(role)
+            if t.status in (TaskStatus.DONE, TaskStatus.VOID):
+                raise FleetError(
+                    f"{task_id} is {t.status.value}; terminal cards cannot be amended")
+            if role == t.holder and role is not None:
+                raise FleetError(
+                    f"{role} holds {task_id}; the executor may not amend its own card")
+            is_owner = role in (USER_ROLE, OWNER_ROLE) \
+                and principal_kind != "agent"
+            allowed = {self._norm(t.dispatcher), self._norm(t.reviewer)} - {None}
+            # An agent principal may still amend as dispatcher/reviewer
+            # under its own id, but a principal-token id never matches
+            # a dispatcher/reviewer recorded for the owner principal.
+            if principal_kind == "agent" and role in (USER_ROLE, OWNER_ROLE):
+                allowed -= {USER_ROLE, OWNER_ROLE}
+            if not is_owner and role not in allowed:
+                raise FleetError(
+                    f"only the dispatcher ({t.dispatcher}), reviewer ({t.reviewer}) "
+                    f"or the owner may amend {task_id}; {role} may not")
+            if not isinstance(change, str) or not change.strip() \
+                    or not isinstance(impact, str) or not impact.strip():
+                raise FleetError("amendment needs change + impact （影响范围）")
+            new_instr = t.instruction
+            if instruction is not None:
+                new_instr = self._instruction_obj(instruction)
+                if not _visible(new_instr.text):
+                    raise FleetError("amended instruction text must be non-blank")
+                if new_instr.kind == "original" and not is_owner:
+                    raise FleetError(
+                        "only the owner may set an original instruction; "
+                        "an agent amendment is kind=relay with its source")
+            (new_instr, new_deliverables, new_criteria,
+             new_non_goals) = self._validate_six_field(
+                new_instr,
+                t.deliverables if deliverables is None else deliverables,
+                t.acceptance_criteria if acceptance_criteria is None else acceptance_criteria,
+                t.non_goals if non_goals is None else non_goals)
+            new_unresolved = (t.unresolved if unresolved is None
+                              else self._str_list(unresolved, "unresolved"))
+            if _visible(new_instr.text):
+                t.six_field_seen = True
+            t.instruction = new_instr
+            t.deliverables = new_deliverables
+            t.acceptance_criteria = new_criteria
+            t.non_goals = new_non_goals
+            t.unresolved = new_unresolved
+            t.instruction_version += 1
+            if t.conclusion is not None:
+                t.conclusion.stale = True
+            t.change_log.append({
+                "at": self.clock().isoformat(timespec="minutes"),
+                "by": self._norm(role), "change": change, "impact": impact,
+                "instruction_version": t.instruction_version})
+            self._event(t, role, "escalate", t.id,
+                        f"instruction amended to v{t.instruction_version}: {change}")
+            return t
+
+    def merge_gate(self, task_id, head, instruction_version=None) -> dict:
+        """Machine gate before merge: the card must be DONE with an
+        accepted conclusion binding the exact head + current
+        instruction version, no unresolved items. Delivered-but-not-
+        accepted and returned-for-changes are never ok (B1)."""
+        head = clean_surrogates(head)
+        with self._lock:
+            t = self._task(task_id)
+            blockers = []
+            if t.status != TaskStatus.DONE:
+                blockers.append(
+                    f"status is {t.status.value}, not done (not accepted)")
+            if t.unresolved:
+                blockers.append(f"unresolved: {t.unresolved}")
+            partial = self._six_field_blocker(t)
+            if partial:
+                blockers.append(partial)
+            c = t.conclusion
+            if c is None:
+                blockers.append("no conclusion bound yet (deliver first)")
+            else:
+                if c.verdict != "accepted":
+                    blockers.append(
+                        f"conclusion verdict is {c.verdict or 'none'}, not accepted")
+                if c.stale:
+                    blockers.append("conclusion stale after instruction amendment")
+                if c.instruction_version != t.instruction_version:
+                    blockers.append(f"conclusion bound to instruction "
+                                    f"v{c.instruction_version}, card v{t.instruction_version}")
+                if c.head != head:
+                    blockers.append(f"conclusion bound to head {c.head}, merge head {head}")
+            if instruction_version is not None \
+                    and instruction_version != t.instruction_version:
+                blockers.append(f"merge instruction v{instruction_version}, "
+                                f"card v{t.instruction_version}")
+            return {"task_id": t.id, "ok": not blockers, "blockers": blockers,
+                    "instruction_version": t.instruction_version,
+                    "conclusion_head": c.head if c else None}
 
     # ---------- handoff / suspend / void / generic transition ----------
     def handoff(self, task_id, role, to, snapshot_fields=None, note="") -> Task:
@@ -392,6 +786,11 @@ class Board:
             if t.status != TaskStatus.SUSPENDED:
                 self.check_transition(t, TaskStatus.OPEN)  # raises with the table
                 raise FleetError(f"{task_id} is {t.status.value}, not suspended （挂起）")
+            # S-F3: mirror suspend's guard; an unrelated agent must not
+            # resurrect a dispatcher-suspended card.
+            if role not in {self._norm(t.dispatcher), self._norm(t.reviewer)} \
+                    and not (t.dispatcher is None and t.reviewer is None):
+                raise FleetError(f"only dispatcher/reviewer may resume {task_id}")
             t.status = TaskStatus.OPEN
             self._event(t, role, "resume", t.id)
             return t
@@ -489,8 +888,9 @@ class Board:
     # ---------- 4. blocked handling ----------
     def record_failure(self, attempt_id, role, method, why) -> dict:
         with self._lock:
+            why = clean_surrogates(why)
             t = self._require_current(attempt_id, role)
-            m = method.strip().lower()
+            m = clean_surrogates(method).strip().lower()
             # Circuit breaker is enforced here, not advisory: a banned
             # method may not be tried again, so it stops counting.
             self.check_method(t.id, m)
@@ -508,6 +908,7 @@ class Board:
             return {"method_failures": n, "breaker_tripped": tripped, "banned": list(t.banned_methods)}
 
     def check_method(self, task_id, method) -> None:
+        method = clean_surrogates(method)
         if method.strip().lower() in self._task(task_id).banned_methods:
             raise FleetError(f"method [{method}] is banned on {task_id} by circuit breaker; switch route")
 
@@ -590,6 +991,9 @@ class Board:
 
     def resolve_question(self, qid, option, resolver_role, _default=False):
         with self._lock:
+            qid = clean_surrogates(qid)
+            option = clean_surrogates(option)
+            resolver_role = clean_surrogates(resolver_role)
             q = self.questions.get(qid)
             if q is None:
                 raise FleetError(f"unknown question {qid}")
@@ -646,6 +1050,9 @@ class Board:
     def decide_action(self, card_id, who, confirm: bool, reason="") -> None:
         with self._lock:
             from .constants import USER_ROLE
+            card_id = clean_surrogates(card_id)
+            who = clean_surrogates(who)
+            reason = clean_surrogates(reason)
             c = self.cards.get(card_id)
             if c is None:
                 raise FleetError(f"unknown action card {card_id}")
@@ -674,6 +1081,8 @@ class Board:
         """Call right before executing any irreversible/spend/overreach tool.
         Raises unless the exact action's card is confirmed; one use only."""
         with self._lock:
+            card_id = clean_surrogates(card_id)
+            action = clean_surrogates(action)
             c = self.cards.get(card_id)
             if not c or c.action != action:
                 raise FleetError("no action card for this exact action")
@@ -716,5 +1125,22 @@ def render_task_card(t: Task) -> str:
              for a in t.attempts] or ["  -"]
     if t.banned_methods:
         head.append(f"Banned methods: {', '.join(t.banned_methods)}")
+    if t.instruction.text:
+        head += [f"Instruction (v{t.instruction_version}, {t.instruction.kind} "
+                 f"from {t.instruction.source}): {t.instruction.text}",
+                 f"Priority: {t.priority}  Blocking-release （堵版）: {t.blocking_release}",
+                 "Deliverables: " + "; ".join(t.deliverables),
+                 "Acceptance (check): " + "; ".join(
+                     f"{c.get('text')} [{c.get('check')}]" for c in t.acceptance_criteria),
+                 "Non-goals (judge): " + "; ".join(
+                     f"{n.get('text')} [{n.get('judge')}]" for n in t.non_goals)]
+        if t.unresolved:
+            head.append("Unresolved: " + "; ".join(t.unresolved))
+        if t.conclusion:
+            head.append(f"Conclusion: {t.conclusion.verdict} bound to instruction "
+                        f"v{t.conclusion.instruction_version} head {t.conclusion.head}"
+                        + (" STALE" if t.conclusion.stale else ""))
+        head += [f"Change v{c['instruction_version']} by {c['by']}: {c['change']} "
+                 f"(impact: {c['impact']})" for c in t.change_log]
     return "\n".join(head + ["", render_snapshot(t.snapshot), "", "## Events (append-only)"]
                      + [e.line() for e in t.events])

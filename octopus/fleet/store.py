@@ -16,7 +16,8 @@ import tempfile
 from datetime import datetime, timezone
 
 from .models import (AgentStatus, TaskStatus, migrate_task_status, AttemptStatus, ActionKind, CardStatus,
-                     Attempt, Snapshot, Event, Task, Heartbeat, Question, ActionCard)
+                     Attempt, Snapshot, Event, Task, Heartbeat, Question, ActionCard, Instruction, Conclusion,
+                     clean_surrogates, clean_surrogates_deep)
 
 _KEYS = ("tasks", "status_table", "questions", "cards", "_q_seq", "_a_seq")
 _FORMAT = "octopus-fleet-v1"
@@ -27,7 +28,12 @@ def _dt(v):
 
 
 def _parse_dt(v):
-    return datetime.fromisoformat(v) if v else None
+    if not isinstance(v, str) or not v:
+        return None
+    try:
+        return datetime.fromisoformat(v)
+    except ValueError:
+        return None
 
 
 def _td(v):
@@ -35,8 +41,137 @@ def _td(v):
 
 
 def _parse_td(v):
+    # F2r: Infinity/NaN/huge lease_length must degrade, not crash load
+    # (OverflowError/ValueError out of timedelta). Leases are declared
+    # <=4h; a year is a generous stored-shape ceiling.
     from datetime import timedelta
-    return timedelta(seconds=v) if v is not None else None
+    if isinstance(v, bool) or not isinstance(v, (int, float)):
+        return None
+    if v != v or v in (float("inf"), float("-inf")) \
+            or not 0 <= v <= 366 * 24 * 3600:
+        return None
+    return timedelta(seconds=v)
+
+
+# --- decode coercion (B3): stored shapes are revalidated on load; a
+# poisoned field degrades to a safe default instead of crashing the
+# whole board (claimable sort, task_view, amend += 1). ---
+def _safe_int(v, default=0, lo=None, hi=None):
+    if isinstance(v, bool):
+        return default
+    if isinstance(v, float):
+        if v != v or v in (float("inf"), float("-inf")) or not v.is_integer():
+            return default
+        v = int(v)
+    if not isinstance(v, int):
+        return default
+    if lo is not None and v < lo:
+        return default
+    if hi is not None and v > hi:
+        return default
+    return v
+
+
+def _safe_str(v, default=""):
+    # F5r: a lone surrogate in stored state must degrade on decode,
+    # not survive to crash every later save/encode.
+    return clean_surrogates(v) if isinstance(v, str) else default
+
+
+def _safe_opt_str(v):
+    return clean_surrogates(v) if isinstance(v, str) and v else None
+
+
+def _safe_str_list(v):
+    if not isinstance(v, (list, tuple)):
+        return []
+    return [clean_surrogates(x) for x in v
+            if isinstance(x, str) and x.strip()]
+
+
+def _safe_criteria(v, key):
+    if not isinstance(v, (list, tuple)):
+        return []
+    out = []
+    for c in v:
+        if isinstance(c, dict) and isinstance(c.get("text"), str) \
+                and c["text"].strip() and isinstance(c.get(key), str) \
+                and c[key].strip():
+            out.append({"text": clean_surrogates(c["text"]),
+                        key: clean_surrogates(c[key])})
+    return out
+
+
+def _gate_list_partial(d):
+    """F3-residual: True when a stored gate list carries a blank or
+    malformed entry that decode would silently drop -- ["PR", ""]
+    used to decode to ["PR"] and pass merge_gate. The dropped entry
+    is a partial wipe; _six_field_blocker closes the gate on this
+    flag while decode shapes stay exactly as before."""
+    for name in ("deliverables", "unresolved"):
+        v = d.get(name)
+        if isinstance(v, (list, tuple)) and any(
+                not isinstance(x, str) or not x.strip()
+                or not clean_surrogates(x).strip("\ufffd \t\r\n")
+                for x in v):
+            return True
+    for name, key in (("acceptance_criteria", "check"),
+                      ("non_goals", "judge")):
+        v = d.get(name)
+        if isinstance(v, (list, tuple)) and any(
+                not isinstance(c, dict)
+                or not isinstance(c.get("text"), str)
+                or not c["text"].strip()
+                or not isinstance(c.get(key), str)
+                or not c[key].strip() for c in v):
+            return True
+    return False
+
+
+def _safe_instruction(v):
+    if not isinstance(v, dict):
+        return Instruction()
+    instr = Instruction(text=_safe_str(v.get("text")),
+                        kind=_safe_str(v.get("kind"), "original"),
+                        source=_safe_str(v.get("source"), "user"))
+    # A stored shape that breaks the original/relay source rules is
+    # not trusted as the owner's words: blank it (the card then reads
+    # as partial and amend/merge gates stay closed until fixed).
+    if instr.kind not in ("original", "relay") \
+            or (instr.kind == "original"
+                and instr.source not in ("user", "owner")) \
+            or (instr.kind == "relay"
+                and instr.source in ("", "user", "owner")):
+        return Instruction()
+    return instr
+
+
+def _safe_conclusion(v):
+    if not isinstance(v, dict):
+        return None
+    verdict = _safe_str(v.get("verdict"))
+    return Conclusion(
+        instruction_version=_safe_int(v.get("instruction_version"), 0, lo=0),
+        head=_safe_str(v.get("head")),
+        verdict=verdict if verdict in ("delivered", "accepted", "returned") else "",
+        by=_safe_str(v.get("by")),
+        stale=v.get("stale") is True)
+
+
+def _safe_change_log(v):
+    # render_task_card indexes c["instruction_version"]/["by"]/["change"]/
+    # ["impact"]; a stored entry missing keys must not poison rendering.
+    if not isinstance(v, (list, tuple)):
+        return []
+    return [{"at": _safe_str(c.get("at")), "by": _safe_str(c.get("by")),
+             "change": _safe_str(c.get("change")),
+             "impact": _safe_str(c.get("impact")),
+             "instruction_version": _safe_int(c.get("instruction_version"), 1, lo=1)}
+            for c in v if isinstance(c, dict)]
+
+
+def _safe_dt(v):
+    return _parse_dt(v) or datetime.now(timezone.utc)
 
 
 def _enc_snapshot(s):
@@ -48,11 +183,19 @@ def _enc_snapshot(s):
 
 
 def _dec_snapshot(d):
-    return Snapshot(goal=d["goal"], acceptance=d["acceptance"], done=d["done"],
-                    failed=d["failed"], decisions=d["decisions"], blocker=d["blocker"],
-                    next_steps=d["next_steps"], cautions=d["cautions"],
-                    updated_at=_parse_dt(d["updated_at"]), updated_by=d["updated_by"],
-                    attempt_id=d["attempt_id"])
+    if not isinstance(d, dict):
+        d = {}
+    return Snapshot(goal=_safe_str(d.get("goal")),
+                    acceptance=_safe_str_list(d.get("acceptance")),
+                    done=_safe_str_list(d.get("done")),
+                    failed=_safe_str_list(d.get("failed")),
+                    decisions=_safe_str_list(d.get("decisions")),
+                    blocker=_safe_str(d.get("blocker"), "none"),
+                    next_steps=_safe_str_list(d.get("next_steps")),
+                    cautions=_safe_str_list(d.get("cautions")),
+                    updated_at=_parse_dt(d.get("updated_at")),
+                    updated_by=_safe_str(d.get("updated_by")),
+                    attempt_id=_safe_str(d.get("attempt_id")))
 
 
 def _enc_task(t):
@@ -70,33 +213,121 @@ def _enc_task(t):
             "method_failures": t.method_failures, "banned_methods": t.banned_methods,
             "reference_outputs": t.reference_outputs, "parent": t.parent,
             "dispatcher": t.dispatcher, "reviewer": t.reviewer,
-            "assignee": t.assignee, "version": t.version}
+            "assignee": t.assignee, "version": t.version,
+            "instruction": {"text": t.instruction.text, "kind": t.instruction.kind,
+                            "source": t.instruction.source},
+            "deliverables": t.deliverables,
+            "acceptance_criteria": t.acceptance_criteria,
+            "non_goals": t.non_goals, "change_log": t.change_log,
+            "instruction_version": t.instruction_version,
+            "priority": t.priority, "blocking_release": t.blocking_release,
+            "unresolved": t.unresolved,
+            "conclusion": ({"instruction_version": t.conclusion.instruction_version,
+                            "head": t.conclusion.head, "verdict": t.conclusion.verdict,
+                            "by": t.conclusion.by, "stale": t.conclusion.stale}
+                           if t.conclusion else None),
+            "claimed_instruction_version": t.claimed_instruction_version,
+            "restatement": t.restatement,
+            "six_field_seen": bool(getattr(t, "six_field_seen", False)),
+            "six_field_partial": bool(getattr(t, "six_field_partial", False))}
+
+
+def _raw_six_present(d):
+    def carries(v):
+        if isinstance(v, str):
+            return bool(v.strip())
+        if isinstance(v, (list, tuple)):
+            return len(v) > 0
+        if isinstance(v, dict):
+            return any(carries(x) for x in v.values())
+        return v is not None
+    instr = d.get("instruction")
+    # Encoded legacy instruction is {text:"",kind:original,source:user};
+    # only its text counts as content. A non-dict instruction (poisoned
+    # string) counts when non-blank.
+    instr_present = carries(instr.get("text")) if isinstance(instr, dict) \
+        else carries(instr)
+    return instr_present or any(
+        carries(d.get(k)) for k in
+        ("deliverables", "acceptance_criteria", "non_goals"))
 
 
 def _dec_task(d):
-    t = Task(d["id"], d["title"], list(d.get("depends_on", [])),
-             status=migrate_task_status(d["status"]),
-             holder=d.get("holder"), current_attempt=d.get("current_attempt"),
+    if not isinstance(d, dict):
+        d = {}
+    try:
+        status = migrate_task_status(d.get("status", "open"))
+    except ValueError:
+        status = TaskStatus.OPEN
+    claimed_v = d.get("claimed_instruction_version")
+    t = Task(_safe_str(d.get("id")), _safe_str(d.get("title")),
+             _safe_str_list(d.get("depends_on")),
+             status=status,
+             holder=_safe_opt_str(d.get("holder")),
+             current_attempt=_safe_opt_str(d.get("current_attempt")),
              lease_expires=_parse_dt(d.get("lease_expires")),
              lease_length=_parse_td(d.get("lease_length")),
-             snapshot=_dec_snapshot(d["snapshot"]),
-             events=[Event(_parse_dt(e["at"]), e["role"], e["verb"], e["ref"], e.get("detail", ""))
-                     for e in d.get("events", [])],
-             method_failures=dict(d.get("method_failures", {})),
-             banned_methods=list(d.get("banned_methods", [])),
-             reference_outputs=list(d.get("reference_outputs", [])),
-             parent=d.get("parent"), dispatcher=d.get("dispatcher"),
-             reviewer=d.get("reviewer"), assignee=d.get("assignee"),
-             version=d.get("version", 0))
-    t.attempts = [Attempt(a["id"], a["role"], _parse_dt(a["started_at"]),
-                          status=AttemptStatus(a["status"]),
-                          ended_at=_parse_dt(a["ended_at"]), note=a["note"])
-                  for a in d["attempts"]]
+             snapshot=_dec_snapshot(d.get("snapshot")),
+             events=[Event(_safe_dt(e.get("at")), _safe_str(e.get("role")),
+                           _safe_str(e.get("verb")), _safe_str(e.get("ref")),
+                           _safe_str(e.get("detail")))
+                     for e in d.get("events", []) if isinstance(e, dict)]
+             if isinstance(d.get("events"), (list, tuple)) else [],
+             method_failures=({k: _safe_int(v, 0, lo=0)
+                               for k, v in d["method_failures"].items()
+                               if isinstance(k, str)}
+                              if isinstance(d.get("method_failures"), dict) else {}),
+             banned_methods=_safe_str_list(d.get("banned_methods")),
+             reference_outputs=_safe_str_list(d.get("reference_outputs")),
+             parent=_safe_opt_str(d.get("parent")),
+             dispatcher=_safe_opt_str(d.get("dispatcher")),
+             reviewer=_safe_opt_str(d.get("reviewer")),
+             assignee=_safe_opt_str(d.get("assignee")),
+             version=_safe_int(d.get("version"), 0, lo=0),
+             instruction=_safe_instruction(d.get("instruction")),
+             deliverables=_safe_str_list(d.get("deliverables")),
+             acceptance_criteria=_safe_criteria(d.get("acceptance_criteria"), "check"),
+             non_goals=_safe_criteria(d.get("non_goals"), "judge"),
+             change_log=_safe_change_log(d.get("change_log")),
+             instruction_version=_safe_int(d.get("instruction_version"), 1, lo=1),
+             priority=_safe_int(d.get("priority"), 0, lo=-100, hi=100),
+             blocking_release=d.get("blocking_release") is True,
+             unresolved=_safe_str_list(d.get("unresolved")),
+             conclusion=_safe_conclusion(d.get("conclusion")),
+             claimed_instruction_version=(
+                 _safe_int(claimed_v, None, lo=1) if claimed_v is not None else None),
+             restatement=_safe_str(d.get("restatement")),
+             # F3r: seen if flagged, or raw stored fields carried any
+             # content (pre-flag cards; poisoned shapes included) even
+             # when decode coercion dropped it all.
+             six_field_seen=d.get("six_field_seen") is True
+             or _raw_six_present(d),
+             six_field_partial=d.get("six_field_partial") is True
+             or _gate_list_partial(d))
+    attempts = d.get("attempts")
+    t.attempts = []
+    if isinstance(attempts, (list, tuple)):
+        for a in attempts:
+            if not isinstance(a, dict):
+                continue
+            try:
+                a_status = AttemptStatus(a.get("status", "active"))
+            except ValueError:
+                a_status = AttemptStatus.FAILED
+            t.attempts.append(Attempt(
+                _safe_str(a.get("id")), _safe_str(a.get("role")),
+                _safe_dt(a.get("started_at")), status=a_status,
+                ended_at=_parse_dt(a.get("ended_at")),
+                note=_safe_str(a.get("note"))))
     return t
 
 
 def _enc_board(board):
-    return {
+    # F5r encode guard: whatever reached the board (direct attribute
+    # or list mutation included), the encoded doc -- FileStore file,
+    # sqlite state_json, JSON views built from it -- is always
+    # UTF-8-encodable. No source can freeze persistence.
+    return clean_surrogates_deep({
         "tasks": {k: _enc_task(v) for k, v in board.tasks.items()},
         "status_table": {k: {"role": v.role, "status": v.status.value,
                              "attempt_id": v.attempt_id, "at": _dt(v.at),
@@ -119,29 +350,138 @@ def _enc_board(board):
                       "reason": v.reason}
                   for k, v in board.cards.items()},
         "_q_seq": board._q_seq, "_a_seq": board._a_seq,
-    }
+    })
+
+
+def _dec_heartbeat(key, v):
+    # F2: a poisoned status row degrades to idle, never crashes load.
+    if not isinstance(v, dict) or not isinstance(key, str):
+        return None
+    role = _safe_str(v.get("role")) or key
+    if not role.strip():
+        return None
+    try:
+        status = AgentStatus(v.get("status"))
+    except ValueError:
+        status = AgentStatus.IDLE
+    return Heartbeat(role, status, _safe_opt_str(v.get("attempt_id")),
+                     # S-F1: garbage at degrades to now, never None
+                     # (overdue_heartbeats subtracts it).
+                     _safe_dt(v.get("at")),
+                     _parse_dt(v.get("lease_expires")),
+                     _safe_str(v.get("progress")))
+
+
+def _dec_question(key, v):
+    # F2: malformed entries are quarantined (skipped); a stored
+    # resolution/default that is not one of the options is dropped so
+    # poison cannot unblock a dependency or pre-answer a question.
+    if not isinstance(v, dict) or not isinstance(key, str):
+        return None
+    qid = _safe_str(v.get("id")) or key
+    attempt_id = _safe_str(v.get("attempt_id"))
+    text = _safe_str(v.get("text"))
+    resolver = _safe_str(v.get("resolver"))
+    options = v.get("options")
+    if not qid.strip() or not attempt_id.strip() or not text.strip() \
+            or not resolver.strip() or not isinstance(options, dict):
+        return None
+    options = {k: val for k, val in options.items()
+               if isinstance(k, str) and k and isinstance(val, str)}
+    if len(options) < 2:
+        return None
+    # F2r: type-guard before membership; unhashable poison (list/dict)
+    # in a membership test raises TypeError and downs the whole load.
+    default_option = v.get("default_option")
+    if not isinstance(default_option, str) or default_option not in options \
+            or v.get("reversible") is not True:
+        default_option = None
+    resolution = v.get("resolution")
+    if not isinstance(resolution, str) or resolution not in options:
+        resolution = None
+    return Question(qid, attempt_id, _safe_str(v.get("raised_by")), text,
+                    options, _safe_str(v.get("recommendation")), resolver,
+                    v.get("reversible") is True, default_option,
+                    _parse_dt(v.get("default_at")) if default_option else None,
+                    raised_at=_parse_dt(v.get("raised_at")),
+                    switched_to=_safe_opt_str(v.get("switched_to")),
+                    resolution=resolution,
+                    resolved_by=_safe_opt_str(v.get("resolved_by"))
+                    if resolution else None)
+
+
+def _dec_card(key, v):
+    # F2: malformed entries are quarantined; an unknown status fails
+    # closed to rejected, never pending/confirmed, so poison cannot
+    # mint an executable action card.
+    if not isinstance(v, dict) or not isinstance(key, str):
+        return None
+    cid = _safe_str(v.get("id")) or key
+    attempt_id = _safe_str(v.get("attempt_id"))
+    proposed_by = _safe_str(v.get("proposed_by"))
+    action = _safe_str(v.get("action"))
+    confirmer = _safe_str(v.get("confirmer"))
+    try:
+        kind = ActionKind(v.get("kind"))
+    except ValueError:
+        return None
+    if not cid.strip() or not attempt_id.strip() \
+            or not proposed_by.strip() or not action.strip() \
+            or not confirmer.strip():
+        return None
+    try:
+        status = CardStatus(v.get("status"))
+    except ValueError:
+        status = CardStatus.REJECTED
+    return ActionCard(cid, attempt_id, proposed_by, action, kind,
+                      _safe_str(v.get("impact")),
+                      _safe_str(v.get("if_not_done")),
+                      _safe_str(v.get("rollback")), confirmer,
+                      status=status,
+                      decided_by=_safe_opt_str(v.get("decided_by")),
+                      decided_at=_parse_dt(v.get("decided_at")),
+                      reason=_safe_str(v.get("reason")))
+
+
+def _seq_floor(ids, prefix):
+    # F2r: ASCII digits only, length-capped. str.isdigit() accepts
+    # non-ASCII digits int() rejects, and oversize digit strings hit
+    # int()'s conversion cap; both crashed load.
+    floor = 0
+    for i in ids:
+        if isinstance(i, str) and i.startswith(prefix):
+            suffix = i[len(prefix):]
+            if suffix and len(suffix) <= 18 \
+                    and all("0" <= ch <= "9" for ch in suffix):
+                floor = max(floor, int(suffix))
+    return floor
 
 
 def _dec_board(board, d):
-    board.tasks = {k: _dec_task(v) for k, v in d["tasks"].items()}
-    board.status_table = {k: Heartbeat(v["role"], AgentStatus(v["status"]),
-                                       v["attempt_id"], _parse_dt(v["at"]),
-                                       _parse_dt(v["lease_expires"]), v["progress"])
-                          for k, v in d["status_table"].items()}
-    board.questions = {k: Question(v["id"], v["attempt_id"], v["raised_by"], v["text"],
-                                   dict(v["options"]), v["recommendation"], v["resolver"],
-                                   v["reversible"], v["default_option"],
-                                   _parse_dt(v["default_at"]), raised_at=_parse_dt(v["raised_at"]),
-                                   switched_to=v["switched_to"], resolution=v["resolution"],
-                                   resolved_by=v["resolved_by"])
-                       for k, v in d["questions"].items()}
-    board.cards = {k: ActionCard(v["id"], v["attempt_id"], v["proposed_by"], v["action"],
-                                 ActionKind(v["kind"]), v["impact"], v["if_not_done"],
-                                 v["rollback"], v["confirmer"],
-                                 status=CardStatus(v["status"]), decided_by=v["decided_by"],
-                                 decided_at=_parse_dt(v["decided_at"]), reason=v["reason"])
-                   for k, v in d["cards"].items()}
-    board._q_seq, board._a_seq = d["_q_seq"], d["_a_seq"]
+    if not isinstance(d, dict):
+        d = {}
+    # F5r: clean the entire stored doc up front, dict keys included,
+    # so no field decode path can reintroduce a lone surrogate.
+    d = clean_surrogates_deep(d)
+    def section(name):
+        v = d.get(name)
+        return v if isinstance(v, dict) else {}
+
+    board.tasks = {k: _dec_task(v) for k, v in section("tasks").items()
+                   if isinstance(k, str)}
+    board.status_table = {hb.role: hb
+                          for k, v in section("status_table").items()
+                          if (hb := _dec_heartbeat(k, v)) is not None}
+    board.questions = {q.id: q for k, v in section("questions").items()
+                       if (q := _dec_question(k, v)) is not None}
+    board.cards = {c.id: c for k, v in section("cards").items()
+                   if (c := _dec_card(k, v)) is not None}
+    # A poisoned/low seq must not reissue an existing Q/A id and
+    # overwrite the stored entry.
+    board._q_seq = max(_safe_int(d.get("_q_seq"), 0, lo=0),
+                       _seq_floor(board.questions, "Q-"))
+    board._a_seq = max(_safe_int(d.get("_a_seq"), 0, lo=0),
+                       _seq_floor(board.cards, "A-"))
 
 
 class FileStore:
@@ -174,7 +514,11 @@ class FileStore:
         d = os.path.dirname(os.path.abspath(self.path))
         os.makedirs(d, exist_ok=True)
         doc = {"format": _FORMAT, "state": _enc_board(board)}
-        payload = json.dumps(doc, ensure_ascii=False, sort_keys=True).encode("utf-8")
+        # errors="replace" is the last-resort guard behind
+        # _enc_board's deep clean: save must never raise
+        # UnicodeEncodeError and freeze the board (F5r).
+        payload = json.dumps(doc, ensure_ascii=False,
+                             sort_keys=True).encode("utf-8", "replace")
         fd, tmp = tempfile.mkstemp(dir=d, prefix=".fleet-", suffix=".tmp")
         try:
             with os.fdopen(fd, "wb") as f:

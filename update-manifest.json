@@ -1,7 +1,7 @@
 {
-  "notes": "0.1.85: i18n zh/en switch, native-agent honesty labels, hub upgrade backup gate, SSE cursor + installer sentinel, password eye, board members. In-program upgrade available.",
-  "version": "0.1.85",
-  "windows_sha256": "16b5551a23c25e6a060c1bbb61924d66379204509728f65eb94d7ee851b07e52",
-  "windows_size_mb": 43.0,
-  "windows_url": "https://github.com/zixwei/Octopus/releases/download/v0.1.85/octopus-setup-0.1.85.exe"
+  "notes": "0.1.87: approvals pagination and counts to stop page lag (#349). In-program upgrade available.",
+  "version": "0.1.87",
+  "windows_sha256": "e5432d83799b6eeb4b3fc5b9665dce09b3ff7fc22c676083bcacbbfe3c49786f",
+  "windows_size_mb": 43.5,
+  "windows_url": "https://github.com/zixwei/Octopus/releases/download/v0.1.87/octopus-setup-0.1.87.exe"
 }

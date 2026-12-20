@@ -19,12 +19,11 @@ from app import api_adapter as adapter_service
 from app import budgets as budget_service
 from app.mentions import expand_all, has_all_mention, is_all_alias
 from app import observability as audit
-from app import mcp_policy
 from app import orchestration as orchestrator
-from app import policy_gate
 from app import storage as db
 from app import wake_notify
 from app.identity import require_api_key
+from app.messaging import clean_surrogates, clean_surrogates_deep
 
 router = APIRouter(tags=["blackboard"])
 
@@ -111,13 +110,12 @@ def post_to_blackboard(
     project_id: str | None = None,
     mention_level: str = "urgent",
 ) -> dict:
-    # mention_level caps mention dispatch/wake/auto-invoke: "urgent"
-    # only for the owner or a granted CONFIRM approval; the policy
-    # gate passes "normal" for unapproved agent/MCP mention dispatch
-    # (downgrade variant, same effect as a normal dispatch).
-    clean_author = (author or "owner").strip()[:128] or "owner"
-    clean_content = (content or "").strip()
-    clean_project_id = (project_id or "").strip() or None
+    # mention_level caps mention dispatch/wake/auto-invoke. Internal
+    # communication is ALLOW (2026-12-19), so callers pass "urgent";
+    # "normal" remains only as an explicit caller choice.
+    clean_author = clean_surrogates(author or "owner").strip()[:128] or "owner"
+    clean_content = clean_surrogates(content or "").strip()
+    clean_project_id = clean_surrogates(project_id or "").strip() or None
     proj_members: set[str] | None = None
     proj_member_ids: list[str] | None = None
     if clean_project_id is not None:
@@ -137,13 +135,13 @@ def post_to_blackboard(
             status_code=400,
             detail=f"content exceeds maximum length of {MAX_CONTENT_LEN} characters",
         )
-    clean_title = (title or "").strip()
+    clean_title = clean_surrogates(title or "").strip()
     if len(clean_title) > MAX_TITLE_LEN:
         raise HTTPException(
             status_code=400,
             detail=f"title exceeds maximum length of {MAX_TITLE_LEN} characters",
         )
-    clean_kind = (kind or "fact").strip()
+    clean_kind = clean_surrogates(kind or "fact").strip()
     if clean_kind not in VALID_KINDS:
         raise HTTPException(
             status_code=400,
@@ -155,13 +153,13 @@ def post_to_blackboard(
             detail="only the owner may post kind='rule' blackboard entries",
         )
 
-    clean_task_id = (task_id or "").strip() or None
+    clean_task_id = clean_surrogates(task_id or "").strip() or None
     if clean_task_id is not None:
         ref_task = db.get_task(clean_task_id)
         if ref_task is None or ref_task.get("tenant_id") != tenant_id:
             raise HTTPException(status_code=404, detail="referenced task not found")
 
-    clean_idem = (client_idempotency_key or "").strip()[:128] or None
+    clean_idem = clean_surrogates(client_idempotency_key or "").strip()[:128] or None
     if clean_idem:
         existing = db.get_blackboard_by_idempotency_key(tenant_id, clean_idem)
         if existing is not None:
@@ -182,6 +180,7 @@ def post_to_blackboard(
 
     tenant_agents = db.list_agents(tenant_id=tenant_id)
     agents_by_id = {a["agent_id"]: a for a in tenant_agents}
+    mentions = clean_surrogates_deep(mentions) if mentions else mentions
     resolved_mentions = _extract_mentions(
         clean_content, mentions, agents_by_id,
         author=clean_author, member_ids=proj_member_ids,
@@ -544,73 +543,29 @@ def create_blackboard_post(
     auth=Depends(_require_api_or_bearer),
 ):
     author = auth.get("agent_id") or "owner"
-    # Policy tiers on the REST surface (agent credential only; the
-    # tenant/owner key is the human authority): a pinned rule is
-    # owner-only (service refuses agents before any approval exists),
-    # and mention-driven urgent dispatch needs a granted approval
-    # bound to the exact post payload, otherwise it downgrades to
-    # normal and returns the pending approval for the urgent variant.
-    mention_level = "urgent"
-    downgrade = None
-    consumed = None
+    # Owner decision 2026-12-19: internal agent communication never
+    # needs human approval, mention-driven urgent dispatch included
+    # (B1: the REST mention gate is deleted, matching MCP classify).
+    # Surviving governance: a kind='rule' post is owner-only, refused
+    # before any approval exists.
     if auth.get("agent_id") is not None and body.kind == "rule":
-        # Owner-only, refused before any approval is created/consumed.
         raise HTTPException(
             status_code=403,
             detail="only the owner may post kind='rule' blackboard entries")
-    if auth.get("agent_id") is not None and body.notify_mentioned:
-        args = {"content": body.content, "title": body.title,
-                "kind": body.kind, "pinned": body.pinned,
-                "mentions": body.mentions, "task_id": body.task_id or "",
-                "project_id": body.project_id or ""}
-        if mcp_policy.has_mentions(args, text_key="content"):
-            operation = "rest.post_blackboard"
-            target = mcp_policy.confirm_target("post_blackboard", args)
-            consumed, pending_id = policy_gate.try_consume_confirm(
-                tenant_id=auth["tenant_id"], requested_by=auth["agent_id"],
-                tool="post_blackboard", operation=operation, target=target,
-                reason=mcp_policy.confirm_reason("post_blackboard", args),
-                approval_id=body.approval_id)
-            if consumed is None:
-                mention_level = "normal"
-                downgrade = {
-                    "policy_downgraded_to": "normal",
-                    "approval_id": pending_id,
-                    "detail": "mention dispatch downgraded to normal; "
-                              "a human may grant this approval, then "
-                              "retry with approval_id and a new "
-                              "client_idempotency_key for urgent dispatch",
-                }
-    try:
-        result = post_to_blackboard(
-            auth["tenant_id"],
-            author=author,
-            title=body.title,
-            content=body.content,
-            kind=body.kind,
-            mentions=body.mentions,
-            pinned=body.pinned,
-            task_id=body.task_id,
-            notify_mentioned=body.notify_mentioned,
-            client_idempotency_key=body.client_idempotency_key,
-            project_id=body.project_id,
-            mention_level=mention_level,
-        )
-    except Exception:
-        policy_gate.burn_confirm(
-            tenant_id=auth["tenant_id"], tool="post_blackboard",
-            approval_id=consumed)
-        raise
-    if consumed and result.get("stored") is False:
-        # Duplicate client_idempotency_key: no new post, no dispatch,
-        # so the grant bought no effect; refund it for a retry with a
-        # new key instead of burning it silently.
-        policy_gate.refund_no_effect_confirm(
-            tenant_id=auth["tenant_id"], tool="post_blackboard",
-            approval_id=consumed)
-    if downgrade:
-        result = {**result, **downgrade}
-    return result
+    return post_to_blackboard(
+        auth["tenant_id"],
+        author=author,
+        title=body.title,
+        content=body.content,
+        kind=body.kind,
+        mentions=body.mentions,
+        pinned=body.pinned,
+        task_id=body.task_id,
+        notify_mentioned=body.notify_mentioned,
+        client_idempotency_key=body.client_idempotency_key,
+        project_id=body.project_id,
+        mention_level="urgent",
+    )
 
 
 @router.get("/blackboard")

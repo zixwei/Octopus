@@ -9,5 +9,12 @@ SNAPSHOT_MAX_LINES = 20
 QUESTION_DEFAULT_AFTER = timedelta(hours=24)  # reversible questions only
 LEAD_ROLE = "lead"
 USER_ROLE = "user"
+OWNER_ROLE = "owner"
+# Principal tokens name a kind of caller, never an agent: an agent whose
+# id equals one of these must not inherit that principal's authority
+# (F1). They are reserved at agent-id creation/redeem, and role_of
+# namespaces a legacy agent carrying one as "agent:<id>".
+PRINCIPAL_TOKENS = (USER_ROLE, OWNER_ROLE, LEAD_ROLE, "sweeper")
+RESERVED_AGENT_IDS = ("console", "orchestrator", "worker") + PRINCIPAL_TOKENS
 
 __all__ = [n for n in dir() if n.isupper()]

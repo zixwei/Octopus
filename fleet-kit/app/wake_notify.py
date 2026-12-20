@@ -69,7 +69,7 @@ import urllib.request
 from datetime import datetime, timezone
 from email.message import EmailMessage
 
-from app import config
+from app import config, delivery_wake
 from app import storage as db
 
 logger = logging.getLogger("agent_fleet_hub.wake")
@@ -580,6 +580,10 @@ def notify(tenant_id, agent_id, reason, *, task_id=None, group_chat_id=None,
                     batch = _batched.setdefault(key, _new_batch())
                     _merge_into(batch, reason, level, task_id, group_chat_id,
                                 sender_agent_id)
+                # Wake a hanging long-poll now: a batched-only wake
+                # has no delivery row, so nothing else notifies it
+                # and it would sit out the 5s fallback (B4).
+                delivery_wake.notify(tenant_id, agent_id)
                 return "batched"
         row = db.get_wake_channel(tenant_id, agent_id)
         if not row or not (row.get("webhook_url") or row.get("email")):
@@ -615,6 +619,7 @@ def notify(tenant_id, agent_id, reason, *, task_id=None, group_chat_id=None,
                             sender_agent_id)
         if downgraded:
             _record_downgrade(tenant_id, agent_id, reason, task_id)
+            delivery_wake.notify(tenant_id, agent_id)
             return "downgraded"
         _dispatch(key, wake)
         return "queued"
@@ -693,6 +698,7 @@ def _flush_one(key):
     if downgraded is not None:
         for reason, task_id, _group, _sender in downgraded:
             _record_downgrade(key[0], key[1], reason, task_id or None)
+        delivery_wake.notify(key[0], key[1])
         return
     _dispatch(key, pending)
 

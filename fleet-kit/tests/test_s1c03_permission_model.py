@@ -15,7 +15,7 @@ def fresh_db(tmp_path, monkeypatch):
     db_path = tmp_path / "s1c03.db"
     monkeypatch.setenv("AI_FLEET_DB", f"sqlite:///{db_path}")
     monkeypatch.setenv("AI_FLEET_TENANT_API_KEYS", json.dumps(hash_key_map({"tenant-key-a": "tenant-a", "tenant-key-b": "tenant-b"})))
-    monkeypatch.setenv("AI_FLEET_AGENT_API_KEYS", json.dumps(hash_key_map({"key-worker": {"agent_id": "worker", "tenant_id": "tenant-a"}})))
+    monkeypatch.setenv("AI_FLEET_AGENT_API_KEYS", json.dumps(hash_key_map({"key-worker": {"agent_id": "worker-a", "tenant_id": "tenant-a"}})))
     monkeypatch.setenv("AI_FLEET_OPERATOR_API_KEY", hash_key("operator-key"))
     import app.config as config
     config.DATABASE_PATH = str(db_path)
@@ -37,9 +37,9 @@ WRONG_KEY_HEADERS = {"X-API-Key": "no-such-key"}
 
 
 def _register_and_approve(client):
-    r = client.post("/agents", json={"agent_id": "worker", "name": "w", "endpoint": "http://w"}, headers=TENANT_HEADERS)
+    r = client.post("/agents", json={"agent_id": "worker-a", "name": "w", "endpoint": "http://w"}, headers=TENANT_HEADERS)
     assert r.status_code == 200, r.text
-    admit_agent(client, "tenant-key-a", "worker")
+    admit_agent(client, "tenant-key-a", "worker-a")
 
 
 def _agent_ids(resp):
@@ -51,29 +51,29 @@ def _agent_ids(resp):
 
 
 def test_tenant_can_create_agent(client):
-    r = client.post("/agents", json={"agent_id": "worker", "name": "w", "endpoint": "http://w"}, headers=TENANT_HEADERS)
+    r = client.post("/agents", json={"agent_id": "worker-a", "name": "w", "endpoint": "http://w"}, headers=TENANT_HEADERS)
     assert r.status_code == 200, r.text
-    assert "worker" in r.text
+    assert "worker-a" in r.text
 
 
 def test_tenant_can_approve_agent(client):
-    r = client.post("/agents", json={"agent_id": "worker", "name": "w", "endpoint": "http://w"}, headers=TENANT_HEADERS)
+    r = client.post("/agents", json={"agent_id": "worker-a", "name": "w", "endpoint": "http://w"}, headers=TENANT_HEADERS)
     assert r.status_code == 200, r.text
-    admit_agent(client, "tenant-key-a", "worker")
+    admit_agent(client, "tenant-key-a", "worker-a")
 
 
 def test_tenant_can_list_agents(client):
     _register_and_approve(client)
     r = client.get("/agents", headers=TENANT_HEADERS)
     assert r.status_code == 200, r.text
-    assert "worker" in _agent_ids(r)
+    assert "worker-a" in _agent_ids(r)
 
 
 def test_tenant_can_get_agent(client):
     _register_and_approve(client)
-    r = client.get("/agents/worker", headers=TENANT_HEADERS)
+    r = client.get("/agents/worker-a", headers=TENANT_HEADERS)
     assert r.status_code == 200, r.text
-    assert "worker" in r.text
+    assert "worker-a" in r.text
 
 
 def test_tenant_cannot_read_audit(client):
@@ -91,13 +91,13 @@ def test_agent_can_list_agents_only_own_tenant(client):
     r = client.get("/agents", headers=AGENT_HEADERS)
     assert r.status_code == 200, r.text
     ids = _agent_ids(r)
-    assert "worker" in ids
+    assert "worker-a" in ids
     assert "other" not in ids
 
 
 def test_agent_can_get_own_record(client):
     _register_and_approve(client)
-    r = client.get("/agents/worker", headers=AGENT_HEADERS)
+    r = client.get("/agents/worker-a", headers=AGENT_HEADERS)
     assert r.status_code == 200, r.text
 
 
@@ -109,13 +109,13 @@ def test_agent_cannot_create_agent(client):
 
 def test_agent_cannot_approve_agent(client):
     _register_and_approve(client)
-    r = client.post("/agents/worker/approve", headers=AGENT_HEADERS)
+    r = client.post("/agents/worker-a/approve", headers=AGENT_HEADERS)
     assert r.status_code == 403, r.text
 
 
 def test_agent_cannot_suspend_agent(client):
     _register_and_approve(client)
-    r = client.post("/agents/worker/suspend", headers=AGENT_HEADERS)
+    r = client.post("/agents/worker-a/suspend", headers=AGENT_HEADERS)
     assert r.status_code == 403, r.text
 
 
@@ -144,13 +144,13 @@ def test_operator_cannot_list_agents(client):
 
 
 def test_operator_cannot_create_agent(client):
-    r = client.post("/agents", json={"agent_id": "worker", "name": "w", "endpoint": "http://w"}, headers=OPERATOR_HEADERS)
+    r = client.post("/agents", json={"agent_id": "worker-a", "name": "w", "endpoint": "http://w"}, headers=OPERATOR_HEADERS)
     assert r.status_code == 401, r.text
 
 
 def test_operator_can_create_task(client):
     _register_and_approve(client)
-    r = client.post("/tasks", json={"agent_id": "worker", "title": "t"}, headers=OPERATOR_HEADERS)
+    r = client.post("/tasks", json={"agent_id": "worker-a", "title": "t"}, headers=OPERATOR_HEADERS)
     assert r.status_code == 200, r.text
     assert "task_id" in r.json()
 
@@ -161,7 +161,7 @@ def test_operator_can_create_task(client):
 def test_no_key_denied_on_agents_and_audit(client):
     r = client.get("/agents")
     assert r.status_code == 401, r.text
-    r = client.post("/agents", json={"agent_id": "worker", "name": "w", "endpoint": "http://w"})
+    r = client.post("/agents", json={"agent_id": "worker-a", "name": "w", "endpoint": "http://w"})
     assert r.status_code == 401, r.text
     r = client.get("/ops/audit")
     assert r.status_code == 401, r.text
@@ -174,7 +174,7 @@ def test_wrong_key_denied(client):
 
 def test_cross_tenant_agent_read_is_404(client):
     _register_and_approve(client)
-    r = client.get("/agents/worker", headers=OTHER_TENANT_HEADERS)
+    r = client.get("/agents/worker-a", headers=OTHER_TENANT_HEADERS)
     assert r.status_code == 404, r.text
 
 

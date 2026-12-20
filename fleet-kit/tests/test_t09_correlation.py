@@ -26,7 +26,7 @@ from app.identity.keyhash import hash_key_map
 TENANT_KEYS = {"key-a": "tenant-a", "key-b": "tenant-b"}
 AGENT_KEYS = {
     "key-orch": {"agent_id": "orch", "tenant_id": "tenant-a"},
-    "key-worker": {"agent_id": "worker", "tenant_id": "tenant-a"},
+    "key-worker": {"agent_id": "worker-a", "tenant_id": "tenant-a"},
     "key-ghost": {"agent_id": "ghost", "tenant_id": "tenant-a"},
 }
 ADMIN = {"X-API-Key": "key-a"}
@@ -55,7 +55,7 @@ def client():
     from app.main import app
 
     c = TestClient(app)
-    for agent_id in ("orch", "worker"):
+    for agent_id in ("orch", "worker-a"):
         r = c.post(
             "/agents",
             json={"agent_id": agent_id, "name": agent_id, "endpoint": f"http://{agent_id}"},
@@ -68,11 +68,11 @@ def client():
 
 def _round_trip(client):
     """orch -> worker assign, receipt, worker -> orch reply, receipt, done."""
-    task = client.post("/tasks", json={"agent_id": "worker", "title": "t09"}, headers=ORCH).json()
+    task = client.post("/tasks", json={"agent_id": "worker-a", "title": "t09"}, headers=ORCH).json()
     tid = task["task_id"]
     m1 = client.post(
         f"/tasks/{tid}/messages",
-        json={"sender_agent_id": "orch", "recipient_agent_id": "worker",
+        json={"sender_agent_id": "orch", "recipient_agent_id": "worker-a",
               "event_type": "task.assign", "payload": {}},
         headers=ORCH,
     ).json()["message"]
@@ -80,7 +80,7 @@ def _round_trip(client):
     assert client.post(f"/tasks/{tid}/status", json={"status": "working"}, headers=WORKER).status_code == 200
     m2 = client.post(
         f"/tasks/{tid}/messages",
-        json={"sender_agent_id": "worker", "recipient_agent_id": "orch",
+        json={"sender_agent_id": "worker-a", "recipient_agent_id": "orch",
               "event_type": "task.result", "payload": {"result": "ok"},
               "correlation_id": m1["message_id"]},
         headers=WORKER,
@@ -138,7 +138,7 @@ def test_audit_records_acting_agent_and_message_ids(client, fresh_db):
         assert e["detail"]["trace_id"] == task["trace_id"]
     receipts = _entries(fresh_db, action="message.receipt", target=tid)
     assert {(e["detail"]["message_id"], e["detail"]["principal"]["agent_id"]) for e in receipts} == {
-        (m1["message_id"], "worker"), (m2["message_id"], "orch")
+        (m1["message_id"], "worker-a"), (m2["message_id"], "orch")
     }
     statuses = [(e["detail"]["from"], e["detail"]["to"]) for e in _entries(fresh_db, action="task.status", target=tid)]
     assert statuses == [("submitted", "working"), ("working", "completed")]
@@ -149,7 +149,7 @@ def test_audit_records_acting_agent_and_message_ids(client, fresh_db):
 
 
 def test_duplicate_points_at_original_message(client, fresh_db):
-    task = client.post("/tasks", json={"agent_id": "worker", "title": "dup"}, headers=ORCH).json()
+    task = client.post("/tasks", json={"agent_id": "worker-a", "title": "dup"}, headers=ORCH).json()
     body = {"sender_agent_id": "orch", "event_type": "note", "payload": {}, "idempotency_key": "k1"}
     first = client.post(f"/tasks/{task['task_id']}/messages", json=body, headers=ORCH).json()
     again = client.post(f"/tasks/{task['task_id']}/messages", json=body, headers=ORCH).json()
@@ -161,7 +161,7 @@ def test_duplicate_points_at_original_message(client, fresh_db):
 
 
 def test_caller_trace_id_is_propagated_and_validated(client):
-    task = client.post("/tasks", json={"agent_id": "worker", "title": "trace"}, headers=ORCH).json()
+    task = client.post("/tasks", json={"agent_id": "worker-a", "title": "trace"}, headers=ORCH).json()
     url = f"/tasks/{task['task_id']}/messages"
     r = client.post(url, json={"sender_agent_id": "orch", "event_type": "note", "payload": {},
                                "trace_id": "4bf92f3577b34da6a3ce929d0e0e4736"}, headers=ORCH)
@@ -177,10 +177,10 @@ def test_caller_trace_id_is_propagated_and_validated(client):
 
 def test_unaudited_message_is_reported(client):
     """A message written around the API (no audit entry) is not attributed."""
-    task = client.post("/tasks", json={"agent_id": "worker", "title": "gap"}, headers=ORCH).json()
+    task = client.post("/tasks", json={"agent_id": "worker-a", "title": "gap"}, headers=ORCH).json()
     from app.messaging.bus import bus
 
-    rogue = bus.send(tenant_id="tenant-a", sender_agent_id="orch", recipient_agent_id="worker",
+    rogue = bus.send(tenant_id="tenant-a", sender_agent_id="orch", recipient_agent_id="worker-a",
                      task_id=task["task_id"], event_type="note", payload={}, trace_id=task["trace_id"])
     corr = client.get(f"/tasks/{task['task_id']}/correlation", headers=ADMIN).json()
     assert corr["ok"] is False
@@ -189,7 +189,7 @@ def test_unaudited_message_is_reported(client):
 
 
 def test_status_changed_around_the_api_is_reported(client):
-    task = client.post("/tasks", json={"agent_id": "worker", "title": "status"}, headers=ORCH).json()
+    task = client.post("/tasks", json={"agent_id": "worker-a", "title": "status"}, headers=ORCH).json()
     from app import orchestration
 
     orchestration.set_status(task["task_id"], "cancelled")  # no audit entry
@@ -199,7 +199,7 @@ def test_status_changed_around_the_api_is_reported(client):
 
 
 def test_denied_requests_are_audited(client, fresh_db):
-    task = client.post("/tasks", json={"agent_id": "worker", "title": "deny"}, headers=ORCH).json()
+    task = client.post("/tasks", json={"agent_id": "worker-a", "title": "deny"}, headers=ORCH).json()
     tid = task["task_id"]
     # 404: another tenant probes the task. Filed under the prober's tenant.
     assert client.get(f"/tasks/{tid}", headers=ADMIN_B).status_code == 404
@@ -256,8 +256,8 @@ def test_old_database_is_migrated(tmp_path, monkeypatch):
         event_id TEXT NOT NULL, task_id TEXT NOT NULL, tenant_id TEXT NOT NULL,
         sender_agent_id TEXT NOT NULL, recipient_agent_id TEXT NOT NULL, event_type TEXT NOT NULL,
         payload TEXT NOT NULL, created_at TEXT NOT NULL);
-    INSERT INTO tasks VALUES ('t-old', 'tenant-a', 'worker', 'old', 'submitted', 'n', 'n');
-    INSERT INTO messages VALUES ('k', 'm-old', 'e', 't-old', 'tenant-a', 'orch', 'worker', 'note', '{}', 'n');
+    INSERT INTO tasks VALUES ('t-old', 'tenant-a', 'worker-a', 'old', 'submitted', 'n', 'n');
+    INSERT INTO messages VALUES ('k', 'm-old', 'e', 't-old', 'tenant-a', 'orch', 'worker-a', 'note', '{}', 'n');
     """)
     conn.commit()
     conn.close()

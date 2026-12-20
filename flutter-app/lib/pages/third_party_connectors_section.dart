@@ -180,7 +180,7 @@ class _ThirdPartyConnectorsSectionState
         Text(tr('第三方连接'), style: Theme.of(context).textTheme.titleSmall),
         const SizedBox(height: 4),
         Text(
-          tr('连上后 agent 可以用这些服务干活。密钥只存在这台电脑的安全存储里, 不会发给 Hub。'),
+          tr('连上后 agent 可以用这些服务干活。密钥加密存入云端 Hub 密钥库, 本机只作缓存。'),
           style: Theme.of(context).textTheme.bodySmall
               ?.copyWith(color: Theme.of(context).colorScheme.onSurfaceVariant),
         ),
@@ -215,14 +215,14 @@ class _ThirdPartyConnectorsSectionState
             children: <Widget>[
               Expanded(
                 child: Text(
-                  tr('自定义连接器'),
+                  tr('自定义工具'),
                   style: Theme.of(context).textTheme.titleSmall,
                 ),
               ),
               OutlinedButton.icon(
                 onPressed: _addCustom,
                 icon: const Icon(Icons.add, size: 18),
-                label: Text(tr('新建自定义连接器')),
+                label: Text(tr('新建自定义工具')),
               ),
             ],
           ),
@@ -236,7 +236,7 @@ class _ThirdPartyConnectorsSectionState
           const SizedBox(height: 12),
           if (_custom.isEmpty)
             Text(
-              tr('还没有自定义连接器'),
+              tr('还没有自定义工具'),
               style: Theme.of(context).textTheme.bodySmall?.copyWith(
                 color: Theme.of(context).colorScheme.onSurfaceVariant,
               ),
@@ -331,7 +331,7 @@ class _ThirdPartyConnectorsSectionState
       description: custom.description,
       authKind: ThirdPartyAuthKind.apiKey,
       keyHint: tr('密钥 / 令牌'),
-      keyHelp: trf('粘贴 {0} 的密钥。密钥只存在这台电脑的安全存储里, 不会发给 Hub。', <Object?>[custom.name]),
+      keyHelp: trf('粘贴 {0} 的密钥。密钥加密存入云端 Hub 密钥库, 本机只作缓存。', <Object?>[custom.name]),
     );
   }
 
@@ -356,7 +356,7 @@ class _ThirdPartyConnectorsSectionState
       builder: (BuildContext dialogContext) {
         return AlertDialog(
           title: Text(trf('删除 {0}', <Object?>[custom.name])),
-          content: Text(tr('删除后这个自定义连接器和存在这台电脑上的密钥都会删掉。')),
+          content: Text(tr('删除后这个自定义工具和存在这台电脑上的密钥都会删掉。')),
           actions: <Widget>[
             TextButton(
               onPressed: () => Navigator.of(dialogContext).pop(false),
@@ -392,6 +392,11 @@ class _ThirdPartyCard extends StatelessWidget {
   String get _statusLabel {
     if (connection.comingSoon) return tr('即将支持');
     if (!connection.connected) return tr('未连接');
+    if (connection.accounts.every(
+      (ThirdPartyAccount a) => a.cloudDegraded,
+    )) {
+      return tr('云端降级');
+    }
     return connection.accounts.length > 1
         ? trf('已连接 {0} 个账号', <Object?>[connection.accounts.length])
         : tr('已连接');
@@ -521,7 +526,11 @@ class _AccountRow extends StatelessWidget {
           const SizedBox(width: 10),
           Expanded(
             child: Text(
-              label,
+              account.cloudPendingSync
+                  ? '$label · ${tr('待同步')}'
+                  : account.cloudDegraded
+                      ? '$label · ${tr('云端降级')}'
+                      : label,
               style: Theme.of(context).textTheme.bodyMedium,
               overflow: TextOverflow.ellipsis,
             ),
@@ -728,7 +737,7 @@ class _CustomCard extends StatelessWidget {
       if (custom.description.isNotEmpty) custom.description,
       if (custom.baseUrl.isNotEmpty) custom.baseUrl,
     ];
-    return parts.isEmpty ? tr('自定义连接器') : parts.join(' · ');
+    return parts.isEmpty ? tr('自定义工具') : parts.join(' · ');
   }
 
   String get _statusLabel {
@@ -891,7 +900,7 @@ class _CustomConnectorDialogState extends State<_CustomConnectorDialog> {
   @override
   Widget build(BuildContext context) {
     return AlertDialog(
-      title: Text(tr('新建自定义连接器')),
+      title: Text(tr('新建自定义工具')),
       content: SizedBox(
         width: 440,
         child: Form(
@@ -932,7 +941,7 @@ class _CustomConnectorDialogState extends State<_CustomConnectorDialog> {
                   decoration: InputDecoration(labelText: tr('名称')),
                   validator: (String? value) =>
                       (value == null || value.trim().isEmpty)
-                      ? tr('请先填连接器名称')
+                      ? tr('请先填工具名称')
                       : null,
                 ),
                 const SizedBox(height: 12),

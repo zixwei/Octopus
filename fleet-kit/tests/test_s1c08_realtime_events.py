@@ -26,7 +26,7 @@ tests/test_s1c03_permission_model.py 相同）：
   但多一个 "receipt" 键；payload 已解析为 JSON。
   只比较 sender / recipient / event_type / payload 字段。
 - 陷阱 3：conftest 的 autouse _default_p11_allowlists 已预先允许
-  tenant-a 以 "worker" 等身份代发；本文件不含拒绝路径测试，
+  tenant-a 以 "worker-a" 等身份代发；本文件不含拒绝路径测试，
   故无需覆盖 AI_FLEET_TENANT_SEND_AS。
 - 陷阱 4：GET /tasks/{id}/correlation 返回的是汇总字典，
   不是消息列表；当客户端传入自己的 trace_id 时，

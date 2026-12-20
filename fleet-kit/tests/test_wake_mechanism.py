@@ -96,11 +96,19 @@ def client():
 
     c = TestClient(app)
     for agent_id in ("console", "g1", "g2", "g3"):
-        r = c.post("/agents", json={"agent_id": agent_id,
-                                    "name": agent_id.upper(),
-                                    "endpoint": f"http://{agent_id}"},
-                   headers=ADMIN)
-        assert r.status_code == 200, r.text
+        if agent_id == "console":
+            # Reserved system sender: seeded directly (F1r).
+            from app.messaging import now_iso
+
+            storage.insert_agent(agent_id, "tenant-a", agent_id,
+                                 f"http://{agent_id}", [],
+                                 "Pending", now_iso())
+        else:
+            r = c.post("/agents", json={"agent_id": agent_id,
+                                        "name": agent_id.upper(),
+                                        "endpoint": f"http://{agent_id}"},
+                       headers=ADMIN)
+            assert r.status_code == 200, r.text
         admit_agent(c, "key-a", agent_id, account_ref=f"wake-{agent_id}")
     return c
 
@@ -304,17 +312,9 @@ def test_isolated_wake_single_id_no_merge_no_scan(client, receiver):
     _put(client, "g1", {"webhook_url": receiver.url,
                         "webhook_secret": "s3cret-value"})
     # Self-dispatch normally sends no wake; create the test task as g1.
-    # Agent urgent dispatch is CONFIRM tier: grant, then retry.
+    # Agent urgent dispatch is ALLOW without approval (2026-12-19).
     r = client.post("/tasks", json={"agent_id": "g1", "title": "iso",
                                     "level": "urgent"},
-                    headers=KEYS["g1"])
-    assert r.status_code == 403, r.text
-    approval_id = r.json()["detail"]["approval_id"]
-    assert client.post(f"/approvals/{approval_id}/approve",
-                       headers=ADMIN, json={}).status_code == 200
-    r = client.post("/tasks", json={"agent_id": "g1", "title": "iso",
-                                    "level": "urgent",
-                                    "approval_id": approval_id},
                     headers=KEYS["g1"])
     assert r.status_code == 200, r.text
     task_id = r.json()["task_id"]

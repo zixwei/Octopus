@@ -7,6 +7,7 @@ these tables.
 """
 import json
 
+from app.messaging import loads_stored_json
 from app.storage import connect
 
 
@@ -46,9 +47,9 @@ def get_oauth_client(client_id):
     if row is None:
         return None
     out = dict(row)
-    out["redirect_uris"] = json.loads(out.pop("redirect_uris_json"))
-    out["grant_types"] = json.loads(out.pop("grant_types_json"))
-    out["response_types"] = json.loads(out.pop("response_types_json"))
+    out["redirect_uris"] = loads_stored_json(out.pop("redirect_uris_json"), [], str)
+    out["grant_types"] = loads_stored_json(out.pop("grant_types_json"), [], str)
+    out["response_types"] = loads_stored_json(out.pop("response_types_json"), [], str)
     return out
 
 
@@ -349,6 +350,6 @@ def list_codex_events(tenant_id, run_id, limit=200):
     out = []
     for row in rows:
         item = dict(row)
-        item["payload"] = json.loads(item.pop("payload_json") or "{}")
+        item["payload"] = loads_stored_json(item.pop("payload_json"), {})
         out.append(item)
     return out

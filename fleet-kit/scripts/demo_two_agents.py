@@ -106,7 +106,7 @@ def main() -> None:
     code, health = req("GET", "/health", TENANT_KEY)
     must(code == 200 and health.get("status") == "ok", f"health {code} {health}")
 
-    for agent_id, name in (("orchestrator", "Orchestrator"), ("worker", "Worker")):
+    for agent_id, name in (("orchestrator-a", "Orchestrator"), ("worker-a", "Worker")):
         code, _ = req(
             "POST",
             "/agents",
@@ -130,9 +130,9 @@ def main() -> None:
         "POST",
         "/tasks",
         AGENT_A_KEY,
-        {"agent_id": "worker", "title": "fleet-kit demo: summarize ok"},
+        {"agent_id": "worker-a", "title": "fleet-kit demo: summarize ok"},
     )
-    must(code == 200 and task.get("created_by_agent_id") == "orchestrator", f"create_task {task}")
+    must(code == 200 and task.get("created_by_agent_id") == "orchestrator-a", f"create_task {task}")
     task_id = task["task_id"]
     print(f"task_id={task_id}")
 
@@ -141,8 +141,8 @@ def main() -> None:
         f"/tasks/{task_id}/messages",
         AGENT_A_KEY,
         {
-            "sender_agent_id": "orchestrator",
-            "recipient_agent_id": "worker",
+            "sender_agent_id": "orchestrator-a",
+            "recipient_agent_id": "worker-a",
             "event_type": "task.assign",
             "payload": {"instruction": "reply with result ok"},
         },
@@ -155,8 +155,8 @@ def main() -> None:
 
     # Client retry with a stable idempotency_key: the second POST is a no-op.
     retry_body = {
-        "sender_agent_id": "orchestrator",
-        "recipient_agent_id": "worker",
+        "sender_agent_id": "orchestrator-a",
+        "recipient_agent_id": "worker-a",
         "event_type": "task.note",
         "payload": {"note": "retry-safe"},
         "idempotency_key": f"{task_id}:note:1",
@@ -190,8 +190,8 @@ def main() -> None:
         f"/tasks/{task_id}/messages",
         AGENT_B_KEY,
         {
-            "sender_agent_id": "worker",
-            "recipient_agent_id": "orchestrator",
+            "sender_agent_id": "worker-a",
+            "recipient_agent_id": "orchestrator-a",
             "event_type": "task.result",
             "payload": {"result": "ok"},
             "correlation_id": message_id,
@@ -249,8 +249,8 @@ def main() -> None:
         json.dumps(
             {
                 "demo": "fleet-kit-1.0",
-                "orchestrator_agent_id": "orchestrator",
-                "worker_agent_id": "worker",
+                "orchestrator_agent_id": "orchestrator-a",
+                "worker_agent_id": "worker-a",
                 "task_id": task_id,
                 "status": "completed",
                 "protocol": "fleet",

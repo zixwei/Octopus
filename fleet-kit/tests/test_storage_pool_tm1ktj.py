@@ -23,6 +23,28 @@ def db_path(tmp_path):
     config.DATABASE_PATH = old
 
 
+def _assert_in_use_drains(timeout=10.0):
+    """in_use must reach 0, but not necessarily instantly.
+
+    In the full suite the hub job-runner daemon (started by earlier
+    TestClient tests) polls job_queue.claim_next every second,
+    borrowing config.DATABASE_PATH -- which the db_path fixture
+    redirects to this tmp pool. Its brief borrow can make in_use
+    transiently 1 at assert time (CI 2026-12-19, PR #333 head
+    80793e6: destroyed_total correct, in_use 1). A real leak keeps
+    in_use >= 1 forever and still fails here; a background borrow
+    drains between polls.
+    """
+    deadline = time.monotonic() + timeout
+    while True:
+        in_use = pool.pool_stats()["pools"][0]["in_use"]
+        if in_use == 0:
+            return
+        if time.monotonic() >= deadline:
+            raise AssertionError(f"in_use stuck at {in_use} (leak?)")
+        time.sleep(0.05)
+
+
 def _fd_count():
     try:
         return len(os.listdir("/proc/self/fd"))
@@ -37,7 +59,7 @@ def test_borrow_return_reuses_and_bounds_fds(db_path):
             conn.execute("INSERT INTO t VALUES (?)", (i,))
     stats = pool.pool_stats()["pools"][0]
     assert stats["total"] <= pool.pool_stats()["size"]
-    assert stats["in_use"] == 0
+    _assert_in_use_drains()
     if before is not None:
         assert _fd_count() <= before + pool.pool_stats()["size"] + 4
     with pool.connect(db_path) as conn:
@@ -73,13 +95,15 @@ def test_concurrent_borrowers_no_open_failures(db_path):
     assert not any(t.is_alive() for t in threads)
     assert errors == []
     stats = pool.pool_stats()["pools"][0]
-    assert stats["in_use"] == 0
+    _assert_in_use_drains()
     assert stats["total"] <= 8
 
 
 def test_backpressure_timeout_and_queue_full(db_path):
-    pool._reset_for_tests(size=2, wait_seconds=0.3, queue_max=1)
-    held = [pool.connect(db_path), pool.connect(db_path)]
+    # size=1: nested borrows now share one connection (2026-12-19
+    # hemostasis), so one held borrow exhausts a 1-connection pool.
+    pool._reset_for_tests(size=1, wait_seconds=0.3, queue_max=1)
+    held = [pool.connect(db_path)]
     waiter_errors = []
 
     def waiter():
@@ -111,7 +135,7 @@ def test_backpressure_timeout_and_queue_full(db_path):
     stats = pool.pool_stats()["pools"][0]
     assert stats["queue_full_total"] >= 1
     assert stats["exhausted_total"] >= 1
-    assert stats["in_use"] == 0
+    _assert_in_use_drains()
 
 
 def test_fifo_waiter_order(db_path):
@@ -143,7 +167,7 @@ def test_exception_rolls_back_and_returns(db_path):
             raise RuntimeError("boom")
     with pool.connect(db_path) as conn:
         assert conn.execute("SELECT count(*) FROM t").fetchone()[0] == 0
-    assert pool.pool_stats()["pools"][0]["in_use"] == 0
+    _assert_in_use_drains()
 
 
 def test_returned_connection_and_cursor_invalidated(db_path):
@@ -172,10 +196,17 @@ def test_commit_failure_destroys_connection(db_path, monkeypatch):
     real_conn.close()
     stats = pool.pool_stats()["pools"][0]
     assert stats["destroyed_total"] == destroyed_before + 1
-    assert stats["in_use"] == 0
+    # Entry-level proof this connection was destroyed, not returned
+    # to idle for reuse; the drain check then proves no leak.
+    assert conn._returned
+    assert conn._entry not in conn._pool.idle
+    _assert_in_use_drains()
 
 
-def test_nested_borrow_fast_fails_under_contention(db_path):
+def test_nested_borrow_shares_under_contention(db_path):
+    # 2026-12-19 hemostasis: nested borrow shares the outer
+    # connection, so it succeeds instantly even when the pool is
+    # fully held -- it no longer fast-fails or drains a second slot.
     pool._reset_for_tests(size=2, wait_seconds=2.0, queue_max=8)
     results = {}
     barrier = threading.Barrier(2)
@@ -205,13 +236,11 @@ def test_nested_borrow_fast_fails_under_contention(db_path):
     for t in threads:
         t.join(timeout=10)
     assert not any(t.is_alive() for t in threads)
-    # At least one nested borrow failed fast (<< 2s wait budget), and
-    # the pool is usable again afterwards (outer rollback released).
-    assert any(kind == "nested" and elapsed < 1.0
+    assert all(kind == "ok" and elapsed < 1.0
                for kind, elapsed in results.values()), results
     with pool.connect(db_path) as conn:
         conn.execute("INSERT INTO t VALUES (99)")
-    assert pool.pool_stats()["pools"][0]["in_use"] == 0
+    _assert_in_use_drains()
 
 
 def test_nested_depth_cap(db_path):
