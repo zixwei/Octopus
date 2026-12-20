@@ -440,6 +440,122 @@ void main() {
     expect(header.data, '新群名');
   });
 
+  // B-LOCAL-STALE (修法 (a) 追平清除): 本地改名后, 外层推回同新名但成员
+  // 已变的 widget.chat 时, 本地整对象遮蔽必须作废; 否则页头成员行与
+  // @ 候选冻结在改名那一刻的成员面。删掉追平清除子句本例须红:
+  // 页头仍是 2 个成员 ALICE、BOB, @ 候选里没有 CAROL / DAVE。
+  testWidgets(
+      'rename then outer pushes same new name with changed members: '
+      'header row and @ candidates follow the pushed members',
+      (WidgetTester tester) async {
+    final _GroupFakeApiClient api = _GroupFakeApiClient();
+    Widget pane(GroupChat chat) => _wrap(
+          GroupChatPane(
+            chat: chat,
+            agents: _agents,
+            vendorFor: (_) => null,
+            refreshTick: 0,
+            fallbackPolling: false,
+            onChanged: () {},
+            onDeleted: () {},
+          ),
+          api,
+        );
+    await tester.pumpWidget(pane(_normal));
+    await _settle(tester);
+    await tester.tap(find.byKey(const Key('group-rename-button')));
+    await _settle(tester);
+    await tester.enterText(
+        find.descendant(
+            of: find.byType(AlertDialog), matching: find.byType(TextField)),
+        '新群名');
+    await tester.tap(find.widgetWithText(FilledButton, '保存'));
+    await _settle(tester);
+    expect(api.renameCalls, <(String, String)>[('gc-2', '新群名')]);
+    expect(
+        tester
+            .widget<Text>(find.byKey(const Key('group-header-name')))
+            .data,
+        '新群名');
+    expect(find.text('2 个成员 · ALICE、BOB'), findsOneWidget);
+
+    // 外层追平新名, 且成员已变: BOB 移出, CAROL / DAVE 加入。
+    await tester.pumpWidget(pane(GroupChat(
+      chatId: 'gc-2',
+      name: '新群名',
+      status: 'active',
+      members: <GroupChatMember>[
+        _member('alice', 'ALICE'),
+        _member('carol', 'CAROL'),
+        _member('dave', 'DAVE'),
+      ],
+    )));
+    await _settle(tester);
+    // 标题仍是新名, 页头成员行与投递人数反映推回的新成员面, 不冻结。
+    expect(
+        tester
+            .widget<Text>(find.byKey(const Key('group-header-name')))
+            .data,
+        '新群名');
+    expect(find.text('3 个成员 · ALICE、CAROL、DAVE'), findsOneWidget);
+    expect(find.text('将投递给 3 个成员'), findsOneWidget);
+    // @ 候选同样反映新成员面: 有 CAROL / DAVE, 没有已移出的 BOB。
+    await tester.tap(find.byTooltip('@ 选成员'));
+    await _settle(tester);
+    expect(find.widgetWithText(SimpleDialogOption, 'CAROL'), findsOneWidget);
+    expect(find.widgetWithText(SimpleDialogOption, 'DAVE'), findsOneWidget);
+    expect(find.widgetWithText(SimpleDialogOption, 'BOB'), findsNothing);
+  });
+
+  // B-LOCAL-STALE 竞态例: 改名 A→B 后外层先推回改名前旧名对象,
+  // 本地结果不清, 标题仍是本地新名, 不闪回旧名。
+  testWidgets(
+      'rename then outer first pushes pre-rename old-name chat: '
+      'header keeps the local new name',
+      (WidgetTester tester) async {
+    final _GroupFakeApiClient api = _GroupFakeApiClient();
+    Widget pane(GroupChat chat) => _wrap(
+          GroupChatPane(
+            chat: chat,
+            agents: _agents,
+            vendorFor: (_) => null,
+            refreshTick: 0,
+            fallbackPolling: false,
+            onChanged: () {},
+            onDeleted: () {},
+          ),
+          api,
+        );
+    await tester.pumpWidget(pane(_normal));
+    await _settle(tester);
+    await tester.tap(find.byKey(const Key('group-rename-button')));
+    await _settle(tester);
+    await tester.enterText(
+        find.descendant(
+            of: find.byType(AlertDialog), matching: find.byType(TextField)),
+        '新群名');
+    await tester.tap(find.widgetWithText(FilledButton, '保存'));
+    await _settle(tester);
+    expect(api.renameCalls, <(String, String)>[('gc-2', '新群名')]);
+
+    // 外层还没追平, 先推回改名前旧名对象 (新实例, 名字仍是普通群)。
+    await tester.pumpWidget(pane(GroupChat(
+      chatId: 'gc-2',
+      name: '普通群',
+      status: 'active',
+      members: <GroupChatMember>[
+        _member('alice', 'ALICE'),
+        _member('bob', 'BOB'),
+      ],
+    )));
+    await _settle(tester);
+    expect(
+        tester
+            .widget<Text>(find.byKey(const Key('group-header-name')))
+            .data,
+        '新群名');
+  });
+
   testWidgets('group pane "..." menu offers 改名; cancel calls no API',
       (WidgetTester tester) async {
     final _GroupFakeApiClient api = _GroupFakeApiClient();

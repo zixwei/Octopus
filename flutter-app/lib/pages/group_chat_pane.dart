@@ -834,11 +834,20 @@ class _GroupChatPaneState extends ConsumerState<GroupChatPane> {
   @override
   void didUpdateWidget(GroupChatPane oldWidget) {
     super.didUpdateWidget(oldWidget);
-    // 换群, 或别处改名推回了不同名字: 本地改名结果作废, 以外层为准。
+    // 本地改名结果的作废 (单一作废点, 修法 (a) 追平清除):
+    // - 换群, 或别处改名推回了不同名字: 作废, 以外层为准。
+    // - 外层已追平本地新名 (widget.chat.name == _localChat.name): 作废,
+    //   否则整对象遮蔽会把 members / pinnedAt / status 冻结在改名那一刻,
+    //   之后同名的成员增减推送永远进不来 (@ 剪枝 / @ 候选 / 发送 targets /
+    //   页头成员行全冻)。清掉后成员面以外层推回对象为准, 即正确收敛,
+    //   哪怕推回的是同新名但成员较旧的对象。
+    // - 竞态: 改名 A→B 后外层先推回改名前旧对象 (名字仍 A, 与本地 B 不同):
+    //   不清, 标题保持本地新名不闪回旧名, 等外层追平 B 再清。
     if (oldWidget.chat.chatId != widget.chat.chatId ||
         (_localChat != null &&
             widget.chat.name != oldWidget.chat.name &&
-            widget.chat.name != _localChat!.name)) {
+            widget.chat.name != _localChat!.name) ||
+        (_localChat != null && widget.chat.name == _localChat!.name)) {
       _localChat = null;
     }
     if (oldWidget.refreshTick != widget.refreshTick) _load();
