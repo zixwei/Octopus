@@ -9,7 +9,7 @@ import unittest
 from datetime import datetime, timedelta, timezone
 
 from octopus.fleet import Board, FleetError
-from octopus.fleet.models import TaskStatus
+from octopus.fleet.models import Question, TaskStatus
 from octopus.fleet.store import _dec_board, _enc_board
 
 T0 = datetime(2026, 12, 20, 14, 0, tzinfo=timezone.utc)
@@ -515,6 +515,89 @@ class TestB1B9Fixes(unittest.TestCase):
         self.assertEqual(t.status, TaskStatus.OPEN)
         self.assertTrue(b.claim("T-1", "xuse"))
 
+    def test_b5r2_deliver_refused_until_q_resolved(self):
+        """B5-R2: unresolved irreversible Q blocks deliver; after
+        resolving, reclaim -> deliver -> accept -> merge_gate ok.
+        Mutation: deleting the deliver guard makes deliver succeed
+        into IN_REVIEW and this fails."""
+        b, c = board()
+        b.add_task("T-1", "work", dispatcher="muse")
+        aid, q1 = self._raise_irreversible_q1(b)
+        with self.assertRaises(FleetError) as cm:
+            b.deliver(aid, "guse", "pr#368", head="abc123")
+        self.assertIn(q1, str(cm.exception))
+        t = b.tasks["T-1"]
+        self.assertEqual(t.status, TaskStatus.BLOCKED)
+        gate = b.merge_gate("T-1", "abc123")
+        self.assertFalse(gate["ok"])
+        self.assertTrue(any(q1 in x for x in gate["blockers"]))
+        b.resolve_question(q1, "no", "user")
+        self.assertEqual(t.status, TaskStatus.OPEN)
+        aid2 = b.claim("T-1", "guse")
+        self.assertTrue(b.deliver(aid2, "guse", "pr#368", head="abc123"))
+        self.assertEqual(t.status, TaskStatus.IN_REVIEW)
+        b.review("T-1", "muse", True, head="abc123")
+        self.assertEqual(t.status, TaskStatus.DONE)
+        self.assertTrue(b.merge_gate("T-1", "abc123")["ok"])
+
+    def test_b5r2_legacy_in_review_accept_and_gate_refused(self):
+        """B5-R2: a legacy IN_REVIEW row (delivered before the guard,
+        Q injected unresolved) cannot be accepted and merge_gate is
+        not ok; return_for_changes still lands BLOCKED. Mutation:
+        deleting the review guard lets accept reach DONE; deleting
+        the merge_gate blocker leaves only status/verdict blockers
+        with no Q named."""
+        from octopus.fleet.models import Question
+        b, c = board()
+        b.add_task("T-1", "work", dispatcher="muse")
+        aid = b.claim("T-1", "guse")
+        self.assertTrue(b.deliver(aid, "guse", "pr#368", head="abc123"))
+        b.questions["Q-001"] = Question(
+            "Q-001", aid, "guse", "spend?", {"yes": "spend", "no": "skip"},
+            "no", "user", False, None, None)
+        t = b.tasks["T-1"]
+        self.assertEqual(t.status, TaskStatus.IN_REVIEW)
+        with self.assertRaises(FleetError) as cm:
+            b.review("T-1", "muse", True, head="abc123")
+        self.assertIn("Q-001", str(cm.exception))
+        self.assertEqual(t.status, TaskStatus.IN_REVIEW)
+        gate = b.merge_gate("T-1", "abc123")
+        self.assertFalse(gate["ok"])
+        self.assertTrue(any("Q-001" in x for x in gate["blockers"]))
+        # return_for_changes remains allowed, lands BLOCKED on Q-001
+        b.review("T-1", "muse", False, note="wait for Q")
+        self.assertEqual(t.status, TaskStatus.BLOCKED)
+        self.assertEqual(t.snapshot.blocker, "Q-001")
+        b.resolve_question("Q-001", "no", "user")
+        self.assertEqual(t.status, TaskStatus.OPEN)
+        aid2 = b.claim("T-1", "guse")
+        self.assertTrue(b.deliver(aid2, "guse", "pr#368", head="abc123"))
+        b.review("T-1", "muse", True, head="abc123")
+        self.assertEqual(t.status, TaskStatus.DONE)
+        self.assertTrue(b.merge_gate("T-1", "abc123")["ok"])
+
+    def test_b5r2_legacy_done_gate_refused_until_q_resolved(self):
+        """B5-R2: even a legacy DONE/accepted row with an unresolved
+        origin Q fails merge_gate naming the Q; resolving the Q
+        (without reopening the DONE card) makes the gate ok.
+        Mutation: deleting the merge_gate blocker makes ok True."""
+        from octopus.fleet.models import Question
+        b, c = board()
+        b.add_task("T-1", "work", dispatcher="muse")
+        aid = b.claim("T-1", "guse")
+        b.deliver(aid, "guse", "pr#368", head="abc123")
+        b.review("T-1", "muse", True, head="abc123")
+        self.assertTrue(b.merge_gate("T-1", "abc123")["ok"])
+        b.questions["Q-001"] = Question(
+            "Q-001", aid, "guse", "spend?", {"yes": "spend", "no": "skip"},
+            "no", "user", False, None, None)
+        gate = b.merge_gate("T-1", "abc123")
+        self.assertFalse(gate["ok"])
+        self.assertTrue(any("Q-001" in x for x in gate["blockers"]))
+        b.resolve_question("Q-001", "no", "user")
+        self.assertEqual(b.tasks["T-1"].status, TaskStatus.DONE)
+        self.assertTrue(b.merge_gate("T-1", "abc123")["ok"])
+
     def test_b9_downgrade_active_refused_lead_unclaimed_ok(self):
         b, c = board()
         b.add_task("T-1", "pay", dispatcher="wuse", category="payment")
@@ -525,3 +608,68 @@ class TestB1B9Fixes(unittest.TestCase):
         b2.add_task("T-1", "pay", dispatcher="guse", category="payment")
         b2.set_category("T-1", "lead", "")
         self.assertEqual(b2.tasks["T-1"].category, "")
+
+    def test_b5r2_deliver_refused_until_q_resolved_then_full_path(self):
+        """B5-R2: unresolved irreversible Q blocks deliver; after
+        resolving, deliver/accept/merge_gate all succeed.
+        Mutation: deleting the deliver guard makes deliver land
+        IN_REVIEW and this fails."""
+        b, c = board()
+        b.add_task("T-1", "work", dispatcher="muse")
+        aid, q1 = self._raise_irreversible_q1(b)
+        with self.assertRaises(FleetError) as cm:
+            b.deliver(aid, "guse", "out", head="abc123")
+        self.assertIn(q1, str(cm.exception))
+        self.assertNotEqual(b.tasks["T-1"].status, TaskStatus.IN_REVIEW)
+        b.resolve_question(q1, "no", "user")
+        # resolve reopens the card; holder re-claims and delivers
+        aid2 = b.claim("T-1", "guse")
+        self.assertTrue(b.deliver(aid2, "guse", "out", head="abc123"))
+        b.review("T-1", "muse", True, head="abc123")
+        gate = b.merge_gate("T-1", "abc123")
+        self.assertTrue(gate["ok"], gate)
+
+    def _legacy_row_with_unresolved_q(self, b):
+        """Legacy row: delivered (IN_REVIEW) while an origin Q is
+        still unresolved, as stored before the B5-R2 guards."""
+        b.add_task("T-1", "work", dispatcher="muse")
+        aid = b.claim("T-1", "guse")
+        self.assertTrue(b.deliver(aid, "guse", "out", head="abc123"))
+        b.questions["Q-901"] = Question(
+            "Q-901", aid, "guse", "spend?", {"yes": "spend", "no": "skip"},
+            "no", "user", False, None, None, raised_at=T0)
+        return aid, "Q-901"
+
+    def test_b5r2_legacy_in_review_accept_refused_until_q_resolved(self):
+        """B5-R2: legacy IN_REVIEW + unresolved Q: accept refused,
+        merge_gate ok=false; resolving Q unblocks both.
+        Mutation: deleting the review-accept guard lets accept land
+        DONE and this fails."""
+        b, c = board()
+        aid, q1 = self._legacy_row_with_unresolved_q(b)
+        with self.assertRaises(FleetError) as cm:
+            b.review("T-1", "muse", True, head="abc123")
+        self.assertIn(q1, str(cm.exception))
+        self.assertEqual(b.tasks["T-1"].status, TaskStatus.IN_REVIEW)
+        gate = b.merge_gate("T-1", "abc123")
+        self.assertFalse(gate["ok"])
+        self.assertTrue(any(q1 in x for x in gate["blockers"]), gate)
+        b.resolve_question(q1, "no", "user")
+        b.review("T-1", "muse", True, head="abc123")
+        self.assertEqual(b.tasks["T-1"].status, TaskStatus.DONE)
+        self.assertTrue(b.merge_gate("T-1", "abc123")["ok"])
+
+    def test_b5r2_legacy_done_merge_gate_blocked_by_unresolved_q(self):
+        """B5-R2: legacy DONE row (accepted before the guard) with
+        an unresolved origin Q: merge_gate lists it as blocker.
+        Mutation: deleting the merge_gate Q check makes ok=true
+        and this fails."""
+        b, c = board()
+        aid, q1 = self._legacy_row_with_unresolved_q(b)
+        b.questions[q1].resolution = "no"      # accept cleanly first
+        b.review("T-1", "muse", True, head="abc123")
+        self.assertTrue(b.merge_gate("T-1", "abc123")["ok"])
+        b.questions[q1].resolution = None      # legacy DONE + open Q
+        gate = b.merge_gate("T-1", "abc123")
+        self.assertFalse(gate["ok"])
+        self.assertTrue(any(q1 in x for x in gate["blockers"]), gate)

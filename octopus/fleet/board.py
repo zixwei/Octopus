@@ -829,6 +829,12 @@ class Board:
             if t.unresolved:
                 raise FleetError(f"{t.id} has unresolved items {t.unresolved}; "
                                  "cannot deliver until resolved")
+            blocker = self._unresolved_blocker(t)
+            if blocker:
+                # B5-R2: an unresolved origin Q (esp. irreversible)
+                # blocks delivery too, not only reopen/claim.
+                raise FleetError(f"{t.id} has unresolved question {blocker}; "
+                                 "cannot deliver until resolved")
             if t.claimed_instruction_version is not None \
                     and t.claimed_instruction_version != t.instruction_version:
                 raise FleetError(f"{t.id} instruction changed to v{t.instruction_version} "
@@ -860,6 +866,16 @@ class Board:
             if accept and t.unresolved:
                 raise FleetError(f"{task_id} has unresolved items {t.unresolved}; "
                                  "cannot accept")
+            if accept:
+                blocker = self._unresolved_blocker(t)
+                if blocker:
+                    # B5-R2: legacy IN_REVIEW rows raised before the
+                    # deliver guard still cannot be accepted while
+                    # an origin Q is unresolved. return_for_changes
+                    # stays allowed and lands BLOCKED via _reopen.
+                    raise FleetError(
+                        f"{task_id} has unresolved question {blocker}; "
+                        "cannot accept until resolved")
             if accept:
                 partial = self._six_field_blocker(t)
                 if partial:
@@ -995,6 +1011,11 @@ class Board:
                     f"status is {t.status.value}, not done (not accepted)")
             if t.unresolved:
                 blockers.append(f"unresolved: {t.unresolved}")
+            blocker = self._unresolved_blocker(t)
+            if blocker:
+                # B5-R2: merge gate never ok while an origin Q is
+                # unresolved, even on a legacy DONE/accepted row.
+                blockers.append(f"unresolved question: {blocker}")
             partial = self._six_field_blocker(t)
             if partial:
                 blockers.append(partial)
