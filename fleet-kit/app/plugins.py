@@ -5751,7 +5751,8 @@ def _spelled_prefix_remainder(base: str):
         nxt = set()
         for pos in frontier:
             for num in _SPELLED_BY_FIRST.get(
-                    base[pos], ()):
+                    base[pos], ()) \
+                    if pos < len(base) else ():
                 if base.startswith(num, pos):
                     end = pos + len(num)
                     if end not in seen and \
