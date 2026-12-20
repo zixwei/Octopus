@@ -161,10 +161,15 @@ class _ApprovalsPageState extends ConsumerState<ApprovalsPage> {
         }
         if (batch.length < 200) break;
       }
-      int? serverPending;
-      try {
-        serverPending = await client.pendingApprovalCount();
-      } catch (_) {}
+      // counts 只校标题数字, 不挡首屏: 后台拉, 到手再刷标题。
+      unawaited(() async {
+        try {
+          final int n = await client.pendingApprovalCount();
+          if (mounted && generation == _loadGeneration) {
+            setState(() => _serverPendingCount = n);
+          }
+        } catch (_) {}
+      }());
       final List<Approval> rest = await client.listApprovals(limit: 200);
       final Set<String> seen = pending.map((Approval a) => a.approvalId).toSet();
       final List<Approval> approvals = <Approval>[
@@ -177,7 +182,6 @@ class _ApprovalsPageState extends ConsumerState<ApprovalsPage> {
       // 审批列表整页转圈近一分钟 (2026-12-19 真机)。
       setState(() {
         _approvals = approvals;
-        _serverPendingCount = serverPending;
         _loading = false;
         _error = null;
         _approvalsLoadedOnce = true;
