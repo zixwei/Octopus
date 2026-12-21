@@ -480,7 +480,7 @@ void main() {
     expect(approvalsDone, isTrue);
     // Per-section fallback hit the single endpoints.
     expect(adapter.callsTo('GET', '/agents'), 1);
-    expect(adapter.callsTo('GET', '/tasks'), 1);
+    expect(adapter.callsTo('GET', '/tasks?limit=200'), 1);
     expect(home.agents, isEmpty);
     expect(home.tasks, isEmpty);
     expect(home.approvals, isEmpty);
@@ -506,7 +506,7 @@ void main() {
     expect(adapter.callsTo('GET', '/bootstrap'), 1);
     expect(adapter.callsTo('GET', '/approvals?limit=200&offset=0'), 1);
     expect(adapter.callsTo('GET', '/agents'), 1);
-    expect(adapter.callsTo('GET', '/tasks'), 1);
+    expect(adapter.callsTo('GET', '/tasks?limit=200'), 1);
     expect(home.approvals, isEmpty);
   });
 
@@ -526,7 +526,7 @@ void main() {
     final ApiClient api = client(adapter, _FakeAuthStore());
     await api.loadAgentsHome();
     expect(adapter.callsTo('GET', '/agents'), 0);
-    expect(adapter.callsTo('GET', '/tasks'), 1);
+    expect(adapter.callsTo('GET', '/tasks?limit=200'), 1);
     expect(adapter.callsTo('GET', '/approvals?limit=200&offset=0'), 1);
   });
 }

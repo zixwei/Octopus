@@ -46,7 +46,14 @@ class EventStreamFallback with WidgetsBindingObserver {
        _visiblePollInterval = visiblePollInterval {
     // B6: lifecycle signal source. resumed = visible; anything else
     // (paused/hidden/inactive/detached) counts as not visible.
-    WidgetsBinding.instance.addObserver(this);
+    // No binding yet (plain unit tests, headless use): skip observer
+    // registration, onVisibilityChanged still works when fed manually.
+    try {
+      WidgetsBinding.instance.addObserver(this);
+      _observerRegistered = true;
+    } on StateError {
+      _observerRegistered = false;
+    }
   }
 
   /// 默认轮询间隔。单测直接钉此常量, 防改小导致刷新风暴。
@@ -62,6 +69,7 @@ class EventStreamFallback with WidgetsBindingObserver {
   final Duration _visiblePollInterval;
   bool _visible = true;
   bool _sseConnected = false;
+  bool _observerRegistered = false;
 
   /// 当前是否可见 (测试与页面状态展示用)。
   bool get visible => _visible;
@@ -149,7 +157,10 @@ class EventStreamFallback with WidgetsBindingObserver {
   void dispose() {
     if (_disposed) return;
     _disposed = true;
-    WidgetsBinding.instance.removeObserver(this);
+    if (_observerRegistered) {
+      WidgetsBinding.instance.removeObserver(this);
+      _observerRegistered = false;
+    }
     _stop(notify: false);
   }
 }
