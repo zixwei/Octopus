@@ -1,7 +1,7 @@
 {
-  "notes": "0.1.89: plugin ecosystem format-whitelist guard (#322), 1:1 conversation shows only the two parties (#356). In-program upgrade available.",
-  "version": "0.1.89",
-  "windows_sha256": "1c216ac4263ba01539cbf16fd5cddf5897b97b0d8e9a800cc9e2f662ac93b53a",
-  "windows_size_mb": 43.9,
-  "windows_url": "https://github.com/zixwei/Octopus/releases/download/v0.1.89/octopus-setup-0.1.89.exe"
+  "notes": "0.1.90: own avatar right-aligned (#361), muse product-name suffix (#362), high-latency optimization fewer requests/local-first (#363), group rename entry (#365), auto-ack folded into one status marker (#367), chat send no longer waits on timeline (#364), taskflow step1 (#368), secrets vault page (#369) and delete confirm (#370), agent status lights (#371), Arena security hardening (#372), secret-delete press-identity confirm (#375). In-program upgrade available.",
+  "version": "0.1.90",
+  "windows_sha256": "1d6bbd26217c23fb9a5e33252da3fb330099ba75e6efb883ec25da105df5dee3",
+  "windows_size_mb": 44.0,
+  "windows_url": "https://github.com/zixwei/Octopus/releases/download/v0.1.90/octopus-setup-0.1.90.exe"
 }
