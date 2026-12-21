@@ -692,6 +692,22 @@
         del.style.marginTop = "8px";
         del.textContent = "删除";
         del.onclick = () => armDelete(del, m.name);
+        // B-REPEAT-K1 release gate: a held Enter repeats click
+        // activations with no release in between; the first repeat
+        // after the ~500ms initial delay crossed the dwell gate.
+        // Arming clears released; only a real keyup/pointerup sets
+        // it, and repeat keydowns are filtered out entirely.
+        del.onkeyup = () => { del.dataset.released = "1"; };
+        del.onpointerup = () => { del.dataset.released = "1"; };
+        del.onkeydown = (e) => {
+          if (e.repeat) {
+            e.preventDefault();
+            del.dataset.released = "";
+            if (del.dataset.armed === "1") {
+              del.dataset.armedAt = String(Date.now());
+            }
+          }
+        };
         card.appendChild(del);
       }
       grid.appendChild(card);
@@ -732,11 +748,19 @@
         btn.dataset.armedAt = String(Date.now());
         return;
       }
+      // release gate: confirm requires a keyup/pointerup since
+      // arming; a held-key repeat stream never releases, so it
+      // can never confirm however long the initial delay is.
+      if (btn.dataset.released !== "1") {
+        btn.dataset.armedAt = String(Date.now());
+        return;
+      }
       btn.dataset.armed = "";
       deleteSecret(btn, name);
       return;
     }
     btn.dataset.armed = "1";
+    btn.dataset.released = "";
     btn.dataset.armedAt = String(Date.now());
     btn.textContent = "确认删除? 不可恢复";
     btn.style.color = "var(--err)";

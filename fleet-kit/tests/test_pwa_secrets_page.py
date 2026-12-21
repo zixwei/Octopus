@@ -120,6 +120,20 @@ def test_delete_two_step_inline_confirm_and_encoded():
     assert blocked.index("btn.dataset.armedAt") < blocked.index("return")
     # M-3 fail-closed: non-finite / non-positive armedAt disarms
     assert "!Number.isFinite(armedAt) || armedAt <= 0" in arm
+    # B-REPEAT-K1 release gate: arming clears released, only a real
+    # keyup/pointerup sets it, confirm branch requires it before
+    # deleteSecret, and repeat keydowns are filtered + reset dwell
+    assert 'btn.dataset.released = ""' in arm
+    assert 'del.onkeyup = () => { del.dataset.released = "1"; }' in block
+    assert 'del.onpointerup = () => { del.dataset.released = "1"; }' in block
+    assert 'if (btn.dataset.released !== "1")' in arm
+    assert arm.index('btn.dataset.released !== "1"') < arm.index(
+        "deleteSecret(btn, name)")
+    rel_blocked = arm.split('btn.dataset.released !== "1"')[1].split(
+        "deleteSecret(btn, name)")[0]
+    assert "btn.dataset.armedAt = String(Date.now())" in rel_blocked
+    assert "if (e.repeat)" in block
+    assert "e.preventDefault()" in block
     # 5s revert disarms and restores the button
     assert "}, 5000)" in arm
     timer = arm.split("setTimeout(() => {")[1].split("}, 5000)")[0]
