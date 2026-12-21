@@ -83,6 +83,45 @@ def test_disconnect_offline_key_rejected_audited(client):
     assert detail["principal"]["kind"] == "tenant"
 
 
+def test_disconnect_revokes_preissued_code_even_after_reapproval(client):
+    _connect(client)  # member is Active when the unused code is issued
+    code = client.post("/connect-codes", headers=TENANT, json={
+        "agent_id": "xuse", "name": "xuse", "vendor": "Muse",
+    }).json()["code"]
+    code_hash = hash_key(code)
+
+    from app import storage
+
+    with storage.connect() as conn:
+        before = conn.execute(
+            "SELECT used_at, revoked_at FROM connect_codes WHERE code_hash=?",
+            (code_hash,),
+        ).fetchone()
+    assert before is not None and before["used_at"] is None
+    assert before["revoked_at"] is None
+
+    disconnected = client.post("/agents/xuse/disconnect", headers=TENANT,
+                               json={})
+    assert disconnected.status_code == 200, disconnected.text
+
+    # Restore Active using the owner subscription-verification and approval
+    # flow; never bypass the admission endpoint by editing storage directly.
+    admitted = admit_agent(client, "key-a", "xuse", vendor="Muse",
+                           account_ref="xuse-preissued-code-reapproval")
+    assert admitted["status"] == "Active"
+
+    rejected = client.post("/connect/redeem", json={"code": code})
+    assert rejected.status_code == 401, rejected.text
+    with storage.connect() as conn:
+        after = conn.execute(
+            "SELECT used_at, revoked_at FROM connect_codes WHERE code_hash=?",
+            (code_hash,),
+        ).fetchone()
+    assert after is not None
+    assert after["used_at"] is None
+    assert after["revoked_at"] is not None
+
+
 def test_disconnect_requires_approval_then_new_code_reconnects(client):
     first = _connect(client)
     client.post("/agents/xuse/disconnect", headers=TENANT, json={})
