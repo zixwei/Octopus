@@ -68,6 +68,7 @@ import time
 from fastapi import Header, HTTPException, Request
 
 from app import config
+from app import tenant_isolation
 from app.identity import keyhash
 from app.identity.attempts import AuthAttemptLimiter
 
@@ -411,6 +412,13 @@ def validate_key_config() -> list:
         tenant_id = entry.get("tenant_id") if isinstance(entry, dict) else None
         if not valid_tenant_id(tenant_id):
             problems.append(f"AI_FLEET_AGENT_API_KEYS: invalid tenant id {tenant_id!r}")
+        if isinstance(entry, dict) and entry.get("scopes") is not None:
+            try:
+                tenant_isolation.validate_scopes(entry["scopes"])
+            except ValueError:
+                problems.append(
+                    "AI_FLEET_AGENT_API_KEYS: scope outside the "
+                    "tenant-isolation scope enum")
     if config.API_KEY and not keyhash.is_hashed(config.API_KEY):
         problems.append(f"{API_KEY_ENV} is not in hashed form; {MIGRATION_HINT}")
     pepper = _pepper()
@@ -497,7 +505,25 @@ def _check_client_key(request: Request, x_api_key: str) -> dict:
         if agent is None or agent["status"] != "Active":
             request.state.claimed = {"tenant_id": tenant_id, "agent_id": agent_id}
             raise HTTPException(status_code=401, detail="invalid agent credential")
-        auth = {"tenant_id": tenant_id, "agent_id": agent_id, "auth_kind": "agent"}
+        # #a132nv: agent key bound to tenant+agent+scope. Scopes ride
+        # the key entry (env map list, or issued-key JSON); an
+        # out-of-enum scope fails closed. None = legacy key.
+        raw_scopes = entry.get("scopes") if isinstance(entry, dict) else None
+        if isinstance(raw_scopes, str):
+            try:
+                raw_scopes = json.loads(raw_scopes)
+            except ValueError:
+                raise HTTPException(
+                    status_code=401, detail="invalid agent credential")
+        scopes = None
+        if raw_scopes is not None:
+            try:
+                scopes = sorted(tenant_isolation.validate_scopes(raw_scopes))
+            except ValueError:
+                raise HTTPException(
+                    status_code=401, detail="invalid agent credential")
+        auth = {"tenant_id": tenant_id, "agent_id": agent_id,
+                "auth_kind": "agent", "scopes": scopes}
         _touch_presence(tenant_id, agent_id)
     else:
         if tenant_id is not None and not valid_tenant_id(tenant_id):
@@ -520,8 +546,17 @@ def _resolve(request: Request, x_api_key: str | None) -> dict:
     return _guarded(request, "client", x_api_key, _check_client_key)
 
 
+def _enforce_agent_scope(request: Request, auth: dict) -> dict:
+    try:
+        tenant_isolation.check_agent_scope(
+            auth, request.method, request.url.path)
+    except tenant_isolation.TenantIsolationError as exc:
+        raise HTTPException(status_code=exc.status, detail=exc.detail)
+    return auth
+
+
 def require_api_key(request: Request, x_api_key: str | None = Header(default=None)):
-    return _resolve(request, x_api_key)
+    return _enforce_agent_scope(request, _resolve(request, x_api_key))
 
 
 def require_agent_auth(request: Request, x_api_key: str | None = Header(default=None)):
@@ -531,7 +566,7 @@ def require_agent_auth(request: Request, x_api_key: str | None = Header(default=
     auth = _resolve(request, x_api_key)
     if auth.get("agent_id") is None:
         raise HTTPException(status_code=401, detail="agent credential required")
-    return auth
+    return _enforce_agent_scope(request, auth)
 
 
 def require_tenant_auth(request: Request, x_api_key: str | None = Header(default=None)):
@@ -579,7 +614,8 @@ def require_task_auth(request: Request, x_api_key: str | None = Header(default=N
     if not x_api_key:
         # Nothing presented, nothing guessed: refused, not counted.
         raise HTTPException(status_code=401, detail="invalid or missing API key")
-    return _guarded(request, "client", x_api_key, _check_task_key)
+    return _enforce_agent_scope(
+        request, _guarded(request, "client", x_api_key, _check_task_key))
 
 
 def _check_operator_key(request: Request, x_api_key: str) -> dict:

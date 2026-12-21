@@ -122,6 +122,82 @@ def check_package_tenant(ctx: TenantContext, package_tenant_id) -> None:
         raise TenantIsolationError(404, "not_found")
 
 
+# Newly issued agent keys are bound to an explicit scope set. The
+# default is every scope except admin (tenant-admin surfaces already
+# refuse agent keys); a narrower set is chosen at connect-code
+# creation. Keys issued before scopes existed carry scopes=None
+# (legacy) and keep working until rotated -- every new issuance is
+# bound, so the legacy set only shrinks.
+DEFAULT_AGENT_SCOPES = SCOPES - {"admin"}
+
+
+def required_scope(method: str, path: str) -> str:
+    """Scope an agent key needs for this request (method + path).
+
+    Special surfaces first, then a method default, so an unmapped
+    route still requires a scope (never default-allow): a read-only
+    key cannot write through a route nobody remembered to map.
+    """
+    method = (method or "").upper()
+    path = "/" + (path or "").strip("/")
+    if path == "/search":
+        return "search"
+    if path == "/memories/export":
+        return "export"
+    if path == "/memories/import":
+        return "import"
+    if path in ("/events", "/events/stream"):
+        return "sse.subscribe"
+    if path == "/audit" or path.startswith("/audit/"):
+        return "audit.read"
+    if path == "/files" or path.startswith("/files/"):
+        return "files.read" if method == "GET" else "files.write"
+    if path.startswith("/secrets") or path.startswith("/agent/secrets"):
+        return "secrets.read" if method == "GET" else "secrets.write"
+    if path.startswith("/oauth"):
+        return "oauth.unbind" if method == "DELETE" else "oauth.bind"
+    if method == "GET":
+        return "read"
+    if method == "DELETE":
+        return "delete"
+    return "write"
+
+
+def check_agent_scope(auth: dict, method: str, path: str) -> None:
+    """Over-scope agent-key call is 403. Tenant/operator keys and
+    legacy (scopes=None) agent keys are not scope-checked here."""
+    if not auth or auth.get("auth_kind") != "agent":
+        return
+    scopes = auth.get("scopes")
+    if scopes is None:
+        return
+    ctx = TenantContext(
+        tenant_id=auth["tenant_id"], agent_id=auth.get("agent_id"),
+        scopes=scopes)
+    require_scope(ctx, required_scope(method, path))
+
+
+class SystemScope:
+    """Explicit system (cross-tenant) scope declaration.
+
+    Background/operator work must declare a reason; entering without
+    one is refused. The caller audits the entry (operator budget
+    access records system_scope.access); internal calls never
+    default to all tenants.
+    """
+
+    def __init__(self, reason: str):
+        if not reason or not str(reason).strip():
+            raise TenantIsolationError(403, "system_scope_reason_required")
+        self.reason = str(reason).strip()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+
 # Per-endpoint kill switch: OCTOPUS_DISABLED_ROUTES is a comma list of
 # "METHOD /path" entries (exact raw path). One endpoint can be closed
 # on leak without stopping the Hub; other endpoints keep serving.

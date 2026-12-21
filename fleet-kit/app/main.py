@@ -1037,6 +1037,10 @@ class ConnectCodeIn(BaseModel):
     name: str = Field(default="", max_length=128)
     vendor: str = Field(default="", max_length=64)
     capabilities: list[str] = []
+    # #a132nv: scopes the issued agent key will be bound to; None =
+    # default explicit set (all but admin). Out-of-enum is refused
+    # at creation, never silently widened.
+    scopes: list[str] | None = None
     ttl_minutes: int = Field(default=15, ge=1, le=60)
 
 
@@ -1063,13 +1067,19 @@ def create_connect_code(body: ConnectCodeIn, auth=Depends(require_tenant_auth)):
         body.capabilities = registry.validate_capabilities(body.capabilities)
     except ValueError:
         raise HTTPException(status_code=400, detail="invalid_capability")
+    try:
+        scopes = (tenant_isolation.validate_scopes(body.scopes)
+                  if body.scopes is not None
+                  else tenant_isolation.DEFAULT_AGENT_SCOPES)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="invalid_scope")
     code = secrets.token_urlsafe(32)
     now = datetime.now(timezone.utc)
     expires = now + timedelta(minutes=body.ttl_minutes)
     db.create_connect_code(
         identity.keyhash.hash_key(code), auth["tenant_id"], agent_id,
         body.name.strip(), body.vendor.strip(), body.capabilities,
-        expires.isoformat(), now.isoformat(),
+        expires.isoformat(), now.isoformat(), scopes=scopes,
     )
     audit.record(auth["tenant_id"], "connect_code.create", agent_id,
                  {"ttl_minutes": body.ttl_minutes,
@@ -4441,6 +4451,12 @@ def require_budget_admin(
     Agent keys cannot set limits. require_task_auth accepts tenant, agent
     and operator keys, so agent keys are rejected here with 403."""
     if auth.get("auth_kind") == "operator":
+        # #a132nv: cross-tenant system scope is explicit and audited,
+        # never a silent default.
+        with tenant_isolation.SystemScope("operator budget access"):
+            audit.record(tenant_id, "system_scope.access", tenant_id, {
+                "principal": audit.principal(auth),
+                "reason": "operator budget access"})
         return auth
     if auth.get("auth_kind") == "agent":
         raise HTTPException(status_code=403, detail="tenant admin credential required")

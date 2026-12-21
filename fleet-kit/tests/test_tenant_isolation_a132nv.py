@@ -189,8 +189,18 @@ def test_cross_tenant_read_list_search_export(client):
                  "/memories/export", f"/search?q={MARK}"):
         r = client.get(path, headers=ADMIN_B)
         assert r.status_code == 200, (path, r.text)
+        if path.startswith("/search"):
+            # Query is echoed back (caller's own input); results empty.
+            assert r.json()["results"] == []
+            assert all(v == 0 for v in r.json()["counts"].values())
+            continue
         assert MARK not in r.text, path
-        assert "iso-secret" not in r.text, path
+        if path == "/audit":
+            # Tenant-b's own denial entries may name the target it
+            # itself supplied; no entry may belong to tenant-a.
+            assert all(e.get("actor") != "tenant-a" for e in r.json())
+        else:
+            assert "iso-secret" not in r.text, path
     # Positive: own tenant sees its objects.
     assert client.get(f"/tasks/{ids['task_id']}",
                       headers=ADMIN).status_code == 200
@@ -313,3 +323,72 @@ def test_table_registry_every_table_tenant_scoped_or_allowlisted(fresh_db):
     assert offenders == [], (
         "tables without tenant_id or allowlist entry: "
         f"{offenders}")
+
+
+def test_agent_key_scope_issuance_and_enforcement(client):
+    # Out-of-enum scope at key creation is refused.
+    r = client.post("/connect-codes", json={
+        "agent_id": "scoped-agent", "scopes": ["read", "root"]},
+        headers=ADMIN)
+    assert r.status_code == 400, r.text
+    # Read-only scoped key: read passes, write and secrets are 403.
+    r = client.post("/connect-codes", json={
+        "agent_id": "scoped-agent", "name": "Scoped",
+        "scopes": ["read", "list"]}, headers=ADMIN)
+    assert r.status_code == 200, r.text
+    r = client.post("/connect/redeem", json={"code": r.json()["code"]})
+    assert r.status_code == 200, r.text
+    scoped = {"X-API-Key": r.json()["agent_key"]}
+    assert client.get("/tasks", headers=scoped).status_code == 200
+    assert client.post("/tasks", json={"agent_id": "agent-a",
+                                       "title": "nope"},
+                       headers=scoped).status_code == 403
+    assert client.get("/agent/secrets", headers=scoped).status_code == 403
+    assert client.get("/search?q=x", headers=scoped).status_code == 403
+    assert client.delete("/tasks/whatever",
+                         headers=scoped).status_code == 403
+
+
+def test_composite_tenant_index_and_orphan_fail_closed(fresh_db):
+    conn = sqlite3.connect(str(fresh_db))
+    try:
+        tables = [row[0] for row in conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' "
+            "AND name NOT LIKE 'sqlite_%'")]
+        for table in tables:
+            info = conn.execute(f"PRAGMA table_info({table})").fetchall()
+            cols = {row[1] for row in info}
+            pk = [row[1] for row in info if row[5]]
+            if "tenant_id" not in cols or not pk \
+                    or "tenant_id" in pk:
+                continue
+            indexes = [row[1] for row in conn.execute(
+                f"PRAGMA index_list({table})")]
+            assert f"idx_tenant_pk_{table}" in indexes, table
+        # Orphan row: boot must fail closed, not serve tenant-less data.
+        conn.execute(
+            "INSERT INTO tasks (task_id, tenant_id, agent_id, title, "
+            "status, created_at, updated_at) VALUES "
+            "('orphan-1', '', 'agent-a', 'x', 'pending', 't', 't')")
+        conn.commit()
+    finally:
+        conn.close()
+    with pytest.raises(RuntimeError, match="orphan"):
+        storage.init_db()
+
+
+def test_operator_system_scope_is_audited(client, monkeypatch):
+    from app.identity.keyhash import hash_key
+
+    _seed(client)
+    monkeypatch.setenv("AI_FLEET_OPERATOR_API_KEY",
+                       hash_key("operator-test-key-0123456789"))
+    r = client.put("/budgets/tenant-a/limit",
+                   json={"limit_cents": 100000},
+                   headers={"X-API-Key": "operator-test-key-0123456789"})
+    assert r.status_code == 200, r.text
+    entries = client.get("/audit", headers=ADMIN).json()
+    assert any(e.get("action") == "system_scope.access"
+               for e in entries), entries[:3]
+    with pytest.raises(ti.TenantIsolationError):
+        ti.SystemScope("")

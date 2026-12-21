@@ -738,6 +738,7 @@ CREATE TABLE IF NOT EXISTS connect_codes (
     name TEXT NOT NULL,
     vendor TEXT NOT NULL DEFAULT '',
     capabilities TEXT NOT NULL DEFAULT '[]',
+    scopes TEXT,
     expires_at TEXT NOT NULL,
     used_at TEXT,
     revoked_at TEXT,
@@ -747,6 +748,7 @@ CREATE TABLE IF NOT EXISTS issued_agent_keys (
     key_hash TEXT PRIMARY KEY,
     tenant_id TEXT NOT NULL,
     agent_id TEXT NOT NULL,
+    scopes TEXT,
     created_at TEXT NOT NULL,
     revoked_at TEXT
 );
@@ -1662,6 +1664,45 @@ def init_db() -> None:
         conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_memories_owner "
             "ON memories(tenant_id, owner_agent_id, layer)")
+        # #a132nv tenant isolation: agent-key scopes ride the connect
+        # code into the issued key. NULL = legacy key issued before
+        # scopes existed; every new issuance stores an explicit set.
+        for _table in ("connect_codes", "issued_agent_keys"):
+            _cols = {r[1] for r in conn.execute(
+                f"PRAGMA table_info({_table})").fetchall()}
+            if _cols and "scopes" not in _cols:
+                conn.execute(f"ALTER TABLE {_table} ADD COLUMN scopes TEXT")
+        # #a132nv: (tenant_id, id) composite uniqueness on every
+        # tenant-owned table, enumerated from the schema itself so a
+        # new table gets it without a hand-maintained list; and
+        # orphan rows (NULL/empty tenant_id) fail the boot closed
+        # instead of serving tenant-less data.
+        _orphan_tables = []
+        for (_tname,) in conn.execute(
+                "SELECT name FROM sqlite_master WHERE type='table' "
+                "AND name NOT LIKE 'sqlite_%'").fetchall():
+            _info = conn.execute(
+                f'PRAGMA table_info("{_tname}")').fetchall()
+            _cols = {r[1] for r in _info}
+            if "tenant_id" not in _cols:
+                continue
+            _pk = [r[1] for r in _info if r[5]]
+            if _pk and "tenant_id" not in _pk:
+                _idx_cols = ", ".join(
+                    f'"{c}"' for c in ["tenant_id"] + _pk)
+                conn.execute(
+                    f'CREATE UNIQUE INDEX IF NOT EXISTS '
+                    f'"idx_tenant_pk_{_tname}" ON "{_tname}" ({_idx_cols})')
+            _orphans = conn.execute(
+                f'SELECT COUNT(*) FROM "{_tname}" '
+                "WHERE tenant_id IS NULL OR tenant_id = ''").fetchone()[0]
+            if _orphans:
+                _orphan_tables.append(_tname)
+        if _orphan_tables:
+            raise RuntimeError(
+                "tenant isolation: orphan rows without tenant_id in "
+                + ", ".join(sorted(_orphan_tables))
+                + "; refusing to start (fail closed)")
         conn.commit()
 
 
@@ -6234,14 +6275,16 @@ def get_fleet_action_approval_by_card(tenant_id, card_id):
 # --- Tunnel connect codes + issued agent keys (docs/tunnel-connect.md) ---
 
 def create_connect_code(code_hash, tenant_id, agent_id, name, vendor,
-                        capabilities, expires_at, created_at):
+                        capabilities, expires_at, created_at, scopes=None):
     with connect() as conn:
         conn.execute(
             "INSERT INTO connect_codes (code_hash, tenant_id, agent_id, name,"
-            " vendor, capabilities, expires_at, created_at)"
-            " VALUES (?,?,?,?,?,?,?,?)",
+            " vendor, capabilities, scopes, expires_at, created_at)"
+            " VALUES (?,?,?,?,?,?,?,?,?)",
             (code_hash, tenant_id, agent_id, name, vendor,
-             json.dumps(capabilities), expires_at, created_at),
+             json.dumps(capabilities),
+             json.dumps(sorted(scopes)) if scopes is not None else None,
+             expires_at, created_at),
         )
         conn.commit()
 
@@ -6253,7 +6296,7 @@ def find_issued_agent_key(key_hashes):
     marks = ",".join("?" for _ in key_hashes)
     with connect() as conn:
         row = conn.execute(
-            f"SELECT tenant_id, agent_id FROM issued_agent_keys"
+            f"SELECT tenant_id, agent_id, scopes FROM issued_agent_keys"
             f" WHERE key_hash IN ({marks}) AND revoked_at IS NULL",
             list(key_hashes),
         ).fetchone()
@@ -6591,8 +6634,9 @@ def redeem_connect_code(code_hash, agent_key_hash, now_iso, now_dt,
         )
         conn.execute(
             "INSERT INTO issued_agent_keys (key_hash, tenant_id, agent_id,"
-            " created_at) VALUES (?,?,?,?)",
-            (agent_key_hash, tenant_id, agent_id, now_iso),
+            " scopes, created_at) VALUES (?,?,?,?,?)",
+            (agent_key_hash, tenant_id, agent_id,
+             row["scopes"] if "scopes" in row.keys() else None, now_iso),
         )
         conn.commit()
         return "ok", {"tenant_id": tenant_id, "agent_id": agent_id,
