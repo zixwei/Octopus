@@ -745,7 +745,23 @@
         del.className = "btn";
         del.style.marginTop = "8px";
         del.textContent = "删除";
-        del.onclick = () => deleteSecret(m.name);
+        del.onclick = () => armDelete(del, m.name);
+        // B-REPEAT-K1 release gate: a held Enter repeats click
+        // activations with no release in between; the first repeat
+        // after the ~500ms initial delay crossed the dwell gate.
+        // Arming clears released; only a real keyup/pointerup sets
+        // it, and repeat keydowns are filtered out entirely.
+        del.onkeyup = () => { del.dataset.released = "1"; };
+        del.onpointerup = () => { del.dataset.released = "1"; };
+        del.onkeydown = (e) => {
+          if (e.repeat) {
+            e.preventDefault();
+            del.dataset.released = "";
+            if (del.dataset.armed === "1") {
+              del.dataset.armedAt = String(Date.now());
+            }
+          }
+        };
         card.appendChild(del);
       }
       grid.appendChild(card);
@@ -764,13 +780,65 @@
     }
   }
 
-  async function deleteSecret(name) {
-    if (!confirm(`删除密钥 ${name}? 此操作不可恢复。`)) return;
+  // Two-step inline confirm: native dialog calls can be
+  // suppressed by the browser (automation, "prevent dialogs"),
+  // which made delete clicks silently do nothing.
+  function armDelete(btn, name) {
+    if (btn.dataset.armed === "1") {
+      // dwell gate: an accidental double-click / key repeat landing
+      // within 400ms of arming must not delete; stay armed instead.
+      // A blocked activation resets the dwell clock, so a held-key
+      // repeat stream can never cross the gate: dwell runs from the
+      // last activation, and only a fresh click >=400ms after the
+      // stream ends confirms.
+      const armedAt = Number(btn.dataset.armedAt);
+      if (!Number.isFinite(armedAt) || armedAt <= 0) {
+        btn.dataset.armed = "";
+        btn.textContent = "删除";
+        btn.style.color = "";
+        return;
+      }
+      if (Date.now() - armedAt < 400) {
+        btn.dataset.armedAt = String(Date.now());
+        return;
+      }
+      // release gate: confirm requires a keyup/pointerup since
+      // arming; a held-key repeat stream never releases, so it
+      // can never confirm however long the initial delay is.
+      if (btn.dataset.released !== "1") {
+        btn.dataset.armedAt = String(Date.now());
+        return;
+      }
+      btn.dataset.armed = "";
+      deleteSecret(btn, name);
+      return;
+    }
+    btn.dataset.armed = "1";
+    btn.dataset.released = "";
+    btn.dataset.armedAt = String(Date.now());
+    btn.textContent = "确认删除? 不可恢复";
+    btn.style.color = "var(--err)";
+    secretMsg(`再点一次确认删除 ${name}`);
+    setTimeout(() => {
+      if (btn.dataset.armed === "1") {
+        btn.dataset.armed = "";
+        btn.textContent = "删除";
+        btn.style.color = "";
+      }
+    }, 5000);
+  }
+
+  async function deleteSecret(btn, name) {
+    btn.disabled = true;
+    btn.textContent = "删除中...";
     try {
       await api(`/secrets/${encodeURIComponent(name)}`, { method: "DELETE" });
       secretMsg(`已删除 ${name}`);
       await loadSecrets();
     } catch (e) {
+      btn.disabled = false;
+      btn.textContent = "删除";
+      btn.style.color = "";
       secretMsg("删除失败: " + (e.message || e), true);
     }
   }

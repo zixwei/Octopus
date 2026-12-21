@@ -90,10 +90,62 @@ def test_grants_fail_closed():
     assert "octopus-wake-smtp" in HTML and "仅 Hub 内部使用" in HTML
 
 
-def test_delete_confirm_and_encoded():
-    assert "confirm(" in HTML
-    assert "encodeURIComponent(name)" in HTML
-    assert 'method: "DELETE"' in HTML
+def test_delete_two_step_inline_confirm_and_encoded():
+    # native confirm() can be suppressed by the browser, which made
+    # delete clicks silently do nothing; confirmation is inline
+    block = HTML.split("const SYSTEM_SECRET_HEADS")[1].split(
+        '$("refresh-chats-btn").onclick')[0]
+    assert "confirm(" not in block
+    assert "armDelete(del, m.name)" in block
+    assert 'btn.dataset.armed === "1"' in block
+    assert "确认删除? 不可恢复" in block
+    assert "encodeURIComponent(name)" in block
+    assert 'method: "DELETE"' in block
+    # first click only arms: deleteSecret call lives solely in the
+    # armed branch, after the dwell gate
+    arm = block.split("function armDelete")[1].split(
+        "async function deleteSecret")[0]
+    assert arm.count("deleteSecret(btn, name)") == 1
+    armed_branch = arm.split('btn.dataset.armed === "1"')[1]
+    assert "deleteSecret(btn, name)" in armed_branch
+    # dwell gate: double-click / key repeat within 400ms cannot delete
+    assert "btn.dataset.armedAt = String(Date.now())" in arm
+    assert "Date.now() - armedAt < 400" in arm
+    assert arm.index("< 400") < arm.index("deleteSecret(btn, name)")
+    # B-REPEAT: a blocked activation resets the dwell clock before
+    # returning, so a held-key repeat stream never crosses the gate
+    blocked = arm.split("Date.now() - armedAt < 400")[1].split(
+        "deleteSecret(btn, name)")[0]
+    assert "btn.dataset.armedAt = String(Date.now())" in blocked
+    assert blocked.index("btn.dataset.armedAt") < blocked.index("return")
+    # M-3 fail-closed: non-finite / non-positive armedAt disarms
+    assert "!Number.isFinite(armedAt) || armedAt <= 0" in arm
+    # B-REPEAT-K1 release gate: arming clears released, only a real
+    # keyup/pointerup sets it, confirm branch requires it before
+    # deleteSecret, and repeat keydowns are filtered + reset dwell
+    assert 'btn.dataset.released = ""' in arm
+    assert 'del.onkeyup = () => { del.dataset.released = "1"; }' in block
+    assert 'del.onpointerup = () => { del.dataset.released = "1"; }' in block
+    assert 'if (btn.dataset.released !== "1")' in arm
+    assert arm.index('btn.dataset.released !== "1"') < arm.index(
+        "deleteSecret(btn, name)")
+    rel_blocked = arm.split('btn.dataset.released !== "1"')[1].split(
+        "deleteSecret(btn, name)")[0]
+    assert "btn.dataset.armedAt = String(Date.now())" in rel_blocked
+    assert "if (e.repeat)" in block
+    assert "e.preventDefault()" in block
+    # 5s revert disarms and restores the button
+    assert "}, 5000)" in arm
+    timer = arm.split("setTimeout(() => {")[1].split("}, 5000)")[0]
+    assert 'btn.dataset.armed = ""' in timer
+    assert 'btn.textContent = "删除"' in timer
+    # in-flight delete disables the button, failure re-enables it and
+    # shows the error; scope narrowed to deleteSecret body only
+    fn = block.split("async function deleteSecret")[1].split(
+        '$("secret-save-btn").onclick')[0]
+    assert "btn.disabled = true" in fn
+    assert "btn.disabled = false" in fn
+    assert 'secretMsg("删除失败: "' in fn
 
 
 def test_page_never_calls_expiry_reminders():
