@@ -284,6 +284,7 @@ import asyncio
 import hashlib
 import json
 import logging
+import os
 import math
 import random
 import re
@@ -332,6 +333,7 @@ from app.messaging.bus import bus
 from app import orchestration
 from app import storage as db
 from app import events as events_service
+from app import outbox as outbox_service
 from app import subscriptions
 from app import workflows as workflow_service
 from app import group_chats as group_chat_service
@@ -355,6 +357,7 @@ from app import skill_installs as skill_install_service
 from app import github_link as github_service
 from app import wake_notify
 from app import delivery_wake
+from app import tenant_isolation
 from app.storage import pool as _db_pool
 from octopus.fleet import FleetError  # importable via app._p0_path (imported by app.fleet)
 from octopus.fleet.constants import RESERVED_AGENT_IDS
@@ -422,6 +425,10 @@ _EMERGENCY_STOP_CREDENTIAL_MINTS = frozenset({
     ("POST", "/oauth/register"),
     ("POST", "/oauth/authorize"),
     ("POST", "/oauth/token"),
+    # P2 (#q4hrx1): session creation/exchange are credential mints (M-2 set).
+    ("POST", "/auth/session"),
+    ("POST", "/auth/session/exchange"),
+    ("POST", "/auth/session/rotate"),
 })
 
 
@@ -496,6 +503,118 @@ class _EmergencyStopMiddleware:
 
 
 app.add_middleware(_EmergencyStopMiddleware)
+
+
+class _SessionCsrfMiddleware:
+    """P2 (#q4hrx1): cookie writes need the CSRF triple; mixed
+    cookie+key credentials are refused, never guessed. Key-only
+    (agent/tenant API) writes are not browser writes and skip CSRF.
+    Login/exchange bootstrap: Origin/Host + custom header required."""
+
+    _BOOTSTRAP = frozenset({("POST", "/auth/session"),
+                            ("POST", "/auth/session/exchange")})
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope.get("type") != "http":
+            await self.app(scope, receive, send)
+            return
+        from app import browser_sessions as _bs
+
+        method = (scope.get("method") or "").upper()
+        path = (scope.get("path") or "/").rstrip("/") or "/"
+        headers = {k.decode("latin-1").lower(): v.decode("latin-1")
+                   for k, v in scope.get("headers") or []}
+        # Single normalization pipeline (#381 B-CSRF-DESYNC): parse the
+        # raw cookie header(s) once, store in scope; routes/identity
+        # read only scope. Ambiguous shapes are refused everywhere.
+        cookie, ambiguous = _bs.parse_session_cookie(scope.get("headers"))
+        scope["octopus_session_cookie"] = (cookie, ambiguous)
+        cookie = cookie or ""
+        has_key = bool(headers.get("x-api-key")) or (
+            (headers.get("authorization") or "").lower().startswith("bearer "))
+
+        async def deny(detail):
+            resp = JSONResponse({"detail": detail}, status_code=403)
+            await resp(scope, receive, send)
+
+        if ambiguous:
+            await deny("ambiguous_credentials")
+            return
+        if cookie and any(path == p or path.startswith(p + "/")
+                          for p in _bs.COOKIE_FORBIDDEN_PREFIXES):
+            resp = JSONResponse(
+                {"detail": "session cookie not accepted here"},
+                status_code=401)
+            await resp(scope, receive, send)
+            return
+
+        if cookie and has_key and (method, path) not in self._BOOTSTRAP:
+            await deny("mixed_credentials")
+            return
+        if method in ("GET", "HEAD", "OPTIONS"):
+            await self.app(scope, receive, send)
+            return
+        if (method, path) in self._BOOTSTRAP:
+            if not headers.get(_bs.CSRF_HEADER) or not _bs.check_origin_host(headers):
+                await deny("csrf_check_failed")
+                return
+            await self.app(scope, receive, send)
+            return
+        if cookie and not has_key:
+            sess = _bs.validate_session(cookie, touch=False)
+            if sess is None:
+                await self.app(scope, receive, send)  # route auth 401s
+                return
+            if not _bs.check_csrf(headers, sess):
+                await deny("csrf_check_failed")
+                return
+        await self.app(scope, receive, send)
+
+
+class _TenantIsolationMiddleware:
+    """#a132nv: tenant identity comes only from the authenticated
+    principal. A tenant_id query parameter is rejected on every route
+    (design default-reject, exception list empty; the budgets tenant
+    is a path segment checked against auth with a unified 404).
+    Also enforces the per-endpoint kill switch
+    (OCTOPUS_DISABLED_ROUTES) so one leaking endpoint can be closed
+    without stopping the Hub."""
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope.get("type") == "http":
+            from urllib.parse import parse_qs
+
+            query = parse_qs(
+                scope.get("query_string", b"").decode("latin-1"),
+                keep_blank_values=True)
+            if any(key.casefold() == "tenant_id" for key in query):
+                response = JSONResponse(
+                    {"detail": "tenant_id_not_allowed"}, status_code=400)
+                await response(scope, receive, send)
+                return
+            if tenant_isolation.route_disabled(
+                    scope.get("method") or "", scope.get("path") or ""):
+                response = JSONResponse(
+                    {"detail": "endpoint_disabled"}, status_code=503)
+                await response(scope, receive, send)
+                return
+        await self.app(scope, receive, send)
+
+# Middleware order (Starlette: last added = outermost), outer -> inner:
+# _TenantIsolationMiddleware (tenant_id query 400 + kill switch 503,
+# before any session touch) -> _SessionCsrfMiddleware (cookie single
+# parse + CSRF triple) -> _EmergencyStopMiddleware -> gzip -> router.
+# #381 B-MERGE: both middlewares retained, order pinned by tests
+# (kill switch closes session writes 503, ?tenant_id= with session
+# cookie 400).
+app.add_middleware(_SessionCsrfMiddleware)
+app.add_middleware(_TenantIsolationMiddleware)
 from app.routers import adapters as _adapters_router
 from app.routers import costs as _costs_router
 from app.routers import dispatch_score as _dispatch_score_router
@@ -836,6 +955,124 @@ async def health():
             "version": "1.0.0-fleet-kit", "db_pool": db.pool_stats()}
 
 
+# --- P2 (#q4hrx1) browser sessions -------------------------------------
+def _session_response(tenant_id, token, csrf, kicked):
+    resp = JSONResponse({"tenant_id": tenant_id, "role": "tenant_admin",
+                         "csrf_token": csrf, "kicked_sessions": len(kicked)})
+    from app import browser_sessions as _bs
+    resp.headers["set-cookie"] = _bs.cookie_header(token)
+    return resp
+
+
+def _mint_session(request, auth):
+    from app import browser_sessions as _bs
+    token, csrf, kicked = _bs.create_session(
+        auth["tenant_id"], ua=request.headers.get("user-agent", ""))
+    try:
+        audit.record(auth["tenant_id"], "session.created", auth["tenant_id"],
+                     {"kicked": len(kicked)})
+    except Exception:
+        pass
+    return _session_response(auth["tenant_id"], token, csrf, kicked)
+
+
+@app.post("/auth/session")
+def create_browser_session(request: Request, auth=Depends(require_tenant_auth)):
+    """Login: tenant key (header, never stored by PWA) -> session cookie."""
+    if auth.get("auth_kind") == "session":
+        raise HTTPException(status_code=403, detail="already a session")
+    return _mint_session(request, auth)
+
+
+@app.post("/auth/session/exchange")
+def exchange_browser_session(request: Request,
+                             auth=Depends(require_tenant_auth)):
+    """Migration: valid unrevoked tenant key -> session, then the old
+    key is tombstoned. Rate: IP 10/min, tenant 30/min; over-limit
+    creates no session and does not revoke the key."""
+    from app import browser_sessions as _bs
+    from app.identity import keyhash as _kh
+
+    if auth.get("auth_kind") == "session":
+        raise HTTPException(status_code=403, detail="already a session")
+    ip = request.client.host if request.client else "unknown"
+    if not _bs.exchange_limiter.allow(f"ip:{ip}", _bs.EXCHANGE_IP_LIMIT):
+        raise HTTPException(status_code=429, detail="exchange rate limited")
+    if not _bs.exchange_limiter.allow(
+            f"tenant:{auth['tenant_id']}", _bs.EXCHANGE_TENANT_LIMIT):
+        raise HTTPException(status_code=429, detail="exchange rate limited")
+    resp = _mint_session(request, auth)
+    presented = request.headers.get("x-api-key") or ""
+    hashes = list(_kh.presented_hashes(
+        presented, os.environ.get(_kh.PEPPER_ENV, "")).values()) \
+        if presented else []
+    _bs.tombstone_tenant_key(hashes, auth["tenant_id"])
+    try:
+        audit.record(auth["tenant_id"], "session.exchanged",
+                     auth["tenant_id"], {"old_key_revoked": bool(hashes)})
+    except Exception:
+        pass
+    return resp
+
+
+@app.get("/auth/session")
+def current_browser_session(request: Request):
+    from app import browser_sessions as _bs
+    from app.identity import _session_auth
+    # Same layer as every session route: stop revokes + 401, no touch
+    # during stop (#381 B-STOP-SSE).
+    if _session_auth(request) is None:
+        raise HTTPException(status_code=401, detail="invalid or expired session")
+    token = _bs.session_token_from_scope(request.scope) or ""
+    sess = request.state.session
+    return {"tenant_id": sess["tenant_id"], "role": sess["role"],
+            "csrf_token": _bs.csrf_for(token),
+            "session_epoch": sess["session_epoch"],
+            "role_epoch": sess["role_epoch"],
+            "absolute_deadline": sess["absolute_deadline"]}
+
+
+@app.delete("/auth/session")
+def delete_browser_session(request: Request):
+    from app import browser_sessions as _bs
+    token = _bs.session_token_from_scope(request.scope) or ""
+    sess = _bs.validate_session(token, touch=False)
+    _bs.revoke_session(token, reason="logout")
+    if sess:
+        try:
+            audit.record(sess["tenant_id"], "session.revoked",
+                         sess["tenant_id"], {"reason": "logout"})
+        except Exception:
+            pass
+    resp = JSONResponse({"revoked": True})
+    resp.headers["set-cookie"] = _bs.clear_cookie_header()
+    return resp
+
+
+@app.post("/auth/session/rotate")
+def rotate_browser_session(request: Request):
+    from app import browser_sessions as _bs
+    token = _bs.session_token_from_scope(request.scope) or ""
+    out = _bs.rotate_session(token, ua=request.headers.get("user-agent", ""))
+    if out is None:
+        raise HTTPException(status_code=401, detail="invalid or expired session")
+    new_token, csrf, kicked = out
+    sess = _bs.validate_session(new_token, touch=False)
+    return _session_response(sess["tenant_id"], new_token, csrf, kicked)
+
+
+@app.post("/admin/sessions/revoke-all")
+def revoke_all_browser_sessions(auth=Depends(require_tenant_auth)):
+    from app import browser_sessions as _bs
+    n = _bs.revoke_all(auth["tenant_id"], reason="admin_revoke_all")
+    try:
+        audit.record(auth["tenant_id"], "session.revoke_all",
+                     auth["tenant_id"], {"revoked": n})
+    except Exception:
+        pass
+    return {"revoked": n}
+
+
 class AgentIn(BaseModel):
     agent_id: str = Field(min_length=1)
     name: str = Field(min_length=1)
@@ -1006,6 +1243,10 @@ class ConnectCodeIn(BaseModel):
     name: str = Field(default="", max_length=128)
     vendor: str = Field(default="", max_length=64)
     capabilities: list[str] = []
+    # #a132nv: scopes the issued agent key will be bound to; None =
+    # default explicit set (all but admin). Out-of-enum is refused
+    # at creation, never silently widened.
+    scopes: list[str] | None = None
     ttl_minutes: int = Field(default=15, ge=1, le=60)
 
 
@@ -1032,13 +1273,19 @@ def create_connect_code(body: ConnectCodeIn, auth=Depends(require_tenant_auth)):
         body.capabilities = registry.validate_capabilities(body.capabilities)
     except ValueError:
         raise HTTPException(status_code=400, detail="invalid_capability")
+    try:
+        scopes = (tenant_isolation.validate_scopes(body.scopes)
+                  if body.scopes is not None
+                  else tenant_isolation.DEFAULT_AGENT_SCOPES)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="invalid_scope")
     code = secrets.token_urlsafe(32)
     now = datetime.now(timezone.utc)
     expires = now + timedelta(minutes=body.ttl_minutes)
     db.create_connect_code(
         identity.keyhash.hash_key(code), auth["tenant_id"], agent_id,
         body.name.strip(), body.vendor.strip(), body.capabilities,
-        expires.isoformat(), now.isoformat(),
+        expires.isoformat(), now.isoformat(), scopes=scopes,
     )
     audit.record(auth["tenant_id"], "connect_code.create", agent_id,
                  {"ttl_minutes": body.ttl_minutes,
@@ -3721,10 +3968,26 @@ def return_task(task_id: str, body: ReturnTaskIn,
     return updated
 
 
+
+def _resolve_event_cursor(request, after_seq, since, tenant_id_param):
+    """#ppdhtn: tenant only from auth (param present -> 400); cursor
+    priority after_seq > Last-Event-ID > legacy since > snapshot."""
+    if tenant_id_param is not None:
+        raise HTTPException(status_code=400, detail="tenant_id parameter not accepted")
+    try:
+        return outbox_service.resolve_cursor(
+            after_seq=after_seq,
+            last_event_id=request.headers.get("last-event-id") if request else None,
+            since=since)
+    except outbox_service.OutboxValidationError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
 @app.get("/events/stream")
 async def events_stream(
     request: Request,
-    since: int | None = Query(default=None),
+    since: str | None = Query(default=None),
+    after_seq: str | None = Query(default=None),
+    tenant_id: str | None = Query(default=None),
     tasks: str | None = Query(default=None),
     auth=Depends(require_api_key),
 ):
@@ -3743,6 +4006,7 @@ async def events_stream(
     """
     if auth.get("agent_id") is not None:
         raise HTTPException(status_code=401, detail="tenant credential required")
+    cursor = _resolve_event_cursor(request, after_seq, since, tenant_id)
     tenant_id = auth["tenant_id"]
     task_filter = events_service.parse_tasks_param(tasks)
     # Legacy issue 4: the design's normative value is 400 (not the 404
@@ -3753,20 +4017,27 @@ async def events_stream(
             t = db.get_task(tid)
             if t is None or t["tenant_id"] != tenant_id:
                 raise HTTPException(status_code=400, detail=f"unknown task {tid}")
+    _check = None
+    if auth.get("auth_kind") == "session":
+        from app import browser_sessions as _bs
+        _tok = _bs.session_token_from_scope(request.scope) or ""
+        # Stop-aware: emergency stop closes the stream and revokes in
+        # DB, so lifting the stop never revives the session.
+        _check = lambda: _bs.session_alive(_tok)  # noqa: E731
     return StreamingResponse(
-        events_service.stream_response_body(tenant_id, since, task_filter),
+        events_service.stream_response_body(
+            tenant_id, cursor, task_filter, session_check=_check),
         media_type="text/event-stream",
-        headers={
-            "Cache-Control": "no-cache",
-            "Connection": "keep-alive",
-            "X-Accel-Buffering": "no",
-        },
+        headers=dict(outbox_service.SSE_HEADERS),
     )
 
 
 @app.get("/events")
 def events_catchup(
-    since: int | None = Query(default=None),
+    request: Request,
+    since: str | None = Query(default=None),
+    after_seq: str | None = Query(default=None),
+    tenant_id: str | None = Query(default=None),
     tasks: str | None = Query(default=None),
     limit: int = Query(default=100, ge=1, le=500),
     auth=Depends(require_api_key),
@@ -3798,6 +4069,7 @@ def events_catchup(
     same outbox rows, filtered to those tasks. The tenant-credential path
     is unchanged (no `tasks` = whole tenant). GET /events/stream still
     rejects agent credentials with 401."""
+    cursor = _resolve_event_cursor(request, after_seq, since, tenant_id)
     tenant_id = auth["tenant_id"]
     task_filter = events_service.parse_tasks_param(tasks)
     agent_id = auth.get("agent_id")
@@ -3821,27 +4093,32 @@ def events_catchup(
             if t is None or t["tenant_id"] != tenant_id:
                 raise HTTPException(status_code=400, detail=f"unknown task {tid}")
     rows = db.list_hub_events_after(
-        since or 0, tenant_id=tenant_id, tasks=task_filter, limit=limit + 1
+        cursor or 0, tenant_id=tenant_id, tasks=task_filter, limit=limit + 1
     )
     has_more = len(rows) > limit
     rows = rows[:limit]
-    out_events = [
-        {
+    out_events = []
+    for r in rows:
+        envelope = mcp_policy.clean_surrogates_deep(
+            loads_stored_json(r["envelope_json"],
+                {"_unparseable_envelope": True}))
+        # #ppdhtn: unknown schema_version skipped+warned, latest_seq
+        # below still advances past it (rows[-1], pre-filter).
+        if events_service._skip_unknown_version(envelope, r["tenant_seq"]):
+            continue
+        out_events.append({
             "event_type": r["event_type"],
             "seq": r["tenant_seq"],
-            "envelope": mcp_policy.clean_surrogates_deep(
-                loads_stored_json(r["envelope_json"],
-                    {"_unparseable_envelope": True})),
-        }
-        for r in rows
-    ]
-    latest_seq = rows[-1]["tenant_seq"] if rows else (since or 0)
-    resync = db.hub_event_seq_is_outside_retention(tenant_id, since or 0)
+            "envelope": envelope,
+        })
+    latest_seq = rows[-1]["tenant_seq"] if rows else (cursor or 0)
+    resync = db.hub_event_seq_is_outside_retention(tenant_id, cursor or 0)
     return {
         "events": out_events,
         "latest_seq": latest_seq,
         "has_more": has_more,
         "resync": resync,
+        "resync_required": resync,
     }
 
 
@@ -4521,6 +4798,12 @@ def require_budget_admin(
     Agent keys cannot set limits. require_task_auth accepts tenant, agent
     and operator keys, so agent keys are rejected here with 403."""
     if auth.get("auth_kind") == "operator":
+        # #a132nv: cross-tenant system scope is explicit and audited,
+        # never a silent default.
+        with tenant_isolation.SystemScope("operator budget access"):
+            audit.record(tenant_id, "system_scope.access", tenant_id, {
+                "principal": audit.principal(auth),
+                "reason": "operator budget access"})
         return auth
     if auth.get("auth_kind") == "agent":
         raise HTTPException(status_code=403, detail="tenant admin credential required")
@@ -5536,6 +5819,16 @@ def archive_task_memories(body: dict = Body(...),
 
 @app.post("/memories/import")
 def import_memories(body: dict = Body(...), auth=Depends(require_api_key)):
+    # #a132nv restore/import matrix: the whole package is validated
+    # before any write -- any tenant stamp naming another tenant, or
+    # an unstamped entry whose memory_id belongs to another tenant,
+    # is a unified 404 and nothing lands in the caller's tenant.
+    try:
+        tenant_isolation.check_import_package(
+            tenant_isolation.context_from_auth(auth), body,
+            db.memory_owner_tenant)
+    except tenant_isolation.TenantIsolationError as exc:
+        raise HTTPException(status_code=exc.status, detail=exc.detail)
     result = _memory_call(memory_service.import_memories, auth, body)
     _memory_audit(auth, "memory.import", {
         "memory_id": "", "layer": str(body.get("layer") or "shared"),

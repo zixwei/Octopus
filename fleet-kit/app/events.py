@@ -26,12 +26,31 @@ import logging
 
 from starlette.concurrency import run_in_threadpool
 
+from app import outbox
 from app import storage as db
 from app.messaging import clean_surrogates_deep, loads_stored_json
 
 logger = logging.getLogger(__name__)
 
-HEARTBEAT_INTERVAL_SECONDS = 25
+_unknown_version_skipped = 0
+
+
+def unknown_version_skipped_count() -> int:
+    """#ppdhtn: read-side unknown schema_version rows skipped+warned."""
+    return _unknown_version_skipped
+
+
+def _skip_unknown_version(envelope, tenant_seq) -> bool:
+    global _unknown_version_skipped
+    if outbox.envelope_version_known(envelope):
+        return False
+    _unknown_version_skipped += 1
+    logger.warning(
+        "skipping hub_event tenant_seq=%s unknown schema_version=%r",
+        tenant_seq, envelope.get("schema_version") if isinstance(envelope, dict) else None)
+    return True
+
+HEARTBEAT_INTERVAL_SECONDS = 15  # #ppdhtn design v2.3: 15s
 FORWARDER_POLL_INTERVAL_SECONDS = 0.1
 FORWARDER_IDLE_BACKOFF_SECONDS = 0.25
 REPLAY_LIMIT = 500
@@ -171,6 +190,9 @@ async def forwarder_loop():
                 envelope = clean_surrogates_deep(loads_stored_json(
                     row["envelope_json"],
                     {"_unparseable_envelope": True}))
+                if _skip_unknown_version(envelope, row["tenant_seq"]):
+                    last_seen_seq = row["seq"]
+                    continue
                 await _publish_to_subscribers(
                     row["tenant_id"], row["task_id"], row["tenant_seq"],
                     row["event_type"], envelope,
@@ -193,7 +215,7 @@ def replay_rows(tenant_id, since_seq, tasks):
     )
 
 
-async def stream_response_body(tenant_id, since_seq, tasks):
+async def stream_response_body(tenant_id, since_seq, tasks, session_check=None):
     """Generator consumed by the StreamingResponse in app/main.py.
 
     - since_seq is None: no replay at all (design §2.5 step 5: a first
@@ -217,6 +239,8 @@ async def stream_response_body(tenant_id, since_seq, tasks):
     """
     # Register first (see docstring): the queue must exist before the
     # first replay yield suspends this generator.
+    if session_check is not None and not session_check():
+        return
     sub = Subscriber(tenant_id, tasks)
     registry.add(sub)
     # Watermark for live-queue dedup: seqs at or below it are already
@@ -230,16 +254,23 @@ async def stream_response_body(tenant_id, since_seq, tasks):
                 latest = db.get_max_hub_event_seq(tenant_id=tenant_id)
                 watermark = latest or 0
                 yield sse_frame(
-                    "resync", {"reason": "replay_overflow", "latest_seq": latest}
+                    "resync", {"reason": "resync_required",
+                               "resync_required": True,
+                               "latest_seq": latest}
                 )
             else:
                 for row in rows:
+                    if session_check is not None and not session_check():
+                        return
                     envelope = clean_surrogates_deep(loads_stored_json(
                     row["envelope_json"],
                     {"_unparseable_envelope": True}))
+                    # Watermark advances past skipped unknown-version
+                    # rows too (#ppdhtn v2.5): never blocked by them.
+                    watermark = row["tenant_seq"]
+                    if _skip_unknown_version(envelope, row["tenant_seq"]):
+                        continue
                     yield sse_frame(row["event_type"], envelope, event_id=row["tenant_seq"])
-                if rows:
-                    watermark = rows[-1]["tenant_seq"]
 
         while True:
             try:
@@ -247,12 +278,18 @@ async def stream_response_body(tenant_id, since_seq, tasks):
                     sub.queue.get(), timeout=HEARTBEAT_INTERVAL_SECONDS
                 )
             except asyncio.TimeoutError:
+                # P2: verify session epoch/expiry before each heartbeat;
+                # revoked/expired/emergency sessions close within 15s.
+                if session_check is not None and not session_check():
+                    break
                 yield heartbeat_frame()
                 continue
             if sub.disconnected:
                 break
             if seq <= watermark:
                 continue
+            if session_check is not None and not session_check():
+                break
             yield sse_frame(event_type, envelope, event_id=seq)
     finally:
         registry.remove(sub)

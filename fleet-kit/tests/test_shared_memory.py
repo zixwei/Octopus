@@ -591,25 +591,25 @@ def test_import_memory_id_cannot_overwrite_others_or_foreign(client):
     r = client.post("/memories/import", headers=M2,
                     json={"items": [same], "layer": "shared"})
     assert r.json()["skipped"] == 1 and r.json()["errors"] == []
-    # Cross-tenant: created under a fresh id, original untouched.
+    # Cross-tenant (#a132nv): an entry whose memory_id belongs to
+    # another tenant refuses the whole package, unified 404, and
+    # nothing lands in the importing tenant.
     r = client.post("/memories/import", headers=ADMIN_B,
                     json={"items": [forged], "layer": "shared"})
-    assert r.json()["created"] == 1 and r.json()["errors"] == [], r.text
+    assert r.status_code == 404, r.text
     foreign = client.get("/memories/export?layer=shared",
                          headers=ADMIN_B).json()["items"]
-    assert len(foreign) == 1
-    assert foreign[0]["memory_id"] != entry["memory_id"]
+    assert foreign == []
     got = client.get(f"/memories/{entry['memory_id']}", headers=M1).json()
     assert got["content"] == "原内容" and got["version"] == 1
 
 
 def test_foreign_export_reimport_converges(client):
-    # F1 triple-prime: an id held by a row the importer cannot match (another
-    # tenant's, or an invisible private row) creates a copy under a
-    # fresh id, but the file-id -> fresh-id mapping is not stored,
-    # so re-importing the same foreign file must converge by full
-    # field tuple instead of creating fresh copies every time --
-    # duplicate titles included, both items and markdown forms.
+    # #a132nv supersedes the F1 triple-prime foreign-copy behaviour:
+    # a real export is tenant-stamped (top level, per item, markdown
+    # marker), so importing it into another tenant is a unified 404
+    # in both forms and nothing lands there. The same-tenant
+    # invisible-private-id convergence below is unchanged.
     _add(client, ADMIN, title="重复条", content="第一版",
          layer="shared", category="甲", source="源一")
     _add(client, ADMIN, title="重复条", content="第二版",
@@ -619,23 +619,14 @@ def test_foreign_export_reimport_converges(client):
     exp = client.get("/memories/export?layer=shared",
                      headers=ADMIN).json()
     assert exp["total"] == 3
-    r = client.post("/memories/import", headers=ADMIN_B,
-                    json={"items": exp["items"], "layer": "shared"})
-    assert r.json() == {"created": 3, "updated": 0, "skipped": 0,
-                        "errors": [], "total": 3}, r.text
-    for payload in ({"items": exp["items"]},
-                    {"markdown": exp["markdown"]},
-                    {"items": exp["items"]}):
+    for payload in (exp, {"items": exp["items"]},
+                    {"markdown": exp["markdown"]}):
         r = client.post("/memories/import", headers=ADMIN_B,
                         json={**payload, "layer": "shared"})
-        assert r.json() == {"created": 0, "updated": 0, "skipped": 3,
-                            "errors": [], "total": 3}, r.text
+        assert r.status_code == 404, r.text
     rows = client.get("/memories/export?layer=shared",
                       headers=ADMIN_B).json()["items"]
-    assert len(rows) == 3
-    assert {(m["title"], m["content"]) for m in rows} == {
-        ("重复条", "第一版"), ("重复条", "第二版"),
-        ("唯一条", "唯一内容")}
+    assert rows == []
     # Invisible id (someone else's private row), same convergence,
     # and the original private row stays untouched and unreadable.
     secret = _add(client, M1, title="私人条", content="私人内容").json()
