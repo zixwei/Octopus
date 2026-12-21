@@ -596,6 +596,112 @@ def test_oauth_error_headers_all_endpoints(hub, monkeypatch):
     assert resp.headers["referrer-policy"] == "no-referrer"
 
 
+def _assert_oauth_heads(resp):
+    assert resp.headers["cache-control"] == "no-store", resp.text
+    assert resp.headers["referrer-policy"] == "no-referrer", resp.text
+
+
+def test_oauth_headers_middleware_layer_shapes(hub, monkeypatch):
+    """B-HEADERS residual: middleware-layer refusals carry heads."""
+    oauth_hub, _ = hub
+    from fastapi.testclient import TestClient
+    from app import main
+    client = TestClient(main.app)
+    tenant = {"X-API-Key": "smoke-test-key"}
+
+    # (2) tenant-isolation refusal on all five endpoints.
+    iso_cases = [
+        client.get("/oauth/bindings", headers=tenant,
+                   params={"tenant_id": "x"}),
+        client.post("/oauth/notion/start", headers=tenant, json={},
+                    params={"tenant_id": "x"}),
+        client.post("/oauth/notion/paste-token", headers=tenant,
+                    json={"account": "ws-1",
+                          "token": "paste-token-123"},
+                    params={"tenant_id": "x"}),
+        client.get("/oauth/notion/callback",
+                   params={"code": "x", "state": "y",
+                           "tenant_id": "x"}),
+        client.delete("/oauth/notion/binding", headers=tenant,
+                      params={"account": "ws-1", "tenant_id": "x"}),
+    ]
+    for resp in iso_cases:
+        assert resp.status_code == 400, resp.text
+        assert resp.json()["detail"] == "tenant_id_not_allowed"
+        _assert_oauth_heads(resp)
+
+    # Sibling middleware shapes: kill switch 503, CSRF mixed
+    # credentials 403, unknown oauth path 404.
+    monkeypatch.setenv("OCTOPUS_DISABLED_ROUTES",
+                       "POST /oauth/{provider}/start")
+    resp = client.post("/oauth/notion/start", headers=tenant, json={})
+    assert resp.status_code == 503, resp.text
+    _assert_oauth_heads(resp)
+    monkeypatch.delenv("OCTOPUS_DISABLED_ROUTES")
+    resp = client.post(
+        "/oauth/notion/start", json={},
+        headers={**tenant,
+                 "Cookie": "__Host-octopus_session=abc123"})
+    assert resp.status_code == 403, resp.text
+    _assert_oauth_heads(resp)
+    resp = client.get("/oauth/no-such-path", headers=tenant)
+    assert resp.status_code == 404, resp.text
+    _assert_oauth_heads(resp)
+
+    # (1) emergency-stop POST mint branch, three endpoints.
+    monkeypatch.setenv("OCTOPUS_MCP_EMERGENCY_STOP", "1")
+    for path, payload in [
+            ("/oauth/notion/start", {}),
+            ("/oauth/notion/paste-token",
+             {"account": "ws-1", "token": "paste-token-123"}),
+            ("/oauth/notion/refresh", {"account": "ws-1"})]:
+        resp = client.post(path, headers=tenant, json=payload)
+        assert resp.status_code == 403, resp.text
+        _assert_oauth_heads(resp)
+    monkeypatch.delenv("OCTOPUS_MCP_EMERGENCY_STOP")
+    # Stop refusals minted nothing.
+    assert oauth_hub.list_bindings("demo-tenant") == []
+
+    # Non-oauth responses are not rewritten by the oauth layer.
+    resp = client.get("/health")
+    assert resp.headers.get("referrer-policy") != "no-referrer" \
+        or resp.headers.get("cache-control") != "no-store"
+
+
+def test_oauth_start_audit_failure_503_no_state(hub, monkeypatch):
+    """B-HEADERS-3: start audit raises -> 503 + heads, zero rows."""
+    oauth_hub, _ = hub
+    from fastapi.testclient import TestClient
+    from app import main
+    client = TestClient(main.app)
+    tenant = {"X-API-Key": "smoke-test-key"}
+
+    def boom(*args, **kwargs):
+        raise RuntimeError("audit down")
+
+    monkeypatch.setattr(main.audit, "record", boom)
+    resp = client.post("/oauth/notion/start", headers=tenant, json={})
+    assert resp.status_code == 503, resp.text
+    assert resp.json()["detail"] == "oauth_audit_failed"
+    _assert_oauth_heads(resp)
+    from app import storage as db
+    with db.connect() as conn:
+        oauth_hub.ensure_schema(conn)
+        rows = conn.execute(
+            "SELECT COUNT(*) FROM oauth_states").fetchone()[0]
+    assert rows == 0
+    # Service layer same contract without the handler.
+    with pytest.raises(oauth_hub.OAuthError) as e:
+        oauth_hub.start("tenant-a", "notion",
+                        audit_hook=_boom_audit)
+    assert e.value.code == "oauth_audit_failed"
+    assert e.value.status == 503
+    with db.connect() as conn:
+        rows = conn.execute(
+            "SELECT COUNT(*) FROM oauth_states").fetchone()[0]
+    assert rows == 0
+
+
 def test_agent_key_refused_403(hub, monkeypatch):
     oauth_hub, _ = hub
     from app.identity.keyhash import hash_key_map

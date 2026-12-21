@@ -286,8 +286,15 @@ def _resolve_account(provider, body):
 _VERIFIER_RE = re.compile(r"^[A-Za-z0-9\-._~]{43,128}$")
 
 
-def start(tenant_id, provider, redirect_uri=None):
-    """Mint state; returns (authorize_url, session_cookie_value)."""
+def start(tenant_id, provider, redirect_uri=None, audit_hook=None):
+    """Mint state; returns (authorize_url, session_cookie_value).
+
+    Audit-before-commit (same rule as _bind): the audit hook runs
+    after validation but before the state row is inserted, so an
+    audit failure mints nothing (503 oauth_audit_failed, zero state
+    rows). The converse phantom (audit landed, insert then fails)
+    over-reports an attempt, never under-reports an effect.
+    """
     cfg = provider_config(provider)
     if not cfg["client_id"] or not cfg["client_secret"] \
             or not cfg["redirect_uri"]:
@@ -306,6 +313,11 @@ def start(tenant_id, provider, redirect_uri=None):
     enc, version = _encrypt(tenant_id, provider, "state-verifier",
                             {"verifier": verifier})
     now = _now()
+    if audit_hook is not None:
+        try:
+            audit_hook(tenant_id, provider, "")
+        except Exception:
+            raise OAuthError("oauth_audit_failed", 503)
     with db.connect() as conn:
         ensure_schema(conn)
         conn.execute(

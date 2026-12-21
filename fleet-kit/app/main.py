@@ -622,15 +622,62 @@ class _TenantIsolationMiddleware:
                 return
         await self.app(scope, receive, send)
 
+class _OAuthHeadersMiddleware:
+    """P3 (#b3lnso) B-HEADERS: oauth no-store/no-referrer converge
+    at one outermost layer. Every /oauth response -- handler,
+    middleware refusal (emergency stop, tenant isolation, CSRF,
+    kill switch), 404, or unhandled 500 -- carries both heads, so
+    no error branch can leak them by constructing its own response
+    below this layer. Non-oauth paths are untouched."""
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        path = scope.get("path") or ""
+        if scope.get("type") != "http" or not (
+                path == "/oauth" or path.startswith("/oauth/")):
+            await self.app(scope, receive, send)
+            return
+        started = False
+
+        async def send_with_heads(message):
+            nonlocal started
+            if message.get("type") == "http.response.start":
+                started = True
+                headers = [
+                    (k, v) for k, v in message.get("headers") or []
+                    if k.lower() not in (b"cache-control",
+                                         b"referrer-policy")]
+                headers.append((b"cache-control", b"no-store"))
+                headers.append((b"referrer-policy", b"no-referrer"))
+                message = {**message, "headers": headers}
+            await send(message)
+
+        try:
+            await self.app(scope, receive, send_with_heads)
+        except Exception:
+            if started:
+                raise
+            response = JSONResponse(
+                {"detail": "internal_error"}, status_code=500,
+                headers={"Cache-Control": "no-store",
+                         "Referrer-Policy": "no-referrer"})
+            await response(scope, receive, send)
+
+
 # Middleware order (Starlette: last added = outermost), outer -> inner:
-# _TenantIsolationMiddleware (tenant_id query 400 + kill switch 503,
-# before any session touch) -> _SessionCsrfMiddleware (cookie single
-# parse + CSRF triple) -> _EmergencyStopMiddleware -> gzip -> router.
+# _OAuthHeadersMiddleware (oauth heads on every /oauth response,
+# incl. refusals/500 below) -> _TenantIsolationMiddleware
+# (tenant_id query 400 + kill switch 503, before any session
+# touch) -> _SessionCsrfMiddleware (cookie single parse + CSRF
+# triple) -> _EmergencyStopMiddleware -> gzip -> router.
 # #381 B-MERGE: both middlewares retained, order pinned by tests
 # (kill switch closes session writes 503, ?tenant_id= with session
 # cookie 400).
 app.add_middleware(_SessionCsrfMiddleware)
 app.add_middleware(_TenantIsolationMiddleware)
+app.add_middleware(_OAuthHeadersMiddleware)
 from app.routers import adapters as _adapters_router
 from app.routers import costs as _costs_router
 from app.routers import dispatch_score as _dispatch_score_router
@@ -1567,12 +1614,14 @@ class OAuthPasteIn(BaseModel):
 def oauth_start(provider: str, body: OAuthStartIn,
                 auth=Depends(require_tenant_auth)):
     try:
+        # Audit-before-commit inside start(): an audit failure is
+        # 503 oauth_audit_failed with no state row minted.
         url, session = oauth_service.start(
-            auth["tenant_id"], provider, body.redirect_uri)
+            auth["tenant_id"], provider, body.redirect_uri,
+            audit_hook=_oauth_audit_hook(
+                "oauth.start", audit.principal(auth)))
     except oauth_service.OAuthError as exc:
         raise _oauth_http(exc)
-    audit.record(auth["tenant_id"], "oauth.start", provider,
-                 {"principal": audit.principal(auth)})
     resp = JSONResponse({"authorize_url": url},
                         headers=_OAUTH_NO_STORE)
     resp.set_cookie(oauth_service.SESSION_COOKIE, session,

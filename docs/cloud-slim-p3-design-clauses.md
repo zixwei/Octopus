@@ -33,8 +33,13 @@ glm-5p3 采纳), wuse exact-head 复核, xuse 验收, DO NOT MERGE.
   tombstone 后旧 token 不可用, 重连须新授权; 恢复/重试不复活.
 - 粘贴令牌备路: scope 只读连接器 (scope_policy=readonly, 使用时强制:
   写操作拒绝), 过期 24h 读取时强制, 不落日志.
-- 回调/粘贴/刷新响应 Cache-Control no-store + Referrer-Policy no-referrer
-  (含错误分支); 日志不记 code/token/state/secret 原文.
+- 一切 /oauth 响应 Cache-Control no-store + Referrer-Policy no-referrer,
+  收敛于单一最外层中间件 (含 handler 错误分支与中间件拒绝:
+  停机 POST 铸造 403、tenant_id 隔离 400、CSRF 403、kill-switch
+  503、404、未处理 500); 日志不记 code/token/state/secret 原文.
+- start 审计先于 state 行落库 (audit-before-commit, 同 _bind 口径):
+  审计失败 503 oauth_audit_failed 且零 state 行; 反向幻影审计
+  (审计已落、insert 后失败) 只多报尝试, 永不少报效果.
 - 单 secret 切换窗口 72h: 窗口内失败回滚只回窗口内有效旧 secret,
   窗口外不可回滚 (计划层钉, 真轮换 R-01 另批).
 - 新包停注入 Notion client_secret: workflow 不再写 notion secret 进
@@ -48,7 +53,8 @@ glm-5p3 采纳), wuse exact-head 复核, xuse 验收, DO NOT MERGE.
 |---|---|---|---|
 | state 原子消费绑 tenant+session+provider+redirect+verifier hash, 管理员发起, 回调重验角色 | oauth_hub.start/callback + interim cookie | 并发重放只一胜; 跨租户/过期/降权/无 cookie/redirect 不精确全拒; agent key 发起 403 | 非原子 SELECT-then-UPDATE / 去 session 绑定 / 去角色重验转红 |
 | PKCE S256 verifier 43-128 | start 生成 + 交换带 verifier | challenge=sha256(verifier) b64url; verifier 长度边界 | 明文存 verifier / 弱 challenge 转红 |
-| 日志脱敏 + no-store/no-referrer 全分支 | 回调/粘贴/刷新端点 | 触发回调后日志扫描无 code/token/state/secret; 成功与错误响应两头齐 | 记原文 / 错误分支漏头转红 |
+| 日志脱敏 + no-store/no-referrer 全分支 | 最外层 _OAuthHeadersMiddleware 收敛一切 /oauth 响应 | handler 成功/错误两头齐; 停机 POST 三端点 403、隔离拒绝五端点 400、CSRF 403、kill-switch 503、404 逐形两头齐; 非 oauth 响应不改头 | 删最外层补头 -> 中间件层各形转红; 记原文转红 |
+| start 审计先于 state 落库 | oauth_hub.start audit_hook 在 INSERT 前 | 审计抛错 503 oauth_audit_failed + 两头 + oauth_states 零行 | 审计移回 insert 后 / handler 不传 hook -> 零行/503 钉转红 |
 | 跨租户改绑拒; 同租户重绑拒; account 解析不到拒 | 绑定写入 | 已绑被另一租户改绑 409; 同租户重绑 409; 无 account 响应拒绑不落库 | 改绑放行 / token 哈希冒充 account 转红 |
 | 断开撤销 + tombstone 不复活 | DELETE binding | 断开后旧 token 读拒; tombstone 在; 重连须新 state | 删 tombstone / 断开不撤销转红 |
 | envelope AAD tenant+provider+account, key version, 无 version 重授权不降级, 轮换重加密 | oauth_hub envelope | 错 AAD 解不开; 库中无明文 token; 未知 version needs_reauth; 轮换后新 version 可解旧 version 行 CAS | 明文降级 / AAD 去 account 转红 |
