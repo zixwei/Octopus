@@ -68,6 +68,7 @@ import time
 from fastapi import Header, HTTPException, Request
 
 from app import config
+from app import tenant_isolation
 from app.identity import keyhash
 from app.identity.attempts import AuthAttemptLimiter
 
@@ -411,6 +412,13 @@ def validate_key_config() -> list:
         tenant_id = entry.get("tenant_id") if isinstance(entry, dict) else None
         if not valid_tenant_id(tenant_id):
             problems.append(f"AI_FLEET_AGENT_API_KEYS: invalid tenant id {tenant_id!r}")
+        if isinstance(entry, dict) and entry.get("scopes") is not None:
+            try:
+                tenant_isolation.validate_scopes(entry["scopes"])
+            except ValueError:
+                problems.append(
+                    "AI_FLEET_AGENT_API_KEYS: scope outside the "
+                    "tenant-isolation scope enum")
     if config.API_KEY and not keyhash.is_hashed(config.API_KEY):
         problems.append(f"{API_KEY_ENV} is not in hashed form; {MIGRATION_HINT}")
     pepper = _pepper()
@@ -464,6 +472,18 @@ def _guarded(request: Request, realm: str, x_api_key: str, check):
 
 def _check_client_key(request: Request, x_api_key: str) -> dict:
     presented = keyhash.presented_hashes(x_api_key, _pepper())
+    # P2 (#q4hrx1) G1: a tenant key exchanged for a browser session is
+    # tombstoned by hash and never revives on the old key path.
+    try:
+        from app import browser_sessions as _bs
+
+        if _bs.tenant_key_revoked(list(presented.values())):
+            raise HTTPException(status_code=401, detail="invalid or missing API key")
+    except HTTPException:
+        raise
+    except Exception:
+        # Tombstone store unreadable: fail closed, never revive (G1).
+        raise HTTPException(status_code=401, detail="invalid or missing API key")
     # All three lookups always run (no short-circuit), each over every entry.
     entry = keyhash.find(presented, _hashed_entries(_agent_key_map()))
     if entry is None:
@@ -497,7 +517,25 @@ def _check_client_key(request: Request, x_api_key: str) -> dict:
         if agent is None or agent["status"] != "Active":
             request.state.claimed = {"tenant_id": tenant_id, "agent_id": agent_id}
             raise HTTPException(status_code=401, detail="invalid agent credential")
-        auth = {"tenant_id": tenant_id, "agent_id": agent_id, "auth_kind": "agent"}
+        # #a132nv: agent key bound to tenant+agent+scope. Scopes ride
+        # the key entry (env map list, or issued-key JSON); an
+        # out-of-enum scope fails closed. None = legacy key.
+        raw_scopes = entry.get("scopes") if isinstance(entry, dict) else None
+        if isinstance(raw_scopes, str):
+            try:
+                raw_scopes = json.loads(raw_scopes)
+            except ValueError:
+                raise HTTPException(
+                    status_code=401, detail="invalid agent credential")
+        scopes = None
+        if raw_scopes is not None:
+            try:
+                scopes = sorted(tenant_isolation.validate_scopes(raw_scopes))
+            except ValueError:
+                raise HTTPException(
+                    status_code=401, detail="invalid agent credential")
+        auth = {"tenant_id": tenant_id, "agent_id": agent_id,
+                "auth_kind": "agent", "scopes": scopes}
         _touch_presence(tenant_id, agent_id)
     else:
         if tenant_id is not None and not valid_tenant_id(tenant_id):
@@ -513,15 +551,75 @@ def _check_client_key(request: Request, x_api_key: str) -> dict:
     return auth
 
 
+# P2 (#q4hrx1): cookie-forbidden prefixes live in browser_sessions
+# (single table, shared with the CSRF middleware).
+
+
+def _session_auth(request: Request):
+    from app import browser_sessions as _bs
+
+    # Single normalization pipeline: middleware parsed the cookie once
+    # into scope; never re-parse via Starlette (#381 B-CSRF-DESYNC).
+    token = _bs.session_token_from_scope(request.scope)
+    if not token:
+        return None
+    path = request.url.path.rstrip("/") or "/"
+    if any(path == p or path.startswith(p + "/")
+           for p in _bs.COOKIE_FORBIDDEN_PREFIXES):
+        raise HTTPException(status_code=401, detail="session cookie not accepted here")
+    sess = _bs.validate_session(token, touch=False)
+    if sess is None:
+        raise HTTPException(status_code=401, detail="invalid or expired session")
+    # P2: emergency stop revokes all sessions of the tenant (M-2 set),
+    # checked before any idle touch; stop-read errors fail closed.
+    try:
+        from app import mcp_policy as _mp
+
+        stopped = _mp.emergency_stop_active()
+    except Exception:
+        raise HTTPException(status_code=401, detail="emergency_stop")
+    if stopped:
+        _bs.revoke_all(sess["tenant_id"], reason="emergency_stop")
+        raise HTTPException(status_code=401, detail="emergency_stop")
+    # B-SESSION-REVALIDATE (#381): the touching re-validate is
+    # authoritative. None (revoked/expired/epoch bump between the two
+    # reads) is 401, never a fallback to the first snapshot.
+    sess = _bs.validate_session(token)
+    if sess is None:
+        raise HTTPException(status_code=401, detail="invalid or expired session")
+    auth = {"tenant_id": sess["tenant_id"], "agent_id": None,
+            "auth_kind": "session", "role": sess["role"],
+            "session_epoch": sess["session_epoch"],
+            "role_epoch": sess["role_epoch"],
+            "session_id_hash": sess["id_hash"]}
+    request.state.auth = auth
+    request.state.session = sess
+    return auth
+
+
 def _resolve(request: Request, x_api_key: str | None) -> dict:
     if not x_api_key:
+        auth = _session_auth(request)
+        if auth is not None:
+            return auth
         # Nothing presented, nothing guessed: refused, not counted.
         raise HTTPException(status_code=401, detail="invalid or missing API key")
     return _guarded(request, "client", x_api_key, _check_client_key)
 
 
+def _enforce_agent_scope(request: Request, auth: dict) -> dict:
+    route = request.scope.get("route")
+    try:
+        tenant_isolation.check_agent_scope(
+            auth, request.method, request.url.path,
+            route_template=getattr(route, "path", None))
+    except tenant_isolation.TenantIsolationError as exc:
+        raise HTTPException(status_code=exc.status, detail=exc.detail)
+    return auth
+
+
 def require_api_key(request: Request, x_api_key: str | None = Header(default=None)):
-    return _resolve(request, x_api_key)
+    return _enforce_agent_scope(request, _resolve(request, x_api_key))
 
 
 def require_agent_auth(request: Request, x_api_key: str | None = Header(default=None)):
@@ -531,7 +629,7 @@ def require_agent_auth(request: Request, x_api_key: str | None = Header(default=
     auth = _resolve(request, x_api_key)
     if auth.get("agent_id") is None:
         raise HTTPException(status_code=401, detail="agent credential required")
-    return auth
+    return _enforce_agent_scope(request, auth)
 
 
 def require_tenant_auth(request: Request, x_api_key: str | None = Header(default=None)):
@@ -577,9 +675,13 @@ def require_task_auth(request: Request, x_api_key: str | None = Header(default=N
     endpoint keeps require_api_key, so the operator key still gets 401
     there (see test_operator_key_does_not_pass_tenant_endpoints)."""
     if not x_api_key:
+        auth = _session_auth(request)
+        if auth is not None:
+            return auth
         # Nothing presented, nothing guessed: refused, not counted.
         raise HTTPException(status_code=401, detail="invalid or missing API key")
-    return _guarded(request, "client", x_api_key, _check_task_key)
+    return _enforce_agent_scope(
+        request, _guarded(request, "client", x_api_key, _check_task_key))
 
 
 def _check_operator_key(request: Request, x_api_key: str) -> dict:

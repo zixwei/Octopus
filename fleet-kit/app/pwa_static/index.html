@@ -265,6 +265,51 @@
   const KEY_STORAGE = "octopus_tenant_api_key";
   const SEQ_STORAGE = "octopus_last_seq";
   let apiKey = localStorage.getItem(KEY_STORAGE) || "";
+  let csrfToken = "";  // memory only, never stored (P2 #q4hrx1)
+  let sessionActive = false;
+  const IDB_CLOSED_SET = ["octopus", "octopus-pwa", "octopus-cache", "fleet", "agent-fleet"];
+  async function clearCredentialStorage() {
+    // Exact closed set (v2.5): only these IndexedDB names are deleted;
+    // any other database is retained, however similar its name.
+    for (const store of [localStorage, sessionStorage]) {
+      for (const k of Object.keys(store)) {
+        if (/key|token|secret|session/i.test(k)) store.removeItem(k);
+      }
+    }
+    if (window.indexedDB && indexedDB.databases) {
+      const dbs = await indexedDB.databases().catch(() => []);
+      for (const db of dbs) {
+        if (IDB_CLOSED_SET.includes(db.name)) indexedDB.deleteDatabase(db.name);
+      }
+    }
+    if (window.caches) {
+      for (const name of await caches.keys()) {
+        const cache = await caches.open(name);
+        for (const req of await cache.keys()) {
+          if (new URL(req.url).pathname.startsWith("/api/")) await cache.delete(req);
+        }
+      }
+    }
+    if ("serviceWorker" in navigator) {
+      for (const reg of await navigator.serviceWorker.getRegistrations()) {
+        await reg.unregister();
+      }
+    }
+  }
+  async function exchangeLegacyKey() {
+    // Success: session cookie set, then clear storage (old key already
+    // revoked server-side). Failure: retain storage, prompt retry.
+    const res = await fetch("/auth/session/exchange", {
+      method: "POST",
+      headers: { "X-API-Key": apiKey, "X-Octopus-CSRF": "bootstrap" },
+    });
+    if (!res.ok) throw new Error("exchange failed");
+    const data = await res.json();
+    csrfToken = data.csrf_token || "";
+    sessionActive = true;
+    apiKey = "";
+    await clearCredentialStorage();
+  }
   let lastSeq = Number(localStorage.getItem(SEQ_STORAGE) || "0") || 0;
   let sseAbort = null;
   let currentChatId = null;
@@ -275,8 +320,7 @@
   let approvalsCache = [];
 
   if (location.hash.startsWith("#key=")) {
-    apiKey = decodeURIComponent(location.hash.slice(5));
-    localStorage.setItem(KEY_STORAGE, apiKey);
+    apiKey = decodeURIComponent(location.hash.slice(5));  // memory only
     history.replaceState(null, "", location.pathname + location.search);
   }
 
@@ -289,7 +333,11 @@
   }
 
   async function api(path, opts = {}) {
-    const headers = Object.assign({ "X-API-Key": apiKey }, opts.headers || {});
+    const headers = Object.assign({}, opts.headers || {});
+    if (!sessionActive && apiKey) headers["X-API-Key"] = apiKey;
+    if (sessionActive && opts.method && opts.method !== "GET") {
+      headers["X-Octopus-CSRF"] = csrfToken;
+    }
     if (opts.body && !headers["Content-Type"]) headers["Content-Type"] = "application/json";
     const res = await fetch(path, Object.assign({}, opts, { headers }));
     if (res.status === 401) {
@@ -553,12 +601,12 @@
 
   async function startSseLoop() {
     if (sseAbort) sseAbort.abort();
-    while (apiKey) {
+    while (sessionActive || apiKey) {
       sseAbort = new AbortController();
       try {
         setStatus("warn", `同步中 · seq #${lastSeq}`);
         const res = await fetch(`/events/stream?since=${lastSeq}`, {
-          headers: { "X-API-Key": apiKey },
+          headers: sessionActive ? {} : { "X-API-Key": apiKey },
           signal: sseAbort.signal,
         });
         if (res.status === 401) { logout(); return; }
@@ -597,11 +645,11 @@
           }
         }
       } catch (err) {
-        if (!apiKey) return;
+        if (!sessionActive && !apiKey) return;
         setStatus("err", "断线重连中...");
       }
       await new Promise((r) => setTimeout(r, 2500));
-      if (apiKey) await catchupSince();
+      if (sessionActive || apiKey) await catchupSince();
     }
   }
 
@@ -617,7 +665,13 @@
     $("secret-value").value = "";
     $("secret-name").value = "";
     secretsCache = null;
+    if (sessionActive) {
+      fetch("/auth/session", { method: "DELETE",
+        headers: { "X-Octopus-CSRF": csrfToken } }).catch(() => {});
+    }
     apiKey = "";
+    csrfToken = "";
+    sessionActive = false;
     localStorage.removeItem(KEY_STORAGE);
     if (sseAbort) sseAbort.abort();
     $("workspace-view").classList.add("hidden");
@@ -632,8 +686,13 @@
     apiKey = val;
     $("auth-err").textContent = "";
     try {
-      await api("/agents");
-      localStorage.setItem(KEY_STORAGE, apiKey);
+      const res = await fetch("/auth/session", { method: "POST",
+        headers: { "X-API-Key": apiKey, "X-Octopus-CSRF": "bootstrap" } });
+      if (!res.ok) throw new Error("登录失败");
+      csrfToken = (await res.json()).csrf_token || "";
+      sessionActive = true;
+      apiKey = "";
+      await clearCredentialStorage();
       await boot();
     } catch (e) {
       apiKey = "";
@@ -921,9 +980,21 @@
   if ("serviceWorker" in navigator) {
     navigator.serviceWorker.register("/sw.js").catch(() => {});
   }
-  if (apiKey) {
-    boot().catch(() => logout());
-  }
+  (async () => {
+    try {
+      const res = await fetch("/auth/session");
+      if (res.ok) {
+        csrfToken = (await res.json()).csrf_token || "";
+        sessionActive = true;
+        await boot();
+        return;
+      }
+    } catch (_) {}
+    if (apiKey) {
+      try { await exchangeLegacyKey(); await boot(); }
+      catch (_) { /* exchange failed: storage retained, retry on reload */ }
+    }
+  })();
 })();
 </script>
 </body>
