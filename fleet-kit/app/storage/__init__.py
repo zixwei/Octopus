@@ -1675,8 +1675,11 @@ def init_db() -> None:
         # #a132nv: (tenant_id, id) composite uniqueness on every
         # tenant-owned table, enumerated from the schema itself so a
         # new table gets it without a hand-maintained list; and
-        # orphan rows (NULL/empty tenant_id) fail the boot closed
-        # instead of serving tenant-less data.
+        # orphan rows (NULL/blank/malformed tenant_id, same format
+        # identity enforces at auth) fail the boot closed instead of
+        # serving tenant-less data.
+        from app.tenant_isolation import TENANT_ID_RE as _tenant_re
+
         _orphan_tables = []
         for (_tname,) in conn.execute(
                 "SELECT name FROM sqlite_master WHERE type='table' "
@@ -1693,10 +1696,10 @@ def init_db() -> None:
                 conn.execute(
                     f'CREATE UNIQUE INDEX IF NOT EXISTS '
                     f'"idx_tenant_pk_{_tname}" ON "{_tname}" ({_idx_cols})')
-            _orphans = conn.execute(
-                f'SELECT COUNT(*) FROM "{_tname}" '
-                "WHERE tenant_id IS NULL OR tenant_id = ''").fetchone()[0]
-            if _orphans:
+            _tenant_values = [r[0] for r in conn.execute(
+                f'SELECT DISTINCT tenant_id FROM "{_tname}"').fetchall()]
+            if any(not isinstance(v, str) or not _tenant_re.match(v)
+                   for v in _tenant_values):
                 _orphan_tables.append(_tname)
         if _orphan_tables:
             raise RuntimeError(
@@ -7422,6 +7425,19 @@ def get_memory(memory_id, tenant_id):
             (memory_id, tenant_id),
         ).fetchone()
     return dict(row) if row is not None else None
+
+
+def memory_owner_tenant(memory_id):
+    """Owning tenant of a memory id, or None. Internal import-gate
+    lookup only (#a132nv): the result is compared against the caller
+    and never returned to a client, so it cannot leak existence
+    beyond the unified import 404."""
+    with connect() as conn:
+        row = conn.execute(
+            "SELECT tenant_id FROM memories WHERE memory_id = ?",
+            (memory_id,),
+        ).fetchone()
+    return row[0] if row is not None else None
 
 
 def list_memories(tenant_id):

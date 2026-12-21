@@ -392,3 +392,211 @@ def test_operator_system_scope_is_audited(client, monkeypatch):
                for e in entries), entries[:3]
     with pytest.raises(ti.TenantIsolationError):
         ti.SystemScope("")
+
+
+# --- wuse FAIL round: B-IMPORT / B-SCOPE-LIST / B-SCOPE-LEGACY /
+# --- B-KILL-TEMPLATE + L-PARAM / L-ORPHAN ---------------------------
+
+def _scoped_key(client, agent_id, scopes):
+    r = client.post("/connect-codes", json={
+        "agent_id": agent_id, "name": agent_id, "scopes": scopes},
+        headers=ADMIN)
+    assert r.status_code == 200, r.text
+    r = client.post("/connect/redeem", json={"code": r.json()["code"]})
+    assert r.status_code == 200, r.text
+    return {"X-API-Key": r.json()["agent_key"]}
+
+
+def test_import_real_export_shape_cross_tenant_404(client):
+    ids = _seed(client)
+    exported = client.get("/memories/export", headers=ADMIN).json()
+    # Real export shape is stamped, top level and per item.
+    assert exported["tenant_id"] == "tenant-a"
+    assert exported["items"]
+    assert all(i["tenant_id"] == "tenant-a" for i in exported["items"])
+
+    def b_import(payload):
+        r = client.post("/memories/import", json=payload, headers=ADMIN_B)
+        assert r.status_code == 404, r.text
+        assert MARK not in client.get(
+            "/memories/export", headers=ADMIN_B).text
+
+    b_import(exported)  # as exported, no hand-added stamp
+    b_import({k: v for k, v in exported.items() if k != "tenant_id"})
+    b_import({"items": exported["items"], "layer": "shared"})
+    b_import({"markdown": exported["markdown"], "layer": "shared"})
+    # Stamps stripped everywhere: memory_id ownership still refuses.
+    stripped = [{k: v for k, v in i.items() if k != "tenant_id"}
+                for i in exported["items"]]
+    b_import({"items": stripped, "layer": "shared"})
+    b_import({"items": [{"memory_id": ids["memory_id"], "title": "x",
+                         "content": "y"}], "layer": "shared"})
+    # Nested / per-item / malformed stamps all 404.
+    b_import({"package": {"tenant_id": "tenant-a"},
+              "items": [{"title": "x", "content": "y"}]})
+    b_import({"items": [{"title": "x", "content": "y",
+                         "meta": {"tenant_id": "tenant-a"}}]})
+    for stamp in (7, ["tenant-a"], {"t": "tenant-a"}, "", "  ", None):
+        b_import({"tenant_id": stamp,
+                  "items": [{"title": "x", "content": "y"}]})
+    # Same-tenant restore of the real export: positive.
+    r = client.post("/memories/import", json=exported, headers=ADMIN)
+    assert r.status_code == 200, r.text
+    r = client.post("/memories/import",
+                    json={"markdown": exported["markdown"],
+                          "layer": "shared"}, headers=ADMIN)
+    assert r.status_code == 200, r.text
+    # Legacy authored shapes (no stamp, no memory_id / plain
+    # markdown) still import into the caller's own tenant.
+    r = client.post("/memories/import", headers=ADMIN_B, json={
+        "items": [{"title": "handwritten", "content": "mine"}],
+        "layer": "shared"})
+    assert r.status_code == 200 and r.json()["created"] == 1, r.text
+    r = client.post("/memories/import", headers=ADMIN_B, json={
+        "markdown": "# Notes\n\nplain body\n", "layer": "shared"})
+    assert r.status_code == 200 and r.json()["created"] == 1, r.text
+
+
+def test_scope_list_vs_read_split(client):
+    ids = _seed(client)
+    read_only = _scoped_key(client, "read-only-agent", ["read"])
+    list_only = _scoped_key(client, "list-only-agent", ["list"])
+    for path in ("/tasks", "/memories", "/group-chats", "/agents",
+                 "/tasks/counts", "/approvals/counts"):
+        assert client.get(path, headers=read_only).status_code == 403, path
+        assert client.get(path, headers=list_only).status_code == 200, path
+    # Sub-resource collections classify list too (scope 403 fires
+    # before any participant/visibility check in the handler).
+    for path in (f"/tasks/{ids['task_id']}/messages",
+                 f"/tasks/{ids['task_id']}/timeline",
+                 f"/memories/{ids['memory_id']}/revisions",
+                 f"/group-chats/{ids['chat_id']}/collab-runs"):
+        assert client.get(path, headers=read_only).status_code == 403, path
+    # Single-object reads: read passes the scope gate (handler
+    # visibility may still 404 a non-participant agent), list-only
+    # is scope-403.
+    for path in (f"/tasks/{ids['task_id']}",
+                 f"/memories/{ids['memory_id']}",
+                 f"/group-chats/{ids['chat_id']}", "/agents/agent-a"):
+        r = client.get(path, headers=read_only)
+        assert r.status_code != 403, (path, r.text)
+        assert client.get(path, headers=list_only).status_code == 403, path
+    assert client.get(f"/memories/{ids['memory_id']}",
+                      headers=read_only).status_code == 200
+    assert client.get("/agents/agent-a",
+                      headers=read_only).status_code == 200
+    # A parameter value cannot impersonate a special surface: the
+    # template, not the raw path, classifies.
+    assert ti.required_scope(
+        "GET", "/memories/export", "/memories/{memory_id}") == "read"
+    assert ti.required_scope("GET", "/tasks", "/tasks") == "list"
+    assert ti.required_scope(
+        "GET", "/tasks/counts", "/tasks/counts") == "list"
+    assert ti.required_scope(
+        "POST", "/tasks/batch-delete", "/tasks/batch-delete") == "delete"
+
+
+def test_scope_classification_registry_pin(client):
+    from app.main import app
+
+    get_templates = set()
+    for route in app.routes:
+        methods = getattr(route, "methods", None) or set()
+        if "GET" in methods:
+            get_templates.add(getattr(route, "path", ""))
+    # Every static-ending GET template is either list-classified or
+    # in the explicit read-exception table -- a new collection
+    # surface cannot silently inherit read.
+    for template in get_templates:
+        scope = ti.required_scope("GET", template, template)
+        assert scope in ti.SCOPES, template
+        last = template.rsplit("/", 1)[-1]
+        if not last.startswith("{") \
+                and template not in ti.READ_STATIC_GET_TEMPLATES \
+                and scope == "read":
+            raise AssertionError(
+                f"static GET template classified read: {template}")
+    # The exception table names only real routes (no stale entries
+    # masking a renamed collection).
+    stale = ti.READ_STATIC_GET_TEMPLATES - get_templates - {
+        "/app", "/app/", "/app/icon.svg", "/manifest.json", "/sw.js"}
+    assert stale == set(), stale
+
+
+def test_legacy_agent_key_bound_to_default_scopes(client):
+    _seed(client)
+    legacy = {"X-API-Key": "key-agent-a"}  # env key, scopes=None
+    # Default-set surfaces keep working exactly as before.
+    assert client.get("/agent/secrets", headers=legacy).status_code == 200
+    assert client.get("/tasks", headers=legacy).status_code == 200
+    r = client.post("/tasks", json={"agent_id": "agent-a",
+                                    "title": "legacy write"},
+                    headers=legacy)
+    assert r.status_code == 200, r.text
+    # Admin surface: refused, as before.
+    assert client.post("/connect-codes", json={"agent_id": "x"},
+                       headers=legacy).status_code == 403
+    # The None hole itself is closed at the scope layer: legacy is
+    # checked against the default set (admin out, secrets.read in),
+    # and an explicit empty set grants nothing.
+    auth = {"tenant_id": "tenant-a", "agent_id": "agent-a",
+            "auth_kind": "agent", "scopes": None}
+    ti.check_agent_scope(auth, "GET", "/agent/secrets", "/agent/secrets")
+    with pytest.raises(ti.TenantIsolationError) as exc:
+        ti.check_agent_scope(
+            auth, "POST", "/connect-codes", "/connect-codes")
+    assert exc.value.status == 403
+    auth["scopes"] = []
+    with pytest.raises(ti.TenantIsolationError):
+        ti.check_agent_scope(auth, "GET", "/tasks", "/tasks")
+
+
+def test_kill_switch_template_and_lowercase_method(client, monkeypatch):
+    ids = _seed(client)
+    monkeypatch.setenv(ti.DISABLED_ROUTES_ENV, "GET /tasks/{task_id}")
+    assert client.get(f"/tasks/{ids['task_id']}",
+                      headers=ADMIN).status_code == 503
+    assert client.get("/tasks", headers=ADMIN).status_code == 200
+    assert client.get("/memories", headers=ADMIN).status_code == 200
+    monkeypatch.setenv(ti.DISABLED_ROUTES_ENV, "get /tasks")
+    assert client.get("/tasks", headers=ADMIN).status_code == 503
+    # Raw-path and trailing-slash forms keep working; several
+    # entries coexist; a malformed entry never 500s or matches.
+    monkeypatch.setenv(
+        ti.DISABLED_ROUTES_ENV,
+        f"GET /tasks/{ids['task_id']}, GET /memories/, nonsense")
+    assert client.get(f"/tasks/{ids['task_id']}",
+                      headers=ADMIN).status_code == 503
+    assert client.get("/memories", headers=ADMIN).status_code == 503
+    assert client.get("/agents", headers=ADMIN).status_code == 200
+    monkeypatch.delenv(ti.DISABLED_ROUTES_ENV)
+    assert client.get("/tasks", headers=ADMIN).status_code == 200
+
+
+def test_tenant_id_param_case_and_blank_forms_rejected(client):
+    _seed(client)
+    for query in ("TENANT_ID=tenant-b", "Tenant_Id=tenant-a",
+                  "tenant_id", "tenant_id=", "tenant%5Fid=tenant-b"):
+        r = client.get(f"/tasks?{query}", headers=ADMIN)
+        assert r.status_code == 400, query
+    # Legal baseline: the word as a value, or a different key.
+    assert client.get("/tasks?q=tenant_id",
+                      headers=ADMIN).status_code == 200
+    assert client.get("/search?q=tenant_id",
+                      headers=ADMIN).status_code == 200
+    assert client.get("/tasks?tenant_ids=tenant-b",
+                      headers=ADMIN).status_code == 200
+
+
+def test_orphan_whitespace_tenant_refuses_boot(fresh_db):
+    conn = sqlite3.connect(str(fresh_db))
+    try:
+        conn.execute(
+            "INSERT INTO tasks (task_id, tenant_id, agent_id, title, "
+            "status, created_at, updated_at) VALUES "
+            "('orphan-ws', '  ', 'agent-a', 'x', 'pending', 't', 't')")
+        conn.commit()
+    finally:
+        conn.close()
+    with pytest.raises(RuntimeError, match="orphan"):
+        storage.init_db()

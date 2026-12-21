@@ -547,9 +547,11 @@ def _resolve(request: Request, x_api_key: str | None) -> dict:
 
 
 def _enforce_agent_scope(request: Request, auth: dict) -> dict:
+    route = request.scope.get("route")
     try:
         tenant_isolation.check_agent_scope(
-            auth, request.method, request.url.path)
+            auth, request.method, request.url.path,
+            route_template=getattr(route, "path", None))
     except tenant_isolation.TenantIsolationError as exc:
         raise HTTPException(status_code=exc.status, detail=exc.detail)
     return auth

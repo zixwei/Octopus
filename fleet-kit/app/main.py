@@ -511,8 +511,10 @@ class _TenantIsolationMiddleware:
         if scope.get("type") == "http":
             from urllib.parse import parse_qs
 
-            query = parse_qs(scope.get("query_string", b"").decode("latin-1"))
-            if "tenant_id" in query:
+            query = parse_qs(
+                scope.get("query_string", b"").decode("latin-1"),
+                keep_blank_values=True)
+            if any(key.casefold() == "tenant_id" for key in query):
                 response = JSONResponse(
                     {"detail": "tenant_id_not_allowed"}, status_code=400)
                 await response(scope, receive, send)
@@ -5472,12 +5474,14 @@ def archive_task_memories(body: dict = Body(...),
 
 @app.post("/memories/import")
 def import_memories(body: dict = Body(...), auth=Depends(require_api_key)):
-    # #a132nv restore/import matrix: a package naming another tenant
-    # is a unified 404, never imported into the caller's tenant.
+    # #a132nv restore/import matrix: the whole package is validated
+    # before any write -- any tenant stamp naming another tenant, or
+    # an unstamped entry whose memory_id belongs to another tenant,
+    # is a unified 404 and nothing lands in the caller's tenant.
     try:
-        tenant_isolation.check_package_tenant(
-            tenant_isolation.context_from_auth(auth),
-            body.get("tenant_id") if isinstance(body, dict) else None)
+        tenant_isolation.check_import_package(
+            tenant_isolation.context_from_auth(auth), body,
+            db.memory_owner_tenant)
     except tenant_isolation.TenantIsolationError as exc:
         raise HTTPException(status_code=exc.status, detail=exc.detail)
     result = _memory_call(memory_service.import_memories, auth, body)
