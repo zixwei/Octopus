@@ -191,7 +191,18 @@ def parse_after_seq(raw):
         _fail("after_seq", "must be decimal integer 0..2^63-1")
     if not isinstance(raw, str) or not _AFTER_SEQ.match(raw):
         _fail("after_seq", "must be decimal integer 0..2^63-1")
-    value = int(raw)
+    # B-500: legal max 2^63-1 is 19 digits and leading zeros are already
+    # rejected above, so any longer digit string is out of range. Bound
+    # the length before int(): >4300 digits raises ValueError from the
+    # int-string conversion limit, which must surface as a 400 here,
+    # never a 500. The try/except is defense in depth at the same
+    # single normalization point (all cursor entrances share this).
+    if len(raw) > 19:
+        _fail("after_seq", "must be decimal integer 0..2^63-1")
+    try:
+        value = int(raw)
+    except ValueError:
+        _fail("after_seq", "must be decimal integer 0..2^63-1")
     if value > MAX_SEQ:
         _fail("after_seq", "must be decimal integer 0..2^63-1")
     return value

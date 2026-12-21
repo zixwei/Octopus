@@ -137,6 +137,39 @@ def test_after_seq_bounds_and_priority():
     assert outbox.resolve_cursor() is None
 
 
+@pytest.mark.parametrize("digits", [20, 5000, 100000])
+def test_after_seq_overlong_digit_string_rejected(digits):
+    # B-500: >4300 digits used to raise ValueError from int() and 500.
+    raw = "9" * digits
+    with pytest.raises(outbox.OutboxValidationError):
+        outbox.parse_after_seq(raw)
+    for kwargs in ({"after_seq": raw}, {"last_event_id": raw},
+                   {"since": raw}):
+        with pytest.raises(outbox.OutboxValidationError):
+            outbox.resolve_cursor(**kwargs)
+
+
+def test_after_seq_length_boundary():
+    assert outbox.parse_after_seq(str(2**63 - 1)) == 2**63 - 1  # 19 digits
+    with pytest.raises(outbox.OutboxValidationError):
+        outbox.parse_after_seq(str(2**63))  # 19 digits, over max
+    with pytest.raises(outbox.OutboxValidationError):
+        outbox.parse_after_seq("1" + "0" * 19)  # 20 digits, smallest
+
+
+@pytest.mark.parametrize("digits", [20, 5000])
+def test_http_overlong_cursor_400_all_entrances(client, digits):
+    # B-500 pins: three entrances x two endpoints, 400 never 500.
+    raw = "9" * digits
+    for path in ("/events", "/events/stream"):
+        assert client.get(f"{path}?after_seq={raw}",
+                          headers=H).status_code == 400, path
+        assert client.get(f"{path}?since={raw}",
+                          headers=H).status_code == 400, path
+        assert client.get(path, headers={**H, "Last-Event-ID": raw}
+                          ).status_code == 400, path
+
+
 def test_cursor_resync_rules():
     assert outbox.cursor_needs_resync(3, 10, 20) is True    # too old
     assert outbox.cursor_needs_resync(9, 10, 20) is False
