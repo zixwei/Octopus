@@ -431,11 +431,184 @@ def test_secret_scan_prefixed_sibling_shapes_rejected(key):
 
 @pytest.mark.parametrize("key", [
     "api_key_id", "token_fingerprint", "secret_name", "token_count",
+    # Legal baseline (wuse 7909833356): zero false blocks.
+    "publicKey", "key_id", "reference", "note",
+    # Trailing reference qualifiers, incl. plural/prefixed shapes.
+    "my_api_key_id", "token_ids", "api_key_ids", "secrets_name",
+    "secret_names", "api_key_statuses",
+    "token_fingerprints", "my_token_fingerprint",
 ])
 def test_secret_scan_reference_shapes_pass(key):
     categories = full_categories()
     categories["connectors"] = [{"id": "conn-1", key: "ref-1"}]
     tc.validate_package(make_package(categories), tenant_id="default")
+
+
+@pytest.mark.parametrize("words", [
+    ("access", "key"), ("id", "token"), ("jwt",), ("pwd",),
+    ("passphrase",), ("session", "key"), ("auth", "key"),
+])
+def test_secret_scan_canonical_names_matrix(words):
+    # B-SECRET-SCAN round 2: canonical credential names (AWS access
+    # key, OIDC id token, JWT, pwd/passphrase) in every spelling.
+    for spelling in _secret_key_spellings(words):
+        categories = full_categories()
+        categories["connectors"] = [{"id": "conn-1", spelling: "shh"}]
+        with pytest.raises(tc.ThinClientError) as exc:
+            tc.validate_package(
+                make_package(categories), tenant_id="default")
+        assert exc.value.code == "plaintext_secret_in_package", spelling
+
+
+@pytest.mark.parametrize("words", [
+    ("api", "key"), ("access", "token"), ("client", "secret"),
+    ("secret", "key"), ("private", "key"), ("id", "token"),
+    ("access", "key"), ("password",), ("token",), ("secret",),
+    ("jwt",), ("pwd",), ("credential",),
+])
+def test_secret_scan_plural_shapes_rejected(words):
+    # Singularization is in the one pipeline: pluralizing the last
+    # word (camel or snake) cannot escape the canonical set.
+    plural = words[:-1] + (words[-1] + "s",)
+    camel = plural[0] + "".join(w.capitalize() for w in plural[1:])
+    for spelling in (camel, "_".join(plural)):
+        categories = full_categories()
+        categories["connectors"] = [{"id": "conn-1", spelling: "shh"}]
+        with pytest.raises(tc.ThinClientError) as exc:
+            tc.validate_package(
+                make_package(categories), tenant_id="default")
+        assert exc.value.code == "plaintext_secret_in_package", spelling
+
+
+@pytest.mark.parametrize("key", [
+    # Reference word in leading position is the credential name
+    # itself, never an exemption (wuse 7909833356 root cause 1).
+    "idToken", "id_token", "hashPassword", "nameSecret",
+    "fingerprintToken", "typeSecret", "reference_token",
+    # Trailing non-reference word, and one exempt occurrence must
+    # not whitewash another credential occurrence.
+    "api_key_id_value", "api_key_token_id", "secret_id_token",
+])
+def test_secret_scan_reference_position_rejected(key):
+    categories = full_categories()
+    categories["connectors"] = [{"id": "conn-1", key: "shh"}]
+    with pytest.raises(tc.ThinClientError) as exc:
+        tc.validate_package(make_package(categories), tenant_id="default")
+    assert exc.value.code == "plaintext_secret_in_package"
+
+
+def _plural(word):
+    if word.endswith("y") and word[-2] not in "aeiou":
+        return word[:-1] + "ies"
+    if word.endswith(("ss", "x", "z", "ch", "sh", "us")):
+        return word + "es"
+    return word + "s"
+
+
+def _scan(key):
+    categories = full_categories()
+    categories["connectors"] = [{"id": "conn-1", key: "shh"}]
+    try:
+        tc.validate_package(make_package(categories),
+                            tenant_id="default")
+    except tc.ThinClientError as exc:
+        assert exc.value.code == "plaintext_secret_in_package", key
+        return True
+    return False
+
+
+def test_secret_scan_closed_set_vocabulary_matrix():
+    # Definition section 5.1/5.2, generated from the tables, not
+    # hand-picked: every credential phrase in every spelling and
+    # with its last word pluralized by shape class is refused
+    # (passphrases/session_cookies included).
+    for name in tc._SECRET_KEY_VOCABULARY:
+        words = tuple(name.split())
+        for spelling in _secret_key_spellings(words):
+            assert _scan(spelling), spelling
+        plural = words[:-1] + (_plural(words[-1]),)
+        assert _scan("_".join(plural)), plural
+        camel = plural[0] + "".join(
+            w.capitalize() for w in plural[1:])
+        assert _scan(camel), camel
+
+
+def test_secret_scan_descriptor_matrix():
+    # Section 5.3: every descriptor word and phrase unit trailing
+    # a credential subject passes; value/wash shapes refuse.
+    for subject in ("token", "jwt", "password", "secret",
+                    "authorization"):
+        for word in sorted(tc._DESCRIPTOR_WORDS):
+            if word == "hash" and subject in ("password", "secret"):
+                continue  # hard-refused phrases, pinned below
+            assert not _scan(f"{subject}_{word}"), (subject, word)
+            assert not _scan(f"{subject}_{_plural(word)}"), \
+                (subject, word)
+        for unit in tc._DESCRIPTOR_PHRASES:
+            key = subject + "_" + "_".join(unit)
+            assert not _scan(key), key
+    for key in ("token_value", "jwt_value", "secret_value",
+                "jwt_algorithm_value", "token_expires_in_value",
+                "authorization_allowlist", "password_hint_text",
+                "secret_key_value", "secret_key_hash_value"):
+        assert _scan(key), key
+
+
+@pytest.mark.parametrize("key", [
+    # D-1 same-start longest / different-start independent.
+    "api_key_token_id", "secret_id_token",
+    "access_token_client_secret", "client_id_secret",
+    "aws_secret_key", "registration_access_token",
+    # D-3/D-3' hash rule: any-start occurrence, no suffix exempt.
+    "password_hash", "secret_hash", "client_secret_hash",
+    "user_password_hash", "app_client_secret_hash",
+    "passwords_hash", "secret_hashes", "secret_hash_id",
+    "password_hash_id", "secret_hash1", "my_password_hash_value",
+    "password_secret_hash", "secret_password_hash",
+    # Closed-set vocabulary escapes from attempt3 FAIL.
+    "auth_code", "oauth_code", "device_code", "user_code",
+    "client_assertion", "session_id", "session_cookie",
+    "passphrases", "id_token_hint", "idTokenHint",
+    "authorization_code", "code_verifier",
+    "secret_access_key", "aws_signature",
+    # hashing is not a descriptor word: current behaviour pinned
+    # as refused (password/client_secret occurrence, suffix not
+    # in the section 3 closed set).
+    "password_hashing", "client_secret_hashing",
+    # key is not in the section 3 closed set either, so these
+    # stay refused fail-closed (flagged in the对照表 for wuse).
+    "password_key_hash", "client_secret_key_hash",
+])
+def test_secret_scan_closed_set_rejected(key):
+    assert _scan(key), key
+
+
+@pytest.mark.parametrize("key", [
+    # D-1/D-2 exemptions and phrase units.
+    "secret_key_id", "secret_value_id", "secret_access_key_id",
+    "secret_key_name", "token_expires_in",
+    "access_token_client_id", "jwt_acr", "id_token_sub",
+    "password_hint", "authorization_policy",
+    "device_code_verification_uri_complete", "token_auth_time",
+    "token_type", "access_key_id", "client_assertion_type",
+    "code_challenge", "code_challenge_method", "login_hint",
+    "grant_type", "session_state", "verification_uri",
+    "username", "token_exists", "token_expires",
+    # hash as descriptor away from password/secret.
+    "secret_key_hash", "api_key_hash", "password_id_hash",
+    "secret_id_hash",
+    # Nine baseline descriptor shapes (attempt3 FAIL).
+    "jwt_algorithm", "jwt_issuer", "jwt_audience",
+    "password_policy", "token_lifetime", "secret_rotation",
+    "password_length", "token_length", "secret_length",
+    # Section 6 limitations, current behaviour pinned as passing:
+    # concatenated lowercase and bare generic words.
+    "passwordhash", "secrethash", "secretvalue",
+    "cookie", "otp", "ssh_key", "sid", "nonce",
+    "code", "key", "signature",
+])
+def test_secret_scan_closed_set_passes(key):
+    assert not _scan(key), key
 
 
 def test_secret_scan_harmless_keys_and_empty_values_pass():
