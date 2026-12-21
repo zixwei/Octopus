@@ -420,3 +420,79 @@ def test_emergency_stop_revokes_session_and_sse(client, monkeypatch):
     assert client.get("/auth/session").status_code == 401
     assert c2.get("/auth/session").status_code == 401
     assert bs.session_alive(token) is False
+
+
+def test_revalidate_none_is_401_not_snapshot(client, monkeypatch):
+    # B-SESSION-REVALIDATE: second (touching) validate returning None
+    # must 401, never fall back to the first snapshot. Restoring
+    # `or sess` turns this red.
+    login(client)
+    real = bs.validate_session
+    calls = []
+
+    def flaky(token, now=None, touch=True):
+        calls.append(touch)
+        if touch:
+            return None
+        return real(token, now=now, touch=False)
+
+    monkeypatch.setattr(bs, "validate_session", flaky)
+    assert client.get("/agents").status_code == 401
+    assert calls == [False, True]
+    assert client.get("/auth/session").status_code == 401
+
+
+def test_touch_update_predicates_race(client, monkeypatch):
+    # Revoke / epoch bump landing between SELECT and touch UPDATE:
+    # rowcount 0 -> None, idle not extended. Dropping the UPDATE
+    # predicates turns this red.
+    r = login(client)
+    token = cookie_of(r)
+    real_epochs = bs._epochs
+
+    def revoke_midway(conn, tenant_id):
+        out = real_epochs(conn, tenant_id)
+        conn.execute(
+            "UPDATE browser_sessions SET revoked_at=1 WHERE tenant_id=?",
+            (tenant_id,))
+        return out
+
+    monkeypatch.setattr(bs, "_epochs", revoke_midway)
+    assert bs.validate_session(token) is None
+    monkeypatch.setattr(bs, "_epochs", real_epochs)
+
+    r2 = login(TestClient(app, base_url="https://hub.example"))
+    token2 = cookie_of(r2)
+
+    def bump_midway(conn, tenant_id):
+        out = real_epochs(conn, tenant_id)
+        conn.execute(
+            "UPDATE tenant_session_epochs SET session_epoch=session_epoch+1 "
+            "WHERE tenant_id=?", (tenant_id,))
+        return out
+
+    monkeypatch.setattr(bs, "_epochs", bump_midway)
+    assert bs.validate_session(token2) is None
+
+
+def test_isolation_middleware_order_session_surface(client, monkeypatch):
+    # B-MERGE pins: isolation middleware outermost -- kill switch
+    # closes a session write 503 with canonical cookie + full CSRF
+    # triple; ?tenant_id= with session cookie 400; plain session
+    # tenant-surface read not rejected.
+    r = login(client)
+    csrf = r.json()["csrf_token"]
+    assert client.get("/agents").status_code == 200
+    assert client.get("/agents?tenant_id=demo-tenant").status_code == 400
+    assert client.get("/auth/session?tenant_id=x").status_code == 400
+    monkeypatch.setenv("OCTOPUS_DISABLED_ROUTES",
+                       "POST /auth/session/rotate")
+    assert client.post("/auth/session/rotate", headers={
+        **ORIGIN, "X-Octopus-CSRF": csrf}).status_code == 503
+    monkeypatch.delenv("OCTOPUS_DISABLED_ROUTES")
+    assert client.post("/auth/session/rotate", headers={
+        **ORIGIN, "X-Octopus-CSRF": csrf}).status_code == 200
+    # Order pin: isolation outermost, so tenant_id 400 wins over
+    # ambiguous-cookie 403; swapping middleware order turns red.
+    c = _raw_client(f'{bs.COOKIE_NAME}="x"')
+    assert c.get("/agents?tenant_id=x").status_code == 400

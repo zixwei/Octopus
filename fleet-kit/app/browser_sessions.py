@@ -141,15 +141,29 @@ def validate_session(token, now=None, touch=True):
         if now >= row[5] or now >= row[6]:
             conn.execute(
                 "UPDATE browser_sessions SET revoked_at=?, revoke_reason='expired' "
-                "WHERE id_hash=?", (now, row[0]))
+                "WHERE id_hash=? AND revoked_at IS NULL", (now, row[0]))
             return None
         se, re_ = _epochs(conn, row[1])
         if row[7] != se or row[8] != re_:
             return None
         if touch:
-            conn.execute(
-                "UPDATE browser_sessions SET idle_deadline=? WHERE id_hash=?",
-                (min(now + IDLE_SECONDS, row[6]), row[0]))
+            # B-SESSION-REVALIDATE: the touch UPDATE re-checks every
+            # validity predicate atomically; a revoke/expiry/epoch bump
+            # landing between SELECT and UPDATE makes rowcount 0 and
+            # the session is refused, not touched back to life.
+            cur = conn.execute(
+                "UPDATE browser_sessions SET idle_deadline=? "
+                "WHERE id_hash=? AND revoked_at IS NULL "
+                "AND idle_deadline>? AND absolute_deadline>? "
+                "AND session_epoch=? AND role_epoch=? "
+                "AND EXISTS (SELECT 1 FROM tenant_session_epochs e "
+                "WHERE e.tenant_id=browser_sessions.tenant_id "
+                "AND e.session_epoch=browser_sessions.session_epoch "
+                "AND e.role_epoch=browser_sessions.role_epoch)",
+                (min(now + IDLE_SECONDS, row[6]), row[0], now, now,
+                 row[7], row[8]))
+            if cur.rowcount == 0:
+                return None
     return {"id_hash": row[0], "tenant_id": row[1], "role": row[2],
             "csrf_hash": row[3], "created_at": row[4],
             "idle_deadline": row[5], "absolute_deadline": row[6],
@@ -197,7 +211,11 @@ def rotate_session(token, ua="", now=None):
     sess = validate_session(token, now=now, touch=False)
     if sess is None:
         return None
-    revoke_session(token, reason="rotated", now=now)
+    # Sibling of B-SESSION-REVALIDATE: only mint the replacement if
+    # this call actually revoked the old id; a concurrent revoke
+    # between validate and revoke must not resurrect a session.
+    if not revoke_session(token, reason="rotated", now=now):
+        return None
     return create_session(sess["tenant_id"], sess["role"], ua=ua, now=now)
 
 
