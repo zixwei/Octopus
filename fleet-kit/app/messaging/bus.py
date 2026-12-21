@@ -190,7 +190,9 @@ def _fleet_decision_reasons(board, ev, resolver_role, lead_agent):
 
     out = []
     detail = ev.detail or ""
-    if ev.verb in ("block", "escalate"):
+    if ev.verb in ("block", "escalate", "mark_lost_and_return",
+                   "return_expired", "handoff_reassign", "stocktake",
+                   "question_escalate"):
         for word in detail.replace("(", " ").replace(")", " ").split():
             q = board.questions.get(word) if word.startswith("Q-") else None
             if q is None or q.resolution:

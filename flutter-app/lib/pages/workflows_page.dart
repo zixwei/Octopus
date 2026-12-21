@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:math';
 
@@ -21,7 +22,11 @@ import '../core/l10n.dart';
 /// 推进、验收、预算护栏全部在 Hub; 新建运行只把目标和角色绑定交给 Hub,
 /// 本页不持有也不传任何密钥。
 class WorkflowsPage extends ConsumerStatefulWidget {
-  const WorkflowsPage({super.key});
+  const WorkflowsPage({super.key, this.visitGeneration = 0});
+
+  /// 顶层导航 visit 代际 (壳层切回本页时 +1): 保活后切回靠
+  /// didUpdateWidget 察觉代际变化静默重拉, 不转圈不丢 State。
+  final int visitGeneration;
 
   @override
   ConsumerState<WorkflowsPage> createState() => _WorkflowsPageState();
@@ -33,6 +38,8 @@ class _WorkflowsPageState extends ConsumerState<WorkflowsPage> {
   bool _loading = true;
   String? _error;
   String? _expandedRunId;
+  int _loadSeq = 0;
+  bool _hasLoaded = false;
 
   @override
   void initState() {
@@ -40,7 +47,16 @@ class _WorkflowsPageState extends ConsumerState<WorkflowsPage> {
     _load();
   }
 
+  @override
+  void didUpdateWidget(WorkflowsPage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.visitGeneration != widget.visitGeneration) {
+      unawaited(_load(silent: true));
+    }
+  }
+
   Future<void> _load({bool silent = false}) async {
+    final int seq = ++_loadSeq;
     if (!silent) {
       setState(() {
         _loading = true;
@@ -51,18 +67,22 @@ class _WorkflowsPageState extends ConsumerState<WorkflowsPage> {
       final ApiClient client = ref.read(apiClientProvider);
       final List<WorkflowRun> runs = await client.listWorkflowRuns();
       final List<WorkflowTemplate> templates = await client.listWorkflows();
-      if (!mounted) return;
+      if (!mounted || seq != _loadSeq) return;
       setState(() {
         _runs = runs;
         _templates = templates;
         _loading = false;
         _error = null;
+        _hasLoaded = true;
       });
     } catch (e) {
-      if (!mounted) return;
+      if (!mounted || seq != _loadSeq) return;
       setState(() {
         _loading = false;
-        _error = e is ApiException ? e.message : tr('加载工作流失败');
+        // 静默重拉失败保留旧看板, 不进错误屏。
+        if (!silent || !_hasLoaded) {
+          _error = e is ApiException ? e.message : tr('加载工作流失败');
+        }
       });
     }
   }

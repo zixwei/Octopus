@@ -12,10 +12,14 @@ import '../core/l10n.dart';
 
 /// 任务聚合页: 「任务列表」+「工作流」同属任务编排域, 零删减一键切换。
 class TasksHubPage extends StatefulWidget {
-  const TasksHubPage({super.key, this.initialTab = 0});
+  const TasksHubPage(
+      {super.key, this.initialTab = 0, this.visitGeneration = 0});
 
   /// 0 = 任务, 1 = 工作流
   final int initialTab;
+
+  /// 顶层导航 visit 代际, 转交当前子页 (工作流) 静默重拉。
+  final int visitGeneration;
 
   @override
   State<TasksHubPage> createState() => _TasksHubPageState();
@@ -41,7 +45,7 @@ class _TasksHubPageState extends State<TasksHubPage> {
   @override
   Widget build(BuildContext context) {
     final Widget body = switch (_tab) {
-      1 => const WorkflowsPage(),
+      1 => WorkflowsPage(visitGeneration: widget.visitGeneration),
       _ => const TasksPage(),
     };
     return Column(
@@ -60,10 +64,14 @@ class _TasksHubPageState extends State<TasksHubPage> {
 
 /// 资源聚合页: 仅包含「文件」「记忆」两项资源页 (默认打开「文件」), 不混入工作流。
 class AssetsHubPage extends StatefulWidget {
-  const AssetsHubPage({super.key, this.initialTab = 0});
+  const AssetsHubPage(
+      {super.key, this.initialTab = 0, this.visitGeneration = 0});
 
   /// 0 = 文件, 1 = 记忆
   final int initialTab;
+
+  /// 顶层导航 visit 代际, 转交当前子页 (文件/记忆) 静默重拉。
+  final int visitGeneration;
 
   @override
   State<AssetsHubPage> createState() => _AssetsHubPageState();
@@ -89,8 +97,8 @@ class _AssetsHubPageState extends State<AssetsHubPage> {
   @override
   Widget build(BuildContext context) {
     final Widget body = switch (_tab) {
-      1 => const MemoryPage(),
-      _ => const FilesPage(),
+      1 => MemoryPage(visitGeneration: widget.visitGeneration),
+      _ => FilesPage(visitGeneration: widget.visitGeneration),
     };
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -109,10 +117,14 @@ class _AssetsHubPageState extends State<AssetsHubPage> {
 /// 工具聚合页 (2026-12-18 合并版):「工具」「预算」「密钥库」三页。
 /// 工具不会回复任何问题, 不能 @ 不能派单, 只能被队员调用。
 class AdminHubPage extends StatefulWidget {
-  const AdminHubPage({super.key, this.initialTab = 0});
+  const AdminHubPage(
+      {super.key, this.initialTab = 0, this.visitGeneration = 0});
 
   /// 0 = 工具, 1 = 预算, 2 = 密钥库
   final int initialTab;
+
+  /// 顶层导航 visit 代际, 转交当前子页 (工具/预算/密钥库) 静默重拉。
+  final int visitGeneration;
 
   @override
   State<AdminHubPage> createState() => _AdminHubPageState();
@@ -138,9 +150,9 @@ class _AdminHubPageState extends State<AdminHubPage> {
   @override
   Widget build(BuildContext context) {
     final Widget body = switch (_tab) {
-      1 => const BudgetPage(),
-      2 => const SecretsPage(),
-      _ => const ConnectorsPage(),
+      1 => BudgetPage(visitGeneration: widget.visitGeneration),
+      2 => SecretsPage(visitGeneration: widget.visitGeneration),
+      _ => ConnectorsPage(visitGeneration: widget.visitGeneration),
     };
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,

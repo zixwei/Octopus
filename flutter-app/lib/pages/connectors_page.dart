@@ -15,7 +15,11 @@ import 'third_party_connectors_section.dart';
 import '../core/l10n.dart';
 
 class ConnectorsPage extends ConsumerStatefulWidget {
-  const ConnectorsPage({super.key});
+  const ConnectorsPage({super.key, this.visitGeneration = 0});
+
+  /// 顶层导航 visit 代际 (壳层切回本页时 +1): 保活后切回靠
+  /// didUpdateWidget 察觉代际变化静默重拉, 不转圈不丢 State。
+  final int visitGeneration;
 
   @override
   ConsumerState<ConnectorsPage> createState() => _ConnectorsPageState();
@@ -37,6 +41,8 @@ class _ConnectorsPageState extends ConsumerState<ConnectorsPage> {
   List<Connector> _connectors = <Connector>[];
   bool _isLoading = true;
   String? _errorMessage;
+  int _loadSeq = 0;
+  bool _hasLoaded = false;
   String? _expandedConnectorId;
   final Set<String> _busyConnectorIds = <String>{};
 
@@ -45,6 +51,14 @@ class _ConnectorsPageState extends ConsumerState<ConnectorsPage> {
     super.initState();
     _fetchConnectors(showLoading: true);
     _startEventStream();
+  }
+
+  @override
+  void didUpdateWidget(ConnectorsPage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.visitGeneration != widget.visitGeneration) {
+      unawaited(_fetchConnectors(showLoading: false));
+    }
   }
 
   @override
@@ -84,6 +98,7 @@ class _ConnectorsPageState extends ConsumerState<ConnectorsPage> {
   }
 
   Future<void> _fetchConnectors({required bool showLoading}) async {
+    final int seq = ++_loadSeq;
     if (showLoading) {
       setState(() {
         _isLoading = true;
@@ -93,17 +108,21 @@ class _ConnectorsPageState extends ConsumerState<ConnectorsPage> {
     try {
       final ApiClient apiClient = ref.read(apiClientProvider);
       final List<Connector> connectors = await apiClient.listConnectors();
-      if (!mounted) return;
+      if (!mounted || seq != _loadSeq) return;
       setState(() {
         _connectors = connectors;
         _isLoading = false;
         _errorMessage = null;
+        _hasLoaded = true;
       });
     } catch (error) {
-      if (!mounted) return;
+      if (!mounted || seq != _loadSeq) return;
       setState(() {
         _isLoading = false;
-        _errorMessage = _messageFor(error);
+        // 静默重拉失败保留旧列表, 不进错误屏。
+        if (showLoading || !_hasLoaded) {
+          _errorMessage = _messageFor(error);
+        }
       });
     }
   }

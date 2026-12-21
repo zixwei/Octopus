@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 import 'dart:typed_data';
 
@@ -19,7 +20,11 @@ import '../core/l10n.dart';
 /// GET /files 返回为准 (单文件 25 MiB / 租户 500 MiB / 1000 个 /
 /// 类型白名单), 超限时 Hub 返回中文原因, 这里原样提示。
 class FilesPage extends ConsumerStatefulWidget {
-  const FilesPage({super.key});
+  const FilesPage({super.key, this.visitGeneration = 0});
+
+  /// 顶层导航 visit 代际 (壳层切回本页时 +1): 保活后切回靠
+  /// didUpdateWidget 察觉代际变化静默重拉, 不转圈不丢 State。
+  final int visitGeneration;
 
   @override
   ConsumerState<FilesPage> createState() => _FilesPageState();
@@ -30,6 +35,8 @@ class _FilesPageState extends ConsumerState<FilesPage> {
   bool _loading = true;
   String? _error;
   bool _uploading = false;
+  int _loadSeq = 0;
+  bool _hasLoaded = false;
   final Set<String> _busyIds = <String>{};
 
   @override
@@ -38,32 +45,48 @@ class _FilesPageState extends ConsumerState<FilesPage> {
     _load();
   }
 
-  Future<void> _load() async {
-    setState(() {
-      _loading = true;
-      _error = null;
-    });
+  @override
+  void didUpdateWidget(FilesPage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.visitGeneration != widget.visitGeneration) {
+      unawaited(_load(silent: true));
+    }
+  }
+
+  Future<void> _load({bool silent = false}) async {
+    final int seq = ++_loadSeq;
+    if (!silent) {
+      setState(() {
+        _loading = true;
+        _error = null;
+      });
+    }
     try {
       final SharedFilesSnapshot snapshot =
           await ref.read(apiClientProvider).listSharedFiles();
-      if (!mounted) return;
+      if (!mounted || seq != _loadSeq) return;
       setState(() {
         _snapshot = snapshot;
         _loading = false;
+        _error = null;
+        _hasLoaded = true;
       });
     } on ApiException catch (e) {
-      if (!mounted) return;
+      if (!mounted || seq != _loadSeq) return;
       setState(() {
         _loading = false;
-        _error = e.statusCode == 404
-            ? tr('当前 Hub 还没有共享文件库, 升级 Hub 后再试')
-            : e.message;
+        // 静默重拉失败保留旧列表, 不进错误屏。
+        if (!silent || !_hasLoaded) {
+          _error = e.statusCode == 404
+              ? tr('当前 Hub 还没有共享文件库, 升级 Hub 后再试')
+              : e.message;
+        }
       });
     } catch (_) {
-      if (!mounted) return;
+      if (!mounted || seq != _loadSeq) return;
       setState(() {
         _loading = false;
-        _error = tr('加载文件列表失败, 请重试');
+        if (!silent || !_hasLoaded) _error = tr('加载文件列表失败, 请重试');
       });
     }
   }
@@ -190,7 +213,7 @@ class _FilesPageState extends ConsumerState<FilesPage> {
               actions: <Widget>[
                 IconButton(
                   tooltip: tr('刷新'),
-                  onPressed: _loading ? null : _load,
+                  onPressed: _loading ? null : () => _load(),
                   icon: const Icon(Icons.refresh),
                 ),
                 FilledButton.icon(
@@ -225,7 +248,7 @@ class _FilesPageState extends ConsumerState<FilesPage> {
           children: <Widget>[
             Text(_error!, style: TextStyle(color: theme.colorScheme.error)),
             const SizedBox(height: AppSpacing.sm),
-            FilledButton(onPressed: _load, child: Text(tr('重试'))),
+            FilledButton(onPressed: () => _load(), child: Text(tr('重试'))),
           ],
         ),
       );

@@ -2713,6 +2713,15 @@ def list_tasks(
     return _with_participants_batch(tasks)
 
 
+@app.get("/tasks/counts")
+def task_counts(auth=Depends(require_api_key)):
+    # Latency fix: nav badge needs one number, not 200 task rows.
+    # Registered before /tasks/{task_id} so "counts" is not an id.
+    # Same visibility as GET /tasks (tenant whole, agent participant).
+    return orchestration.count_active_tasks(
+        auth["tenant_id"], participant_agent_id=auth.get("agent_id"))
+
+
 def _get_task_for_tenant(task_id: str, tenant_id: str) -> dict:
     """Object-level authorization (T08 fix): a task is visible only to the
     tenant that owns it. A cross-tenant id returns 404, never 403, so the
@@ -6029,6 +6038,11 @@ class FleetTaskIn(BaseModel):
     priority: int = Field(default=0, ge=-100, le=100)
     blocking_release: bool = False
     unresolved: list[str] = []
+    # Taskflow step 1 (N4): "" ordinary | payment | r01. An unmarked
+    # card tripping a payment/R-01 keyword is refused (409) until the
+    # creator marks it or confirm_category=true confirms ordinary.
+    category: str = Field(default="", pattern=r"^(|payment|r01)$")
+    confirm_category: bool = False
     approval_id: str | None = None
 
 
@@ -6189,7 +6203,9 @@ def fleet_add_task(body: FleetTaskIn, auth=Depends(require_api_key)):
                         non_goals=[n.model_dump() for n in body.non_goals],
                         priority=body.priority,
                         blocking_release=body.blocking_release,
-                        unresolved=body.unresolved)
+                        unresolved=body.unresolved,
+                        category=body.category,
+                        confirm_category=body.confirm_category)
     except Exception:
         _rest_burn(auth, auth["tenant_id"], "fleet_add_task",
                      consumed_approval)
@@ -6227,6 +6243,33 @@ def fleet_claim(task_id: str, body: FleetClaimIn | None = None, auth=Depends(req
     _fleet_audit(auth, "fleet.claim", attempt_id, {"task_id": task_id})
     return {"attempt_id": attempt_id,
             "task": fleet_service.task_view(fleet_service.read_board(auth["tenant_id"]).tasks[task_id])}
+
+
+class FleetCategoryIn(BaseModel):
+    category: str = Field(pattern=r"^(|payment|r01)$")
+
+
+@app.post("/fleet/tasks/{task_id}/category")
+def fleet_set_category(task_id: str, body: FleetCategoryIn,
+                       auth=Depends(require_api_key)):
+    t = _fleet_call(fleet_service.set_category, auth["tenant_id"], auth,
+                    task_id, body.category)
+    _fleet_audit(auth, "fleet.category", task_id, {"category": body.category})
+    return fleet_service.task_view(t)
+
+
+@app.post("/fleet/stocktake-categories")
+def fleet_stocktake_categories(auth=Depends(require_api_key)):
+    # N4 存量处置: tenant admin or the lead agent only.
+    if auth.get("agent_id") is not None and \
+            auth["agent_id"] != fleet_service.lead_agent_for(auth["tenant_id"]):
+        raise HTTPException(status_code=403,
+                            detail="stocktake is tenant/lead only")
+    result = _fleet_call(fleet_service.stocktake_categories,
+                         auth["tenant_id"], auth)
+    _fleet_audit(auth, "fleet.stocktake", "board",
+                 {"moved": len(result["moved"])})
+    return result
 
 
 @app.post("/fleet/heartbeat")

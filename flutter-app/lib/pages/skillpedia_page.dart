@@ -14,7 +14,11 @@ import '../core/l10n.dart';
 /// 是内嵌)。搜技能、看列表、点开看全文全在本页完成, 不跳网站;
 /// 数据走 Hub 已有 GET /skills/status|search|{slug} (X-API-Key 自动带)。
 class SkillpediaPage extends ConsumerStatefulWidget {
-  const SkillpediaPage({super.key});
+  const SkillpediaPage({super.key, this.visitGeneration = 0});
+
+  /// 顶层导航 visit 代际 (壳层切回本页时 +1): 保活后切回靠
+  /// didUpdateWidget 察觉代际变化静默重拉, 不转圈不丢 State。
+  final int visitGeneration;
 
   @override
   ConsumerState<SkillpediaPage> createState() => _SkillpediaPageState();
@@ -49,6 +53,14 @@ class _SkillpediaPageState extends ConsumerState<SkillpediaPage> {
   }
 
   @override
+  void didUpdateWidget(SkillpediaPage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.visitGeneration != widget.visitGeneration) {
+      unawaited(_load(silent: true));
+    }
+  }
+
+  @override
   void dispose() {
     _queryController.dispose();
     _categoryController.dispose();
@@ -57,12 +69,14 @@ class _SkillpediaPageState extends ConsumerState<SkillpediaPage> {
 
   /// 先拿状态 (共几个技能 / 是不是旧清单), 再搜一页默认列表。
   /// 状态拉不到不挡搜索: 搜索响应里也带 index 状态, 以它兜底。
-  Future<void> _load() async {
+  Future<void> _load({bool silent = false}) async {
     final int seq = ++_requestSeq;
-    setState(() {
-      _loading = true;
-      _error = null;
-    });
+    if (!silent) {
+      setState(() {
+        _loading = true;
+        _error = null;
+      });
+    }
     SkillIndexStatus? status;
     try {
       status = await ref.read(apiClientProvider).getSkillpediaStatus();
@@ -72,7 +86,7 @@ class _SkillpediaPageState extends ConsumerState<SkillpediaPage> {
     if (!mounted || seq != _requestSeq) return;
     if (status != null) setState(() => _status = status);
     unawaited(_loadAutoRecommend());
-    await _search(seq: seq, firstLoad: true);
+    await _search(seq: seq, firstLoad: true, silent: silent);
     // 打开页面自动查新: 后台条件请求, 有新清单再悄悄刷新列表,
     // 不打断正在看的搜索结果。
     unawaited(_checkForUpdates());
@@ -163,7 +177,8 @@ class _SkillpediaPageState extends ConsumerState<SkillpediaPage> {
     }
   }
 
-  Future<void> _search({int? seq, bool firstLoad = false}) async {
+  Future<void> _search(
+      {int? seq, bool firstLoad = false, bool silent = false}) async {
     final int mySeq = seq ?? ++_requestSeq;
     if (!firstLoad) {
       setState(() {
@@ -193,7 +208,8 @@ class _SkillpediaPageState extends ConsumerState<SkillpediaPage> {
       setState(() {
         _loading = false;
         _searching = false;
-        _error = skillpediaErrorText(e);
+        // 静默重拉失败保留旧结果 (含空结果成功态), 不进错误屏。
+        if (!silent || !_searched) _error = skillpediaErrorText(e);
       });
     }
   }

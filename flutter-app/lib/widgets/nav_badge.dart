@@ -89,3 +89,34 @@ class NavCountBadge extends StatelessWidget {
     );
   }
 }
+
+/// 切导航角标刷新节流 (高延迟优化): SSE 与本地变更信号已实时
+/// 刷新角标, 切导航的兜底刷新 15 秒内只跑一次, 高延迟链路
+/// 上连点导航不再每点叠 4 个请求。SSE/本地信号路径不节流,
+/// 只 stamp 时间, 让紧随其后的切导航也不重复拉。
+class BadgeRefreshThrottle {
+  BadgeRefreshThrottle({this.window = const Duration(seconds: 15)});
+
+  final Duration window;
+  DateTime? _lastAt;
+
+  /// 距上次刷新已过窗口 (或从未刷新/时钟回拨) 返回 true 并记账。
+  bool tryAcquire(DateTime now) {
+    final DateTime? last = _lastAt;
+    if (last != null && now.isAfter(last) && now.difference(last) < window) {
+      return false;
+    }
+    _lastAt = now;
+    return true;
+  }
+
+  /// 非节流路径 (SSE/本地信号) 刷新时记账。
+  void stamp(DateTime now) => _lastAt = now;
+}
+
+/// approvals 角标是否需要拉 pending list (高延迟优化): 平时
+/// 只拉 /approvals/counts 一个小请求; 仅首次建基线、或新
+/// pending 事件要发系统通知 (需 id 差集, 净零变化也不能漏)
+/// 时才拉 list。
+bool shouldFetchPendingList({required bool hasBaseline, required bool notify}) =>
+    !hasBaseline || notify;

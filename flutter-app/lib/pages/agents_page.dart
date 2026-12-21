@@ -898,7 +898,7 @@ class _AgentsPageState extends ConsumerState<AgentsPage> {
     if (choice == null || !mounted) return;
     bool changed = false;
     if (choice == 'rename') {
-      changed = await renameGroupChatFlow(context, ref, chat);
+      changed = await renameGroupChatFlow(context, ref, chat) != null;
     } else if (choice == 'pin') {
       changed = await togglePinGroupChatFlow(context, ref, chat);
     } else if (choice == 'delete') {

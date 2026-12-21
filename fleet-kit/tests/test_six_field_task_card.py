@@ -321,6 +321,10 @@ def test_f2_poisoned_sections_do_not_crash_board_load(tmp_path):
     # Seq floors: new Q/A ids cannot collide with stored ones.
     assert b2._q_seq >= 2 and b2._a_seq >= 3
     # Board usable + FileStore.load path equally safe.
+    # B5-R1: T-1 has unresolved origin Q-002, so it is not claimable
+    # until that question is resolved.
+    assert [t.id for t in b2.claimable()] == []
+    b2.resolve_question("Q-002", "a", "muse")
     assert [t.id for t in b2.claimable()] == ["T-1"]
     path = tmp_path / "board.json"
     path.write_text(json.dumps(

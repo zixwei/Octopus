@@ -47,6 +47,20 @@ bool isGroupEligible(Agent agent) =>
 
 String _agentLabel(Agent a) => a.name.isEmpty ? a.agentId : a.name;
 
+/// 自动 ack 是状态不是正文: 连续 ack 折叠成一组渲染一行状态标记,
+/// 不进气泡、不顶走真实消息。每组要么是单个非 ack 条目, 要么是一串 ack。
+List<List<GroupTimelineEntry>> groupAckRuns(List<GroupTimelineEntry> entries) {
+  final List<List<GroupTimelineEntry>> runs = <List<GroupTimelineEntry>>[];
+  for (final GroupTimelineEntry e in entries) {
+    if (e.isAck && runs.isNotEmpty && runs.last.first.isAck) {
+      runs.last.add(e);
+    } else {
+      runs.add(<GroupTimelineEntry>[e]);
+    }
+  }
+  return runs;
+}
+
 String _formatTime(DateTime? t) {
   if (t == null) return '';
   final DateTime l = t.toLocal();
@@ -410,17 +424,20 @@ class _RenameGroupChatDialogState extends State<_RenameGroupChatDialog> {
   }
 }
 
-/// 改名流程 (左侧右键与群面板共用)。成功返回 true; 变化由 SSE 推回各端。
-Future<bool> renameGroupChatFlow(
+/// 改名流程 (左侧右键、群面板页头与群信息共用)。成功返回改名后的群
+/// (调用方本地立即更新标题, 不等 SSE / 列表刷新); 取消或失败返回 null。
+/// 空名 = 恢复默认名 (成员名拼接), 与建群同规则, 不在前端挡。
+Future<GroupChat?> renameGroupChatFlow(
     BuildContext context, WidgetRef ref, GroupChat chat) async {
   final String? name = await showRenameGroupChatDialog(context, chat);
-  if (name == null || !context.mounted) return false;
+  if (name == null || !context.mounted) return null;
   try {
-    await ref.read(apiClientProvider).renameGroupChat(chat.chatId, name);
-    return true;
+    return await ref
+        .read(apiClientProvider)
+        .renameGroupChat(chat.chatId, name);
   } catch (e) {
     if (context.mounted) _snack(context, _errorText(e, tr('改名失败, 请重试')));
-    return false;
+    return null;
   }
 }
 
@@ -583,6 +600,12 @@ class _GroupChatInfoDialogState extends ConsumerState<GroupChatInfoDialog> {
     }
   }
 
+  Future<void> _rename() async {
+    final String? name = await showRenameGroupChatDialog(context, _chat);
+    if (name == null || !mounted) return;
+    await _run((ApiClient api) => api.renameGroupChat(_chat.chatId, name));
+  }
+
   Future<void> _download(GroupFile file) async {
     try {
       final Map<String, dynamic> raw = await ref
@@ -634,6 +657,24 @@ class _GroupChatInfoDialogState extends ConsumerState<GroupChatInfoDialog> {
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: <Widget>[
+              Row(
+                children: <Widget>[
+                  Expanded(
+                    child: Text(_chat.name,
+                        key: const Key('group-info-name'),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: theme.textTheme.titleSmall),
+                  ),
+                  TextButton.icon(
+                    key: const Key('group-info-rename-button'),
+                    onPressed: _busy ? null : _rename,
+                    icon: const Icon(Icons.edit_outlined, size: 16),
+                    label: Text(tr('改名')),
+                  ),
+                ],
+              ),
+              const Divider(),
               Row(
                 children: <Widget>[
                   Expanded(
@@ -774,8 +815,15 @@ class _GroupChatPaneState extends ConsumerState<GroupChatPane> {
   // timeline 在途合并: SSE/回声重复触发只标 dirty 补跑一次,
   // 慢读不叠发占连接池 (聊天转圈根修)。
   final LoadCoalescer _loadCoalescer = LoadCoalescer();
+  // 本地改名结果: 页头标题立即更新, 不等 SSE / 列表刷新回推。
+  GroupChat? _localChat;
 
-  GroupChat get _chat => widget.chat;
+  GroupChat get _chat {
+    final GroupChat? local = _localChat;
+    return (local != null && local.chatId == widget.chat.chatId)
+        ? local
+        : widget.chat;
+  }
 
   String _nameOf(String agentId) {
     if (agentId == kMentionAllId) return tr('全体');
@@ -805,6 +853,22 @@ class _GroupChatPaneState extends ConsumerState<GroupChatPane> {
   @override
   void didUpdateWidget(GroupChatPane oldWidget) {
     super.didUpdateWidget(oldWidget);
+    // 本地改名结果的作废 (单一作废点, 修法 (a) 追平清除):
+    // - 换群, 或别处改名推回了不同名字: 作废, 以外层为准。
+    // - 外层已追平本地新名 (widget.chat.name == _localChat.name): 作废,
+    //   否则整对象遮蔽会把 members / pinnedAt / status 冻结在改名那一刻,
+    //   之后同名的成员增减推送永远进不来 (@ 剪枝 / @ 候选 / 发送 targets /
+    //   页头成员行全冻)。清掉后成员面以外层推回对象为准, 即正确收敛,
+    //   哪怕推回的是同新名但成员较旧的对象。
+    // - 竞态: 改名 A→B 后外层先推回改名前旧对象 (名字仍 A, 与本地 B 不同):
+    //   不清, 标题保持本地新名不闪回旧名, 等外层追平 B 再清。
+    if (oldWidget.chat.chatId != widget.chat.chatId ||
+        (_localChat != null &&
+            widget.chat.name != oldWidget.chat.name &&
+            widget.chat.name != _localChat!.name) ||
+        (_localChat != null && widget.chat.name == _localChat!.name)) {
+      _localChat = null;
+    }
     if (oldWidget.refreshTick != widget.refreshTick) _load();
     // 被移出的成员不能再被 @。
     final Set<String> ids =
@@ -1044,8 +1108,17 @@ class _GroupChatPaneState extends ConsumerState<GroupChatPane> {
     widget.onChanged();
   }
 
+  Future<void> _rename() async {
+    final GroupChat? updated = await renameGroupChatFlow(context, ref, _chat);
+    if (updated == null || !mounted) return;
+    setState(() => _localChat = updated);
+    widget.onChanged();
+  }
+
   Future<void> _onHeaderMenu(String choice) async {
-    if (choice == 'info') {
+    if (choice == 'rename') {
+      await _rename();
+    } else if (choice == 'info') {
       await _openInfo();
     } else if (choice == 'delete') {
       final bool deleted = await deleteGroupChatFlow(context, ref, _chat);
@@ -1069,10 +1142,24 @@ class _GroupChatPaneState extends ConsumerState<GroupChatPane> {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: <Widget>[
-                    Text(_chat.name,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: theme.textTheme.titleMedium),
+                    Row(
+                      children: <Widget>[
+                        Flexible(
+                          child: Text(_chat.name,
+                              key: const Key('group-header-name'),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: theme.textTheme.titleMedium),
+                        ),
+                        IconButton(
+                          key: const Key('group-rename-button'),
+                          tooltip: tr('改名'),
+                          visualDensity: VisualDensity.compact,
+                          icon: const Icon(Icons.edit_outlined, size: 16),
+                          onPressed: _rename,
+                        ),
+                      ],
+                    ),
                     Text(
                       trf('{0} 个成员 · ', <Object?>[_chat.members.length]) +
                       '${_chat.members.map((GroupChatMember m) => m.displayName).join(listSeparator)}',
@@ -1093,6 +1180,10 @@ class _GroupChatPaneState extends ConsumerState<GroupChatPane> {
                 icon: const Icon(Icons.more_horiz),
                 onSelected: _onHeaderMenu,
                 itemBuilder: (_) => <PopupMenuEntry<String>>[
+                  PopupMenuItem<String>(
+                      key: const Key('group-menu-rename'),
+                      value: 'rename',
+                      child: Text(tr('改名'))),
                   PopupMenuItem<String>(value: 'info', child: Text(tr('群聊信息'))),
                   PopupMenuItem<String>(value: 'delete', child: Text(tr('删除群聊'))),
                 ],
@@ -1115,13 +1206,17 @@ class _GroupChatPaneState extends ConsumerState<GroupChatPane> {
                           controller: _scroll,
                           padding: const EdgeInsets.all(AppSpacing.md),
                           children: <Widget>[
-                            for (final GroupTimelineEntry e in _entries)
-                              _GroupEntryView(
-                                entry: e,
-                                nameOf: _nameOf,
-                                vendorFor: widget.vendorFor,
-                                onHandoff: () => _handoff(e),
-                              ),
+                            for (final List<GroupTimelineEntry> run
+                                in groupAckRuns(_entries))
+                              if (run.first.isAck)
+                                _GroupAckStatusLine(run: run, nameOf: _nameOf)
+                              else
+                                _GroupEntryView(
+                                  entry: run.first,
+                                  nameOf: _nameOf,
+                                  vendorFor: widget.vendorFor,
+                                  onHandoff: () => _handoff(run.first),
+                                ),
                             for (final GroupLocalSend local in _localSends)
                               _GroupLocalSendBubble(
                                 key: ValueKey<String>(local.localId),
@@ -1278,6 +1373,46 @@ class _GroupLocalSendBubble extends StatelessWidget {
   }
 }
 
+/// 自动 ack 状态行: 一行居中小字, 无气泡无头像。连续 ack 折叠成一行
+/// "muse、guse 已接 · 时间"; 转发 ack 无发送者名时只显示"已接 · 时间",
+/// 谁已接看原消息页脚的已接名单。
+class _GroupAckStatusLine extends StatelessWidget {
+  const _GroupAckStatusLine({required this.run, required this.nameOf});
+
+  final List<GroupTimelineEntry> run;
+  final String Function(String agentId) nameOf;
+
+  @override
+  Widget build(BuildContext context) {
+    final ThemeData theme = Theme.of(context);
+    final List<String> names = <String>[];
+    for (final GroupTimelineEntry e in run) {
+      String name = e.ackDisplayName;
+      if (name.isEmpty && e.agentId.isNotEmpty) name = nameOf(e.agentId);
+      if (name.isEmpty && e.senderAgentId.isNotEmpty) {
+        name = nameOf(e.senderAgentId);
+      }
+      if (name.isNotEmpty && !names.contains(name)) names.add(name);
+    }
+    final String time = _formatTime(run.last.createdAt);
+    return Padding(
+      padding: const EdgeInsets.only(bottom: AppSpacing.sm),
+      child: Center(
+        child: Text(
+          names.isEmpty
+              ? trf('已接 · {0}', <Object?>[time])
+              : trf('{0} 已接 · {1}',
+                  <Object?>[names.join(listSeparator), time]),
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: theme.textTheme.labelMedium
+              ?.copyWith(color: theme.colorScheme.onSurfaceVariant),
+        ),
+      ),
+    );
+  }
+}
+
 class _GroupEntryView extends StatelessWidget {
   const _GroupEntryView({
     required this.entry,
@@ -1311,17 +1446,40 @@ class _GroupEntryView extends StatelessWidget {
     if (entry.isMessage) {
       final List<GroupDelivery> skipped =
           entry.deliveries.where((GroupDelivery d) => d.skipped).toList();
+      // 成员发的群消息不是"我": 左显带发送者名 (旧版一律右显成主人,
+      // 转发的 ack 因此看起来像主人自己在刷屏)。
+      final bool own = entry.isOwnMessage;
+      final String sender = own
+          ? ''
+          : (entry.senderDisplayName.isEmpty
+              ? nameOf(entry.senderAgentId)
+              : entry.senderDisplayName);
+      final String header = entry.mentions.isEmpty
+          ? (own
+              ? trf('我 · 全员 · {0}', <Object?>[_formatTime(entry.createdAt)])
+              : trf('{0} · 全员 · {1}',
+                  <Object?>[sender, _formatTime(entry.createdAt)]))
+          : (own
+              ? trf('我 · @{0} · ', <Object?>[entry.mentions.map(nameOf).join(' @')]) +
+                  '${_formatTime(entry.createdAt)}'
+              : trf('{0} · @{1} · {2}', <Object?>[
+                  sender,
+                  entry.mentions.map(nameOf).join(' @'),
+                  _formatTime(entry.createdAt),
+                ]));
       return Align(
-        alignment: Alignment.centerRight,
+        alignment: own ? Alignment.centerRight : Alignment.centerLeft,
         child: ConstrainedBox(
           constraints: const BoxConstraints(maxWidth: 560),
           child: ChatBubbleRow(
-            isOwn: true,
+            isOwn: own,
+            teammateVendor: own ? null : vendorFor(entry.senderAgentId),
+            teammateName: own ? '' : sender,
             child: Container(
             margin: const EdgeInsets.only(bottom: AppSpacing.sm),
             padding: const EdgeInsets.all(AppSpacing.md),
             decoration: BoxDecoration(
-              color: AppColors.accentMuted,
+              color: own ? AppColors.accentMuted : AppColors.glassFill(context),
               borderRadius: BorderRadius.circular(AppRadius.md),
               border: Border.all(color: AppColors.glassBorder(context)),
             ),
@@ -1329,15 +1487,17 @@ class _GroupEntryView extends StatelessWidget {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: <Widget>[
                 Text(
-                  entry.mentions.isEmpty
-                      ? trf('我 · 全员 · {0}', <Object?>[_formatTime(entry.createdAt)])
-                      : trf('我 · @{0} · ', <Object?>[entry.mentions.map(nameOf).join(' @')]) +
-                          '${_formatTime(entry.createdAt)}',
+                  header,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: theme.textTheme.labelMedium,
                 ),
                 SelectableText(entry.text),
+                if (entry.ackedAgentIds.isNotEmpty)
+                  Text(
+                    trf('已接: {0}', <Object?>[entry.ackedAgentIds.map(nameOf).join(listSeparator)]),
+                    style: theme.textTheme.labelMedium,
+                  ),
                 if (entry.awaitingReplyAgentIds.isNotEmpty)
                   Text(
                     trf('已投递未回复: {0}', <Object?>[entry.awaitingReplyAgentIds.map(nameOf).join(listSeparator)]),
