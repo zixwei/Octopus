@@ -354,6 +354,7 @@ from app import skill_installs as skill_install_service
 from app import github_link as github_service
 from app import wake_notify
 from app import delivery_wake
+from app import tenant_isolation
 from app.storage import pool as _db_pool
 from octopus.fleet import FleetError  # importable via app._p0_path (imported by app.fleet)
 from octopus.fleet.constants import RESERVED_AGENT_IDS
@@ -492,6 +493,40 @@ class _EmergencyStopMiddleware:
 
 
 app.add_middleware(_EmergencyStopMiddleware)
+
+
+class _TenantIsolationMiddleware:
+    """#a132nv: tenant identity comes only from the authenticated
+    principal. A tenant_id query parameter is rejected on every route
+    (design default-reject, exception list empty; the budgets tenant
+    is a path segment checked against auth with a unified 404).
+    Also enforces the per-endpoint kill switch
+    (OCTOPUS_DISABLED_ROUTES) so one leaking endpoint can be closed
+    without stopping the Hub."""
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope.get("type") == "http":
+            from urllib.parse import parse_qs
+
+            query = parse_qs(scope.get("query_string", b"").decode("latin-1"))
+            if "tenant_id" in query:
+                response = JSONResponse(
+                    {"detail": "tenant_id_not_allowed"}, status_code=400)
+                await response(scope, receive, send)
+                return
+            if tenant_isolation.route_disabled(
+                    scope.get("method") or "", scope.get("path") or ""):
+                response = JSONResponse(
+                    {"detail": "endpoint_disabled"}, status_code=503)
+                await response(scope, receive, send)
+                return
+        await self.app(scope, receive, send)
+
+
+app.add_middleware(_TenantIsolationMiddleware)
 from app.routers import adapters as _adapters_router
 from app.routers import costs as _costs_router
 from app.routers import dispatch_score as _dispatch_score_router
@@ -5421,6 +5456,14 @@ def archive_task_memories(body: dict = Body(...),
 
 @app.post("/memories/import")
 def import_memories(body: dict = Body(...), auth=Depends(require_api_key)):
+    # #a132nv restore/import matrix: a package naming another tenant
+    # is a unified 404, never imported into the caller's tenant.
+    try:
+        tenant_isolation.check_package_tenant(
+            tenant_isolation.context_from_auth(auth),
+            body.get("tenant_id") if isinstance(body, dict) else None)
+    except tenant_isolation.TenantIsolationError as exc:
+        raise HTTPException(status_code=exc.status, detail=exc.detail)
     result = _memory_call(memory_service.import_memories, auth, body)
     _memory_audit(auth, "memory.import", {
         "memory_id": "", "layer": str(body.get("layer") or "shared"),
