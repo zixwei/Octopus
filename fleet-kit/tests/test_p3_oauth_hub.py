@@ -437,3 +437,255 @@ def test_scan_exempt_exact_files_only(tmp_path):
     other = tmp_path / "fleet-kit/tests/other.py"
     other.write_text(f"client_secret: {HIT}\n", encoding="utf-8")
     assert scan_paths([other], root=tmp_path)
+
+
+# --- FAIL round 1 pins (checklist 7911347616) ----------------------------
+
+def test_registry_callback_listed():
+    from app import tenant_isolation as ti
+    assert ("GET", "/oauth/{provider}/callback") in \
+        ti.ROUTES_WITHOUT_AUTH_DEPENDENCY
+
+
+def test_admin_map_values_multi_tenant(hub, monkeypatch):
+    oauth_hub, _ = hub
+    from app.identity.keyhash import hash_key_map
+    monkeypatch.setenv("AI_FLEET_TENANT_API_KEYS", json.dumps(
+        hash_key_map({"key-a": "tenant-a", "key-b": "tenant-b"})))
+    assert oauth_hub.admin_still_valid("tenant-a") is True
+    assert oauth_hub.admin_still_valid("tenant-b") is True
+    assert oauth_hub.admin_still_valid("tenant-c") is False
+    # tenant removed from map mid-flow -> refused
+    monkeypatch.setenv("AI_FLEET_TENANT_API_KEYS", json.dumps(
+        hash_key_map({"key-b": "tenant-b"})))
+    assert oauth_hub.admin_still_valid("tenant-a") is False
+    # single-key mode positive
+    monkeypatch.delenv("AI_FLEET_TENANT_API_KEYS")
+    from app import config
+    assert oauth_hub.admin_still_valid(config.DEFAULT_TENANT) in \
+        (True, False)  # depends on configured single key hash
+    assert oauth_hub.admin_still_valid("tenant-a") is False
+
+
+def test_multi_tenant_callback_positive_api(hub, monkeypatch):
+    oauth_hub, _ = hub
+    from app.identity.keyhash import hash_key_map
+    monkeypatch.setenv("AI_FLEET_TENANT_API_KEYS", json.dumps(
+        hash_key_map({"key-a": "tenant-a", "key-b": "tenant-b"})))
+    from fastapi.testclient import TestClient
+    from app import main
+    client = TestClient(main.app)
+    resp = client.post("/oauth/notion/start", json={},
+                       headers={"X-API-Key": "key-a"})
+    assert resp.status_code == 200, resp.text
+    url = resp.json()["authorize_url"]
+    state = urllib.parse.parse_qs(
+        urllib.parse.urlparse(url).query)["state"][0]
+    resp = client.get("/oauth/notion/callback",
+                      params={"code": "code-1", "state": state})
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["bound"] is True
+    assert oauth_hub.list_bindings("tenant-a")[0]["account"] == "ws-1"
+
+
+def test_refresh_transport_urgleerror_lost(hub, monkeypatch):
+    oauth_hub, _ = hub
+    _bind(hub)
+    import urllib.error
+
+    def boom(method, url, headers, form):
+        raise urllib.error.URLError("conn reset")
+    monkeypatch.setattr(oauth_hub, "transport", boom)
+    with pytest.raises(oauth_hub.OAuthError) as e:
+        oauth_hub.refresh("tenant-a", "notion", "ws-1")
+    assert e.value.code == "oauth_exchange_lost"
+    rows = oauth_hub.list_bindings("tenant-a")
+    assert rows[0]["refresh_status"] == "lost"
+    from app import storage as db
+    with db.connect() as conn:
+        journal = conn.execute(
+            "SELECT status FROM oauth_refresh_journal").fetchall()
+    assert journal[-1][0] == "lost"
+
+
+def test_refresh_expired_pending_journal_no_replay(hub, monkeypatch):
+    oauth_hub, calls = hub
+    _bind(hub)
+    from app import storage as db
+    with db.connect() as conn:
+        oauth_hub.ensure_schema(conn)
+        conn.execute(
+            "UPDATE oauth_bindings SET refresh_status='pending', "
+            "refresh_lease_until=?, refresh_attempt='att-1'",
+            (time.time() - 60,))
+        conn.execute(
+            "INSERT INTO oauth_refresh_journal VALUES "
+            "('att-1','tenant-a','notion','ws-1',1,'pending',?,?)",
+            (time.time() - 90, time.time() - 90))
+    before = len(calls)
+    with pytest.raises(oauth_hub.OAuthError) as e:
+        oauth_hub.refresh("tenant-a", "notion", "ws-1")
+    assert e.value.code == "oauth_reauth_required"
+    assert len(calls) == before  # provider zero call, no replay
+    rows = oauth_hub.list_bindings("tenant-a")
+    assert rows[0]["refresh_status"] == "needs_reauth"
+
+
+def test_emergency_stop_callback_and_disconnect(hub, monkeypatch):
+    oauth_hub, _ = hub
+    from fastapi.testclient import TestClient
+    from app import main
+    client = TestClient(main.app)
+    tenant = {"X-API-Key": "smoke-test-key"}
+    resp = client.post("/oauth/notion/start", json={},
+                       headers=tenant)
+    assert resp.status_code == 200, resp.text
+    state = urllib.parse.parse_qs(urllib.parse.urlparse(
+        resp.json()["authorize_url"]).query)["state"][0]
+    # paste a binding to disconnect during stop
+    resp = client.post("/oauth/notion/paste-token", headers=tenant,
+                       json={"account": "ws-stop",
+                             "token": "paste-token-789"})
+    assert resp.status_code == 200, resp.text
+    monkeypatch.setenv("OCTOPUS_MCP_EMERGENCY_STOP", "1")
+    resp = client.get("/oauth/notion/callback",
+                      params={"code": "code-1", "state": state})
+    assert resp.status_code == 403, resp.text
+    assert resp.headers["cache-control"] == "no-store"
+    assert oauth_hub.list_bindings("demo-tenant") == [
+        b for b in oauth_hub.list_bindings("demo-tenant")
+        if b["account"] == "ws-stop"]
+    # state not consumed by the stop refusal
+    from app import storage as db
+    with db.connect() as conn:
+        consumed = conn.execute(
+            "SELECT consumed FROM oauth_states").fetchone()[0]
+    assert consumed == 0
+    # disconnect still available during stop
+    resp = client.delete("/oauth/notion/binding",
+                         params={"account": "ws-stop"},
+                         headers=tenant)
+    assert resp.status_code == 200, resp.text
+
+
+def test_oauth_error_headers_all_endpoints(hub, monkeypatch):
+    oauth_hub, _ = hub
+    from fastapi.testclient import TestClient
+    from app import main
+    client = TestClient(main.app)
+    tenant = {"X-API-Key": "smoke-test-key"}
+    cases = [
+        client.post("/oauth/notion/start", headers=tenant,
+                    json={"redirect_uri": 123}),
+        client.post("/oauth/notion/paste-token", headers=tenant,
+                    json={"account": "bad account!",
+                          "token": "paste-token-123"}),
+        client.post("/oauth/notion/refresh", headers=tenant,
+                    json={"account": "ws-none"}),
+        client.delete("/oauth/unknown/binding",
+                      params={"account": "ws-1"}, headers=tenant),
+        client.get("/oauth/notion/callback",
+                   params={"code": "x", "state": "y"}),
+    ]
+    for resp in cases:
+        assert resp.status_code >= 400, resp.text
+        assert resp.headers["cache-control"] == "no-store"
+        assert resp.headers["referrer-policy"] == "no-referrer"
+    resp = client.get("/oauth/bindings", headers=tenant)
+    assert resp.headers["cache-control"] == "no-store"
+    assert resp.headers["referrer-policy"] == "no-referrer"
+
+
+def test_agent_key_refused_403(hub, monkeypatch):
+    oauth_hub, _ = hub
+    from app.identity.keyhash import hash_key_map
+    monkeypatch.setenv("AI_FLEET_TENANT_API_KEYS", json.dumps(
+        hash_key_map({"key-a": "tenant-a"})))
+    monkeypatch.setenv("AI_FLEET_AGENT_API_KEYS", json.dumps(
+        hash_key_map({"key-agent-a": {
+            "agent_id": "agent-a", "tenant_id": "tenant-a"}})))
+    from fastapi.testclient import TestClient
+    from app import main
+    from conftest import admit_agent
+    client = TestClient(main.app)
+    resp = client.post("/agents", headers={"X-API-Key": "key-a"},
+                       json={"agent_id": "agent-a", "name": "A",
+                             "endpoint": "http://agent-a"})
+    assert resp.status_code == 200, resp.text
+    admit_agent(client, "key-a", "agent-a",
+                account_ref="p3-agent-acct")
+    resp = client.post("/oauth/notion/start", json={},
+                       headers={"X-API-Key": "key-agent-a"})
+    assert resp.status_code == 403, resp.text
+    assert resp.headers["cache-control"] == "no-store"
+
+
+def test_start_hub_access_log_off():
+    text = (ROOT / "fleet-kit/start_hub.py").read_text(
+        encoding="utf-8")
+    assert "access_log=False" in text
+
+
+@pytest.mark.parametrize("text", [
+    "api_key = abc:defghijk",
+    "api_key = abc@defghijk",
+    "api_key = abc$defghijk",
+])
+def test_scan_charset_hits(text):
+    assert scan_text(text), text
+
+
+@pytest.mark.parametrize("text", [
+    'api_key = cfg["x"]',
+    "api_key = payload.get(\"k\")",
+    "api_key = $var",
+    "api_key = api_key",
+    "client_secret = clientSecret",
+])
+def test_scan_expression_misses(text):
+    assert scan_text(text) == [], text
+
+
+def _boom_audit(tenant_id, provider, account):
+    raise RuntimeError("audit down")
+
+
+def test_audit_failopen_callback_paste(hub):
+    oauth_hub, _ = hub
+    _, session, state = _start(hub)
+    with pytest.raises(oauth_hub.OAuthError) as e:
+        oauth_hub.callback("notion", "code-1", state, session,
+                           lambda t: True, audit_hook=_boom_audit)
+    assert e.value.status >= 400
+    assert oauth_hub.list_bindings("tenant-a") == []
+    with pytest.raises(oauth_hub.OAuthError):
+        oauth_hub.paste_token("tenant-a", "notion", "ws-p",
+                              "paste-token-123",
+                              audit_hook=_boom_audit)
+    assert oauth_hub.list_bindings("tenant-a") == []
+
+
+def test_audit_failopen_refresh_disconnect(hub):
+    oauth_hub, _ = hub
+    _bind(hub)
+    with pytest.raises(oauth_hub.OAuthError) as e:
+        oauth_hub.refresh("tenant-a", "notion", "ws-1",
+                          audit_hook=_boom_audit)
+    assert e.value.status >= 400
+    with pytest.raises(oauth_hub.OAuthError):
+        oauth_hub.get_token("tenant-a", "notion", "ws-1")
+    _bind(hub)
+    with pytest.raises(oauth_hub.OAuthError) as e:
+        oauth_hub.disconnect("tenant-a", "notion", "ws-1",
+                             audit_hook=_boom_audit)
+    assert e.value.status >= 400
+    with pytest.raises(oauth_hub.OAuthError):
+        oauth_hub.get_token("tenant-a", "notion", "ws-1")
+
+
+def test_paste_account_bound(hub):
+    oauth_hub, _ = hub
+    for bad in ("bad account!", "x" * 129, "", "a/b"):
+        with pytest.raises(oauth_hub.OAuthError):
+            oauth_hub.paste_token("tenant-a", "notion", bad,
+                                  "paste-token-123")

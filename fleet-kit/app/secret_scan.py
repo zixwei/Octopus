@@ -101,14 +101,15 @@ def _is_hit(candidate, quoted):
                 cut = i
                 break
         candidate = candidate[:cut]
-        # An unquoted code expression (cfg["x"], payload.get(...),
-        # $var) is not a literal token; only literal token charset
-        # or the angle-placeholder form can hit unquoted.
+        # An unquoted code expression is not a literal token:
+        # exclude only expression shapes -- contains ( or [, starts
+        # with $, or full-equals a key-name identifier. Every other
+        # candidate (any charset, e.g. abc:def, abc@def, abc$def)
+        # follows the unified length/placeholder rule.
         if candidate in SNAKE_KEYS + CAMEL_KEYS + UPPER_KEYS:
             return False  # variable reference named like the key
-        if not re.fullmatch(
-                r"<[^>]+>|[A-Za-z0-9][A-Za-z0-9._~%+/=-]*",
-                candidate):
+        if "(" in candidate or "[" in candidate \
+                or candidate.startswith("$"):
             return False
     return len(candidate) >= 8 and candidate not in PLACEHOLDERS
 

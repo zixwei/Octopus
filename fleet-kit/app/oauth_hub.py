@@ -26,6 +26,7 @@ import os
 import re
 import secrets
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 
@@ -236,7 +237,18 @@ def _exchange(provider, cfg, form):
     else:
         form = {**form, "client_id": cfg["client_id"],
                 "client_secret": cfg["client_secret"]}
-    status, body = transport("POST", cfg["token_url"], headers, form)
+    try:
+        status, body = transport("POST", cfg["token_url"], headers,
+                                 form)
+    except urllib.error.HTTPError:
+        # A provider HTTP response was received; not a lost reply.
+        raise OAuthError("oauth_exchange_failed", 502)
+    except (urllib.error.URLError, TimeoutError, ConnectionError,
+            OSError):
+        # Transport failure: the provider may already have acted
+        # (e.g. rotated a refresh token) and the reply was lost.
+        # Callers must treat this as lost, never replay.
+        raise OAuthError("oauth_exchange_lost", 502)
     if status != 200 or not isinstance(body, dict) \
             or not body.get("access_token"):
         raise OAuthError("oauth_exchange_failed", 502)
@@ -280,6 +292,8 @@ def start(tenant_id, provider, redirect_uri=None):
     if not cfg["client_id"] or not cfg["client_secret"] \
             or not cfg["redirect_uri"]:
         raise OAuthError("oauth_not_configured", 503)
+    if redirect_uri is not None and not isinstance(redirect_uri, str):
+        raise OAuthError("oauth_redirect_mismatch", 400)
     if redirect_uri is not None and redirect_uri != cfg["redirect_uri"]:
         raise OAuthError("oauth_redirect_mismatch", 400)
     state = _b64url(secrets.token_bytes(32))
@@ -318,7 +332,8 @@ def start(tenant_id, provider, redirect_uri=None):
     return url, session
 
 
-def callback(provider, code, state, session_cookie, admin_check):
+def callback(provider, code, state, session_cookie, admin_check,
+             audit_hook=None):
     """Consume state atomically, exchange, bind. admin_check is
     called fresh here (role recheck), never cached from start."""
     if provider not in PROVIDERS:
@@ -375,15 +390,34 @@ def callback(provider, code, state, session_cookie, admin_check):
         "scope": body.get("scope", ""),
     }
     _bind(tenant_id, provider, account, payload, origin="oauth",
-          scope_policy="connector", expires_at=None)
+          scope_policy="connector", expires_at=None,
+          audit_hook=audit_hook)
     return {"tenant_id": tenant_id, "provider": provider,
             "account": account}
 
 
 def _bind(tenant_id, provider, account, payload, origin,
-          scope_policy, expires_at):
+          scope_policy, expires_at, audit_hook=None):
     envelope, version = _encrypt(tenant_id, provider, account, payload)
     now = _now()
+    if audit_hook is not None:
+        # Audit before the binding commits (its own connection, so
+        # it must not run inside our BEGIN IMMEDIATE write lock).
+        # Pre-check existence first so an already-bound refusal
+        # does not emit a bind audit; the insert transaction
+        # rechecks under the write lock.
+        with db.connect() as conn:
+            ensure_schema(conn)
+            existing = conn.execute(
+                "SELECT tenant_id FROM oauth_bindings "
+                "WHERE provider=? AND account=?",
+                (provider, account)).fetchone()
+        if existing is not None:
+            raise OAuthError("oauth_already_bound", 409)
+        try:
+            audit_hook(tenant_id, provider, account)
+        except Exception:
+            raise OAuthError("oauth_audit_failed", 503)
     with db.connect() as conn:
         ensure_schema(conn)
         conn.execute("BEGIN IMMEDIATE")
@@ -412,16 +446,20 @@ def _bind(tenant_id, provider, account, payload, origin,
 
 # --- paste-token fallback ---------------------------------------------
 
-def paste_token(tenant_id, provider, account, token):
+def paste_token(tenant_id, provider, account, token,
+                audit_hook=None):
     if provider not in PROVIDERS:
         raise OAuthError("oauth_provider_unknown", 404)
-    if not account or not token or len(token) < 8:
+    if not isinstance(account, str) or not re.fullmatch(
+            r"[A-Za-z0-9._@-]{1,128}", account or "") \
+            or not token or len(token) < 8:
         raise OAuthError("oauth_paste_invalid", 400)
     _bind(tenant_id, provider, account,
           {"access_token": token, "refresh_token": "",
            "token_type": "Bearer", "scope": "readonly"},
           origin="paste", scope_policy="readonly",
-          expires_at=_now() + PASTE_TTL_SECONDS)
+          expires_at=_now() + PASTE_TTL_SECONDS,
+          audit_hook=audit_hook)
     return {"provider": provider, "account": account,
             "scope_policy": "readonly",
             "expires_in": PASTE_TTL_SECONDS}
@@ -466,7 +504,8 @@ def list_bindings(tenant_id):
 
 # --- disconnect / tombstone -------------------------------------------
 
-def disconnect(tenant_id, provider, account):
+def disconnect(tenant_id, provider, account,
+               audit_hook=None):
     cfg = provider_config(provider)
     payload = None
     try:
@@ -483,6 +522,12 @@ def disconnect(tenant_id, provider, account):
         except Exception:
             pass  # tombstone still lands; token is dead locally
     now = _now()
+    audit_failed = False
+    if audit_hook is not None:
+        try:
+            audit_hook(tenant_id, provider, account)
+        except Exception:
+            audit_failed = True
     with db.connect() as conn:
         ensure_schema(conn)
         conn.execute("BEGIN IMMEDIATE")
@@ -494,13 +539,17 @@ def disconnect(tenant_id, provider, account):
             "INSERT OR REPLACE INTO oauth_tombstones VALUES "
             "(?,?,?,?)", (tenant_id, provider, account, now))
         deleted = cur.rowcount
+        # Deletion commits even if audit failed: a revoked
+        # credential must never stay usable for lack of audit.
         conn.execute("COMMIT")
+    if audit_failed:
+        raise OAuthError("oauth_audit_failed", 503)
     return {"disconnected": deleted == 1}
 
 
 # --- refresh: single-flight journal + CAS ------------------------------
 
-def refresh(tenant_id, provider, account):
+def refresh(tenant_id, provider, account, audit_hook=None):
     cfg = provider_config(provider)
     now = _now()
     attempt_id = _b64url(secrets.token_bytes(16))
@@ -516,6 +565,29 @@ def refresh(tenant_id, provider, account):
             conn.execute("ROLLBACK")
             raise OAuthError("oauth_not_bound", 404)
         version, envelope, key_version, status, lease = row
+        if status == "pending" and lease <= now:
+            # Lease expired mid-refresh: if the journal attempt is
+            # still pending, the provider may already have rotated
+            # the refresh token and the reply was lost. Never
+            # replay the stored old token; go to reauthorization.
+            journal = conn.execute(
+                "SELECT status FROM oauth_refresh_journal WHERE "
+                "tenant_id=? AND provider=? AND account=? AND "
+                "status='pending' ORDER BY created_at DESC LIMIT 1",
+                (tenant_id, provider, account)).fetchone()
+            if journal is not None:
+                conn.execute(
+                    "UPDATE oauth_bindings SET refresh_status="
+                    "'needs_reauth', refresh_lease_until=0 WHERE "
+                    "tenant_id=? AND provider=? AND account=?",
+                    (tenant_id, provider, account))
+                conn.execute(
+                    "UPDATE oauth_refresh_journal SET status='lost', "
+                    "updated_at=? WHERE tenant_id=? AND provider=? "
+                    "AND account=? AND status='pending'",
+                    (now, tenant_id, provider, account))
+                conn.execute("COMMIT")
+                raise OAuthError("oauth_reauth_required", 409)
         if status == "pending" and lease > now:
             conn.execute("ROLLBACK")
             raise OAuthError("oauth_refresh_in_flight", 409)
@@ -568,6 +640,12 @@ def refresh(tenant_id, provider, account):
     }
     new_envelope, new_key_version = _encrypt(
         tenant_id, provider, account, new_payload)
+    audit_failed = False
+    if audit_hook is not None:
+        try:
+            audit_hook(tenant_id, provider, account)
+        except Exception:
+            audit_failed = True
     with db.connect() as conn:
         ensure_schema(conn)
         conn.execute("BEGIN IMMEDIATE")
@@ -585,7 +663,20 @@ def refresh(tenant_id, provider, account):
         conn.execute(
             "UPDATE oauth_refresh_journal SET status='committed', "
             "updated_at=? WHERE attempt_id=?", (_now(), attempt_id))
+        if audit_failed:
+            # Provider may already have rotated the token; neither
+            # old nor new envelope may stay usable unaudited.
+            conn.execute(
+                "DELETE FROM oauth_bindings WHERE tenant_id=? "
+                "AND provider=? AND account=?",
+                (tenant_id, provider, account))
+            conn.execute(
+                "UPDATE oauth_refresh_journal SET status='lost', "
+                "updated_at=? WHERE attempt_id=?",
+                (_now(), attempt_id))
         conn.execute("COMMIT")
+    if audit_failed:
+        raise OAuthError("oauth_audit_failed", 503)
     return {"provider": provider, "account": account,
             "token_version": version + 1}
 
@@ -655,14 +746,20 @@ def backup_manifest():
 
 
 def admin_still_valid(tenant_id):
-    """Callback role recheck: the tenant must still have a tenant
-    (admin) credential configured at callback time. Start-time
-    context is never reused; a tenant whose admin key was revoked
-    or rotated away mid-flow is refused. P2 sessions will replace
-    this with a per-user role-epoch check at the same call point."""
+    """Callback role recheck: the tenant must still be present in
+    the configured tenant credential set at callback time.
+    Start-time context is never reused. This checks presence in
+    the current tenant key map values (hashed entries only); it
+    does not by itself prove the same key as at start, so a key
+    rotation that keeps the tenant in the map passes, while a
+    tenant removed from the map mid-flow is refused. P2 sessions
+    will replace this with a per-user role-epoch check at the
+    same call point."""
     from app import config, identity
     tenant_map = identity._tenant_key_map()
     if tenant_map:
-        return tenant_id in tenant_map
+        tenants = {v for _, v in
+                   identity._hashed_entries(tenant_map)}
+        return tenant_id in tenants
     return tenant_id == config.DEFAULT_TENANT and bool(
         identity._single_key_hash())
