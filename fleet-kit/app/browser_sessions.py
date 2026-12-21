@@ -516,6 +516,11 @@ COOKIE_WRITE_MATRIX = frozenset({
     ("POST", "/memories/{memory_id}/reject"),
     ("POST", "/memories/{memory_id}/rollback"),
     ("POST", "/memories/{memory_id}/undo"),
+    # P3 (#b3lnso) provider OAuth writes (require_tenant_auth).
+    ("DELETE", "/oauth/{provider}/binding"),
+    ("POST", "/oauth/{provider}/paste-token"),
+    ("POST", "/oauth/{provider}/refresh"),
+    ("POST", "/oauth/{provider}/start"),
     ("POST", "/plugins/install"),
     ("DELETE", "/plugins/{plugin_id}"),
     ("POST", "/plugins/{plugin_id}/disable"),
