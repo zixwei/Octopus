@@ -715,11 +715,15 @@
   // which made delete clicks silently do nothing.
   function armDelete(btn, name) {
     if (btn.dataset.armed === "1") {
+      // dwell gate: an accidental double-click / key repeat landing
+      // within 400ms of arming must not delete; stay armed instead
+      if (Date.now() - Number(btn.dataset.armedAt || 0) < 400) return;
       btn.dataset.armed = "";
       deleteSecret(btn, name);
       return;
     }
     btn.dataset.armed = "1";
+    btn.dataset.armedAt = String(Date.now());
     btn.textContent = "确认删除? 不可恢复";
     btn.style.color = "var(--err)";
     secretMsg(`再点一次确认删除 ${name}`);

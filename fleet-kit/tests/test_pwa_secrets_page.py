@@ -101,9 +101,29 @@ def test_delete_two_step_inline_confirm_and_encoded():
     assert "确认删除? 不可恢复" in block
     assert "encodeURIComponent(name)" in block
     assert 'method: "DELETE"' in block
-    # in-flight delete disables the button, failure re-enables it
-    assert "btn.disabled = true" in block.split("async function deleteSecret")[1]
-    assert "btn.disabled = false" in block.split("async function deleteSecret")[1]
+    # first click only arms: deleteSecret call lives solely in the
+    # armed branch, after the dwell gate
+    arm = block.split("function armDelete")[1].split(
+        "async function deleteSecret")[0]
+    assert arm.count("deleteSecret(btn, name)") == 1
+    armed_branch = arm.split('btn.dataset.armed === "1"')[1]
+    assert "deleteSecret(btn, name)" in armed_branch
+    # dwell gate: double-click / key repeat within 400ms cannot delete
+    assert "btn.dataset.armedAt = String(Date.now())" in arm
+    assert "Date.now() - Number(btn.dataset.armedAt || 0) < 400" in arm
+    assert arm.index("< 400") < arm.index("deleteSecret(btn, name)")
+    # 5s revert disarms and restores the button
+    assert "}, 5000)" in arm
+    timer = arm.split("setTimeout(() => {")[1].split("}, 5000)")[0]
+    assert 'btn.dataset.armed = ""' in timer
+    assert 'btn.textContent = "删除"' in timer
+    # in-flight delete disables the button, failure re-enables it and
+    # shows the error; scope narrowed to deleteSecret body only
+    fn = block.split("async function deleteSecret")[1].split(
+        '$("secret-save-btn").onclick')[0]
+    assert "btn.disabled = true" in fn
+    assert "btn.disabled = false" in fn
+    assert 'secretMsg("删除失败: "' in fn
 
 
 def test_page_never_calls_expiry_reminders():
