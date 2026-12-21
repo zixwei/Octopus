@@ -141,6 +141,19 @@ def _secret_key_words(key: str) -> tuple:
     return tuple(w for w in words if w)
 
 
+def _secret_key_words_separator(key: str) -> tuple:
+    """Separator-only tokenization, casefolded whole segments.
+
+    B-CASE-PERM: camel splitting before casefold shatters words
+    under case permutation (PaSsWoRd -> pa/ss/wo/rd), so the
+    occurrence never forms. This variant ignores case entirely
+    inside a segment, making it case-permutation invariant for
+    every separator spelling (snake/kebab/dot/space)."""
+    words = [_singular(w.casefold().rstrip("0123456789"))
+             for w in _KEY_SEPARATOR_RE.split(key) if w]
+    return tuple(w for w in words if w)
+
+
 def normalize_secret_key(key: str) -> str:
     return "".join(_secret_key_words(key))
 
@@ -216,10 +229,11 @@ _HARD_SECRET_PHRASES = frozenset(
     for name in ("password hash", "secret hash"))
 
 
-def _is_forbidden_secret_key(key: str) -> bool:
-    words = _secret_key_words(key)
+def _words_verdict(words) -> tuple:
+    """(forbidden, forbidding_phrase, exempt_phrases)."""
     if not words:
-        return False
+        return (False, None, ())
+    exempt = []
     # Occurrence rule (sections 9.1/10): at each start only the
     # longest occurrence (credential phrase or descriptor phrase
     # unit; ties go to the credential, fail-closed) is judged, so
@@ -245,12 +259,41 @@ def _is_forbidden_secret_key(key: str) -> bool:
                     words[start:start + span] == phrase:
                 desc_span = span
         if desc_span > cred_span:
+            exempt.append(cred_phrase)
             continue
         if cred_phrase in _HARD_SECRET_PHRASES:
-            return True
+            return (True, cred_phrase, tuple(exempt))
         if not _suffix_is_descriptor(words[start + cred_span:]):
-            return True
-    return False
+            return (True, cred_phrase, tuple(exempt))
+        exempt.append(cred_phrase)
+    return (False, None, tuple(exempt))
+
+
+def _is_forbidden_secret_key(key: str) -> bool:
+    # Dual tokenization union (B-CASE-PERM): camel-split words
+    # catch passwordHash/clientSecret; separator-casefold words
+    # catch every case permutation of a separator spelling
+    # (PaSsWoRd_HaSh, ApI_kEy, access_tOken). When the two
+    # disagree, the variant carrying an exempt occurrence parse
+    # (credential + descriptor suffix, e.g. Jwt_AlGoRiThM under
+    # separator words, token_expiresIn under camel words) is
+    # authoritative, so descriptor baselines keep zero false
+    # blocks; a passing variant with no occurrence at all never
+    # whitewashes the other variant's refusal.
+    camel = _words_verdict(_secret_key_words(key))
+    separator = _words_verdict(_secret_key_words_separator(key))
+    if camel[0] == separator[0]:
+        return camel[0]
+    forbidding, passing = (camel, separator) if camel[0] \
+        else (separator, camel)
+    # The passing parse is authoritative only when its exempt
+    # occurrence is the same credential the other tokenization
+    # refused (same first word: jwt in Jwt_AlGoRiThM, token in
+    # token_expiresIn, secret/secret_key in secret_keyHash).
+    # An unrelated exempt occurrence (token_id beside a camel
+    # api_key in apiKey_token_id) never whitewashes a refusal.
+    return not any(
+        phrase[0] == forbidding[1][0] for phrase in passing[2])
 
 
 class ThinClientError(ValueError):

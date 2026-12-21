@@ -417,6 +417,77 @@ def test_secret_scan_normalization_matrix(words):
                 (spelling, place)
 
 
+def _case_permutations(text):
+    # Alternating both phases, segment-internal reversal of the
+    # case pattern, and seeded random permutations: the family
+    # that escaped 109/120 before B-CASE-PERM.
+    import random
+    out = {
+        "".join(c.upper() if i % 2 else c.lower()
+                for i, c in enumerate(text)),
+        "".join(c.lower() if i % 2 else c.upper()
+                for i, c in enumerate(text)),
+        text.swapcase(),
+    }
+    rng = random.Random(20261221)
+    for _ in range(12):
+        out.add("".join(
+            c.upper() if rng.random() < 0.5 else c.lower()
+            for c in text))
+    return out
+
+
+@pytest.mark.parametrize("words", [
+    ("password", "hash"), ("api", "key"), ("client", "secret"),
+    ("access", "token"), ("secret", "hash"), ("private", "key"),
+    ("session", "id"), ("auth", "code"),
+])
+def test_secret_scan_case_permutation_matrix_rejected(words):
+    # B-CASE-PERM: every case permutation of every separator
+    # spelling of a credential name is refused, with a value.
+    for sep in ("_", "-", ".", " "):
+        for spelling in _case_permutations(sep.join(words)):
+            categories = full_categories()
+            categories["connectors"] = [
+                {"id": "conn-1", spelling: "shh"}]
+            with pytest.raises(tc.ThinClientError) as exc:
+                tc.validate_package(
+                    make_package(categories), tenant_id="default")
+            assert exc.value.code == "plaintext_secret_in_package", \
+                spelling
+
+
+@pytest.mark.parametrize("key", [
+    "jwt_algorithm", "jwt_issuer", "token_type", "api_key_id",
+    "secret_key_hash", "token_expires_in", "session_state",
+])
+def test_secret_scan_case_permutation_baseline_passes(key):
+    # Descriptor baseline under the same permutations: zero
+    # false blocks (separator tokenization parse is exempt).
+    for spelling in _case_permutations(key):
+        categories = full_categories()
+        categories["connectors"] = [{"id": "conn-1", spelling: "ref-1"}]
+        tc.validate_package(make_package(categories), tenant_id="default")
+
+
+@pytest.mark.parametrize("key", [
+    # Camel direction regression pins for the dual tokenization.
+    "passwordHash", "clientSecret", "apiKey", "accessToken",
+    "tokenExpiresIn", "secretKeyHash", "apiKey_token_id",
+    "token_expiresIn",
+])
+def test_secret_scan_camel_direction_regression(key):
+    categories = full_categories()
+    categories["connectors"] = [{"id": "conn-1", key: "shh"}]
+    if key in ("tokenExpiresIn", "secretKeyHash", "token_expiresIn"):
+        tc.validate_package(make_package(categories), tenant_id="default")
+    else:
+        with pytest.raises(tc.ThinClientError) as exc:
+            tc.validate_package(
+                make_package(categories), tenant_id="default")
+        assert exc.value.code == "plaintext_secret_in_package", key
+
+
 @pytest.mark.parametrize("key", [
     "myApiKey", "x-api-key", "apiKey2", "oldAccessToken",
     "bearerTokenValue", "APIKey", "theClientSecret",
