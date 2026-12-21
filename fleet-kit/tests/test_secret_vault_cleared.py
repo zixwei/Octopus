@@ -18,7 +18,11 @@ from fastapi.testclient import TestClient
 
 from app.identity.keyhash import hash_key_map
 
-TENANT = {"X-API-Key": "key-a"}
+# Current thin-client shape (#x892lb P7): connector sync writes
+# carry version+protocol gate headers, as the Flutter client does.
+TENANT = {"X-API-Key": "key-a",
+          "X-Octopus-Client-Version": "0.1.90",
+          "X-Octopus-Sync-Protocol": "2"}
 XUSE = {"X-API-Key": "key-xuse"}
 CRED = "connector.gh.acct1"
 TOMB = "connector-tombstone.gh.acct1"

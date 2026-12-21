@@ -173,11 +173,78 @@ def test_unknown_sync_kind_rejected_not_exempt():
     assert r.json()["detail"] == "unknown_sync_kind"
 
 
-def test_shared_context_sync_route_gated_without_kind_header():
+def test_shared_context_sync_current_shape_not_gated():
+    # B-CI-SYNC: fingerprint sync is an authenticated read-delta.
+    # No gate headers = current client shape, original semantics
+    # (404 unknown chat, never 426). The 200 legal baseline is the
+    # fingerprint suite (test_context_fingerprint_sync).
     client = TestClient(app)
     r = client.post("/group-chats/chat-1/shared-context/sync", json={},
                     headers=HEADERS)
+    assert r.status_code == 404, r.text
+
+
+@pytest.mark.parametrize("extra", [
+    {"X-Octopus-Client-Version": "0.1.89"},
+    {"X-Octopus-Client-Version": "0.1.90"},  # partial: no protocol
+    {"X-Octopus-Sync-Protocol": "1"},
+    {"X-Octopus-Client-Version": "v0.1.90",
+     "X-Octopus-Sync-Protocol": "2"},
+    {"X-Octopus-Sync-Kind": "local_board_dual_write"},
+])
+def test_shared_context_sync_present_gate_headers_must_pass(extra):
+    client = TestClient(app)
+    r = client.post("/group-chats/chat-1/shared-context/sync", json={},
+                    headers={**HEADERS, **extra})
     assert r.status_code == 426, r.text
+
+
+def test_connector_secret_sync_writes_gated_console_not():
+    # B-SYNC-ROUTE: connector namespace writes are the sync class;
+    # console names keep original semantics without gate headers.
+    client = TestClient(app)
+    for method, path, body in [
+        ("POST", "/secrets",
+         {"name": "connector.notion.acct1", "value": "fake"}),
+        ("POST", "/secrets",
+         {"name": "connector-tombstone.notion.acct1", "value": "fake"}),
+        ("DELETE", "/secrets/connector.notion.acct1", None),
+        ("DELETE", "/secrets/connector%2Enotion.acct1", None),
+        ("PUT", "/secrets/connector.notion.acct1/grants",
+         {"agent_ids": []}),
+        ("PUT", "/secrets/connector.notion.acct1/expiry",
+         {"validity_days": None}),
+        ("POST", "/secrets/rotate", {}),
+    ]:
+        r = client.request(method, path, json=body, headers=HEADERS)
+        assert r.status_code == 426, (method, path, r.text)
+    # Console shape: ordinary name, no gate headers, original 200.
+    r = client.post("/secrets", headers=HEADERS,
+                    json={"name": "console-demo", "value": "fake"})
+    assert r.status_code == 200, r.text
+    r = client.delete("/secrets/console-demo", headers=HEADERS)
+    assert r.status_code == 200, r.text
+    # Current client shape: gate headers pass into business logic.
+    r = client.post("/secrets", headers=IMPORT_HEADERS,
+                    json={"name": "connector.notion.acct1",
+                          "value": "fake"})
+    assert r.status_code == 200, r.text
+
+
+def test_gate_426_records_no_empty_hold_route():
+    # B-CI-LABEL: gate short-circuit must not leave a '' hold key.
+    from app.storage import pool
+
+    pool._reset_for_tests()
+    try:
+        client = TestClient(app)
+        r = client.post("/import", json={}, headers=HEADERS)
+        assert r.status_code == 426, r.text
+        pool._record_hold("", 1.0)
+        assert "" not in pool._hold_stats
+        assert "(background)" in pool._hold_stats
+    finally:
+        pool._reset_for_tests()
 
 
 def test_normal_agent_write_not_gated():
@@ -310,6 +377,97 @@ def test_plaintext_connector_secret_rejected():
     assert r.json()["detail"] == "plaintext_secret_in_package"
 
 
+def _secret_key_spellings(words):
+    camel = words[0] + "".join(w.capitalize() for w in words[1:])
+    return {
+        camel, "_".join(words), "-".join(words), ".".join(words),
+        " ".join(words), "_".join(words).upper(),
+        camel[0].upper() + camel[1:],
+    }
+
+
+@pytest.mark.parametrize("words", [
+    ("api", "key"), ("access", "token"), ("refresh", "token"),
+    ("bearer", "token"), ("secret", "value"), ("client", "secret"),
+    ("private", "key"), ("agent", "key"), ("connect", "code"),
+    ("password",), ("bearer",), ("secret",), ("token",),
+])
+def test_secret_scan_normalization_matrix(words):
+    # B-SECRET-SCAN: every spelling of a credential name, in
+    # connectors items, agents, nesting and arrays, is refused.
+    for spelling in _secret_key_spellings(words):
+        for place in ("connectors", "agents", "nested", "array"):
+            categories = full_categories()
+            agents = [{"agent_id": "imported-1", "name": "Imported"}]
+            if place == "connectors":
+                categories["connectors"] = [
+                    {"id": "conn-1", spelling: "shh"}]
+            elif place == "agents":
+                agents[0][spelling] = "shh"
+            elif place == "nested":
+                categories["connectors"] = [
+                    {"id": "conn-1", "meta": {spelling: "shh"}}]
+            else:
+                categories["connectors"] = [
+                    {"id": "conn-1", "items": [{spelling: "shh"}]}]
+            with pytest.raises(tc.ThinClientError) as exc:
+                tc.validate_package(
+                    make_package(categories, agents), tenant_id="default")
+            assert exc.value.code == "plaintext_secret_in_package", \
+                (spelling, place)
+
+
+@pytest.mark.parametrize("key", [
+    "myApiKey", "x-api-key", "apiKey2", "oldAccessToken",
+    "bearerTokenValue", "APIKey", "theClientSecret",
+])
+def test_secret_scan_prefixed_sibling_shapes_rejected(key):
+    categories = full_categories()
+    categories["connectors"] = [{"id": "conn-1", key: "shh"}]
+    with pytest.raises(tc.ThinClientError) as exc:
+        tc.validate_package(make_package(categories), tenant_id="default")
+    assert exc.value.code == "plaintext_secret_in_package"
+
+
+@pytest.mark.parametrize("key", [
+    "api_key_id", "token_fingerprint", "secret_name", "token_count",
+])
+def test_secret_scan_reference_shapes_pass(key):
+    categories = full_categories()
+    categories["connectors"] = [{"id": "conn-1", key: "ref-1"}]
+    tc.validate_package(make_package(categories), tenant_id="default")
+
+
+def test_secret_scan_harmless_keys_and_empty_values_pass():
+    categories = full_categories()
+    categories["connectors"] = [{
+        "id": "conn-1", "provider": "notion", "reference": "ref-1",
+        "apiKey": "", "accessToken": None, "note": "rotate monthly"}]
+    package = tc.validate_package(
+        make_package(categories), tenant_id="default")
+    assert package["counts"]["connectors"] == 1
+
+
+@pytest.mark.parametrize("agents", [
+    [{"agent_id": "a1", "name": "A"}, {"agent_id": "a1", "name": "B"}],
+    [{"agent_id": "a1", "name": "A"}, {"agent_id": " a1 ", "name": "B"}],
+])
+def test_duplicate_agent_id_rejected(agents):
+    # B-AGENT-DUP: no silent drop of the later entry.
+    with pytest.raises(tc.ThinClientError) as exc:
+        tc.validate_package(make_package(agents=agents),
+                            tenant_id="default")
+    assert exc.value.code == "duplicate_agent_id"
+
+
+def test_case_variant_agent_ids_are_distinct():
+    # agents.agent_id TEXT PRIMARY KEY (BINARY): A1 != a1.
+    package = tc.validate_package(make_package(agents=[
+        {"agent_id": "a1", "name": "A"},
+        {"agent_id": "A1", "name": "B"}]), tenant_id="default")
+    assert [a["agent_id"] for a in package["agents"]] == ["a1", "A1"]
+
+
 def test_source_tenant_mismatch_rejected():
     client = TestClient(app)
     body = make_package(full_categories(), source_tenant_id="other-tenant")
@@ -318,14 +476,21 @@ def test_source_tenant_mismatch_rejected():
     assert r.json()["detail"] == "tenant_mismatch"
 
 
-def test_import_requires_tenant_auth(monkeypatch):
-    from app.identity.keyhash import hash_key_map
-
-    monkeypatch.setenv(
-        "AI_FLEET_AGENT_API_KEYS",
-        json.dumps(hash_key_map(
-            {"agent-key": {"agent_id": "agent-a", "tenant_id": "default"}})))
+def test_import_auth_shapes():
+    # B-TEST-AUTH: invalid credential 401, valid Active agent key
+    # overreach 403, tenant key passes auth into validation.
     client = TestClient(app)
     r = client.post("/import", json=make_package(),
-                    headers={**GATE, "X-API-Key": "agent-key"})
+                    headers={**GATE, "X-API-Key": "not-a-real-key"})
+    assert r.status_code == 401, r.text
+
+    code = client.post("/connect-codes", headers=HEADERS, json={
+        "agent_id": "agent-a", "name": "A"}).json()["code"]
+    agent_key = client.post(
+        "/connect/redeem", json={"code": code}).json()["agent_key"]
+    r = client.post("/import", json=make_package(),
+                    headers={**GATE, "X-API-Key": agent_key})
     assert r.status_code == 403, r.text
+
+    r = client.post("/import", json={}, headers=IMPORT_HEADERS)
+    assert r.status_code == 422, r.text

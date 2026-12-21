@@ -18,6 +18,13 @@ final Provider<ApiClient> apiClientProvider = Provider<ApiClient>(
   (ref) => ApiClient(authStore: ref.watch(authStoreProvider)),
 );
 
+/// Thin-client gate self-report (#x892lb P7): the cloud Hub refuses
+/// sync writes from clients below these floors with 426. Keep
+/// [kOctopusClientVersion] in sync with pubspec.yaml `version`
+/// (0.1.90+90 at introduction); bump both together.
+const String kOctopusClientVersion = '0.1.90';
+const String kOctopusSyncProtocol = '2';
+
 /// /bootstrap 首屏快照: 任一分区可为 null (服务端降级或形状
 /// 不对), 调用方对 null 分区回退单端点。
 class BootstrapSnapshot {
@@ -228,6 +235,8 @@ class ApiClient {
     }
     options.baseUrl = hubUrl;
     options.headers['X-API-Key'] = tenantKey;
+    options.headers['X-Octopus-Client-Version'] = kOctopusClientVersion;
+    options.headers['X-Octopus-Sync-Protocol'] = kOctopusSyncProtocol;
     handler.next(options);
   }
 
