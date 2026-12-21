@@ -873,7 +873,8 @@ def _split_markdown(text, default_title):
                         marker.group(1) + "=" * (-len(marker.group(1)) % 4)))
                     if isinstance(decoded, dict):
                         meta = {k: decoded[k] for k in
-                                ("memory_id", "layer", "category", "source",
+                                ("memory_id", "tenant_id", "layer",
+                                 "category", "source",
                                  "important", "valid_until")
                                 if k in decoded}
                 except (ValueError, UnicodeDecodeError):
@@ -1162,8 +1163,11 @@ def export_memories(auth, layer=None):
     content lines and title newlines, and re-imports verbatim
     (see _split_markdown)."""
     result = list_memories(auth, layer=layer, include_archived=True)
+    # #a132nv: stamp the exporting tenant top-level, per item, and in
+    # the markdown marker meta, so import can refuse this package in
+    # any other tenant in whichever shape it is carried over.
     items = [{
-        "memory_id": m["memory_id"],
+        "memory_id": m["memory_id"], "tenant_id": auth["tenant_id"],
         "layer": m["layer"], "category": m["category"],
         "title": m["title"], "content": m["content"],
         "source": m["source"], "important": m["important"],
@@ -1173,6 +1177,7 @@ def export_memories(auth, layer=None):
     for m in result["memories"]:
         meta = {k: m[k] for k in ("memory_id", "layer", "category",
                                   "source", "important", "valid_until")}
+        meta["tenant_id"] = auth["tenant_id"]
         encoded = base64.urlsafe_b64encode(
             json.dumps(meta, ensure_ascii=False).encode()).decode()
         lines.append(f"<!-- octopus-memory-entry:v1:{encoded.rstrip('=')} -->")
@@ -1180,5 +1185,5 @@ def export_memories(auth, layer=None):
         lines.append("")
         lines.append(_escape_content(m["content"]))
         lines.append("")
-    return {"items": items, "markdown": "\n".join(lines),
-            "total": len(items)}
+    return {"tenant_id": auth["tenant_id"], "items": items,
+            "markdown": "\n".join(lines), "total": len(items)}
