@@ -707,18 +707,20 @@ _invoke_locks = {}
 _invoke_locks_guard = threading.Lock()
 
 
-def invoke(tenant_id, agent_id, body):
+def invoke(tenant_id, agent_id, body, *, idempotency_key=None):
     """Serialize per agent: budget check + provider call + cost
-    record are one critical section, so parallel invokes cannot
-    all pass the cap check before any of them records spend."""
+    record are one critical section. Durable job handlers may pass their
+    stable job id so a retry can reuse an existing run instead of calling
+    the provider again after an already completed side effect."""
     with _invoke_locks_guard:
         lock = _invoke_locks.setdefault(
             (tenant_id, agent_id), threading.Lock())
     with lock:
-        return _invoke_locked(tenant_id, agent_id, body)
+        return _invoke_locked(
+            tenant_id, agent_id, body, idempotency_key=idempotency_key)
 
 
-def _invoke_locked(tenant_id, agent_id, body):
+def _invoke_locked(tenant_id, agent_id, body, *, idempotency_key=None):
     """Owner-only (an API run spends the owner's money).
 
     near_realtime: synchronous, identity-fed, cost measured, result
@@ -740,6 +742,29 @@ def _invoke_locked(tenant_id, agent_id, body):
             or not 1 <= max_tokens <= MAX_MAX_TOKENS:
         raise AdapterError(
             400, f"max_tokens 要是 1 到 {MAX_MAX_TOKENS} 的整数")
+
+    # A durable job retry reuses one stable adapter run. Return an existing
+    # run before any provider call; terminal replies/cost rows already use
+    # this run_id as their idempotency key. Nonterminal rows are also not
+    # re-executed: a crash in the provider-call window needs reconciliation,
+    # not an unbounded risk of duplicate spend.
+    if idempotency_key is not None:
+        key = str(idempotency_key).strip()
+        if not key or len(key) > 256:
+            raise AdapterError(400, "invalid idempotency key")
+        run_id = str(uuid.uuid5(
+            uuid.NAMESPACE_URL,
+            f"octopus-adapter-job:{tenant_id}:{key}"))
+        existing_run = storage.get_adapter_run(tenant_id, run_id)
+        if existing_run is not None:
+            if (existing_run["agent_id"] != agent_id
+                    or existing_run.get("task_id") != task_id
+                    or existing_run.get("prompt") != prompt):
+                raise AdapterError(409, "idempotency key reused for another run")
+            return _public_run(existing_run)
+    else:
+        run_id = str(uuid.uuid4())
+
     adapter = _public_adapter(
         storage.get_agent_adapter(tenant_id, agent_id))
     if adapter is None:
@@ -765,7 +790,7 @@ def _invoke_locked(tenant_id, agent_id, body):
     packet = build_identity_packet(tenant_id, agent_id, task_id, extra)
     now = _now_iso()
     run = storage.insert_adapter_run({
-        "run_id": str(uuid.uuid4()),
+        "run_id": run_id,
         "tenant_id": tenant_id,
         "agent_id": agent_id,
         "task_id": task_id,
@@ -1193,7 +1218,10 @@ def _auto_wake_job(payload):
         "task_id": task_id,
         "context": (payload.get("context") or "")[:MAX_TEXT_CHARS],
     }
-    run = invoke(tenant_id, agent_id, body)
+    run = invoke(
+        tenant_id, agent_id, body,
+        idempotency_key=payload.get("_octopus_job_id"),
+    )
     if run.get("status") == "completed" and run.get("result") and task_id:
         _post_adapter_reply(
             tenant_id, agent_id, task_id, run["result"],

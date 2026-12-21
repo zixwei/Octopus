@@ -1,8 +1,9 @@
 """#jwwcpv (parent #wihmoi): disconnect a connected agent.
 
 Owner disconnects from the Agents page (double-confirm in the app):
-immediately offline, agent_key/session invalid, audited who/when/whom,
-and a new connect code reconnects the same agent_id.
+immediately offline, agent_key/session invalid, audited who/when/whom.
+Reactivation requires the normal owner approval path and then a fresh
+connect code; a code alone cannot reactivate a suspended agent.
 
 Run: python -m pytest tests/test_jwwcpv_agent_disconnect.py -q
 """
@@ -12,6 +13,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app.identity.keyhash import hash_key, hash_key_map
+from conftest import admit_agent
 from app.main import app
 
 TENANT = {"X-API-Key": "key-a"}
@@ -81,9 +83,65 @@ def test_disconnect_offline_key_rejected_audited(client):
     assert detail["principal"]["kind"] == "tenant"
 
 
-def test_disconnect_then_new_code_reconnects(client):
+def test_disconnect_revokes_preissued_code_even_after_reapproval(client):
+    _connect(client)  # member is Active when the unused code is issued
+    code = client.post("/connect-codes", headers=TENANT, json={
+        "agent_id": "xuse", "name": "xuse", "vendor": "Muse",
+    }).json()["code"]
+    code_hash = hash_key(code)
+
+    from app import storage
+
+    with storage.connect() as conn:
+        before = conn.execute(
+            "SELECT used_at, revoked_at FROM connect_codes WHERE code_hash=?",
+            (code_hash,),
+        ).fetchone()
+    assert before is not None and before["used_at"] is None
+    assert before["revoked_at"] is None
+
+    disconnected = client.post("/agents/xuse/disconnect", headers=TENANT,
+                               json={})
+    assert disconnected.status_code == 200, disconnected.text
+
+    # Restore Active using the owner subscription-verification and approval
+    # flow; never bypass the admission endpoint by editing storage directly.
+    admitted = admit_agent(client, "key-a", "xuse", vendor="Muse",
+                           account_ref="xuse-preissued-code-reapproval")
+    assert admitted["status"] == "Active"
+
+    rejected = client.post("/connect/redeem", json={"code": code})
+    assert rejected.status_code == 401, rejected.text
+    with storage.connect() as conn:
+        after = conn.execute(
+            "SELECT used_at, revoked_at FROM connect_codes WHERE code_hash=?",
+            (code_hash,),
+        ).fetchone()
+    assert after is not None
+    assert after["used_at"] is None
+    assert after["revoked_at"] is not None
+
+
+def test_disconnect_requires_approval_then_new_code_reconnects(client):
     first = _connect(client)
     client.post("/agents/xuse/disconnect", headers=TENANT, json={})
+
+    # A newly issued prefilled code is not an admission/approval token.
+    code = client.post("/connect-codes", headers=TENANT, json={
+        "agent_id": "xuse", "name": "xuse", "vendor": "Muse",
+    }).json()["code"]
+    rejected = client.post("/connect/redeem", json={"code": code})
+    unknown = client.post("/connect/redeem", json={"code": "not-a-real-code"})
+    assert rejected.status_code == unknown.status_code == 401
+    assert rejected.json()["detail"] == unknown.json()["detail"]
+    agents = client.get("/agents", headers=TENANT).json()
+    me = [a for a in agents if a["agent_id"] == "xuse"][0]
+    assert me["status"] == "Suspended"
+
+    # Owner re-admits through subscription verification + explicit approval,
+    # then issues a fresh code for an already Active member.
+    admit_agent(client, "key-a", "xuse", vendor="Muse",
+                account_ref="xuse-reconnect-subscription")
     second = _connect(client)
     assert second["agent_id"] == "xuse"
     assert second["agent_key"] != first["agent_key"]

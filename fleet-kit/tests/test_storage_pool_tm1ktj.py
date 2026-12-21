@@ -298,7 +298,7 @@ def test_job_queue_and_audit_use_pool(db_path):
     assert job_id
     claimed = job_queue.claim_next()
     assert claimed and claimed["job_id"] == job_id
-    job_queue.complete(job_id)
+    assert job_queue.complete(job_id, claimed["claim_token"])
     assert job_queue.stats()["done"] == 1
 
     def build(prev):
