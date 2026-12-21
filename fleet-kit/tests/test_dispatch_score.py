@@ -81,6 +81,24 @@ def test_ledger_auto_records_and_scores(client):
     assert by_agent["slow"]["score"] is None
 
 
+def test_dispatch_quota_and_score_reads_require_tenant_auth(client):
+    paths = (
+        "/dispatch/quota",
+        "/dispatch/quota/pick",
+        "/dispatch/scores",
+        "/dispatch/recommend",
+    )
+    for path in paths:
+        denied = client.get(path, headers=AGENT)
+        assert denied.status_code in (401, 403), (path, denied.status_code, denied.text)
+        tenant = client.get(path, headers=ADMIN)
+        assert tenant.status_code == 200, (path, tenant.status_code, tenant.text)
+
+    # This is the separate, documented dispatch view in costs.py; M-3 must
+    # not accidentally tighten it while protecting /dispatch/quota snapshots.
+    assert client.get("/quota", headers=AGENT).status_code == 200
+
+
 def test_recommend_only_no_auto_dispatch(client):
     for _ in range(3):
         _run_task(client, "fast", "completed")

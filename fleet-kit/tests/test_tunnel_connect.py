@@ -232,12 +232,16 @@ def test_blank_code_cannot_revive_suspended_agent(client):
     assert client.post("/agents/xuse/heartbeat",
                        headers={"X-API-Key": real["agent_key"]},
                        json={}).status_code == 401
-    # Owner-prefilled agent_id is the reconnect path: it revives and
-    # rotates, because the owner chose the identity, not the holder.
-    again = _connect(client, "xuse")
-    assert client.post("/agents/xuse/heartbeat",
-                       headers={"X-API-Key": again["agent_key"]},
-                       json={}).status_code == 200
+    # Even an owner-prefilled fresh code cannot bypass the normal approval
+    # path for a non-Active agent; it fails indistinguishably from a bogus code.
+    prefixed = _issue(client, "xuse").json()["code"]
+    rejected = client.post("/connect/redeem", json={"code": prefixed})
+    unknown = client.post("/connect/redeem", json={"code": "not-a-real-code"})
+    assert rejected.status_code == unknown.status_code == 401
+    assert rejected.json()["detail"] == unknown.json()["detail"]
+    final = next(a for a in client.get("/agents", headers=TENANT).json()
+                 if a["agent_id"] == "xuse")
+    assert final["status"] == "Suspended" and final["product"] == "Muse"
 
 
 def test_blank_code_collision_cross_tenant_and_long_slug(client):
@@ -313,3 +317,85 @@ def test_prefilled_id_self_report_reserved_and_dupe_name_rejected(client):
         "code": code, "display_name": "newguy", "product": "Muse"})
     assert ok.status_code == 200, ok.text
     assert ok.json()["agent_id"] == "newguy" and ok.json()["name"] == "newguy"
+
+
+def test_suspend_invalidates_pending_reconnect_code_and_keeps_status(client):
+    original = _connect(client, "xuse")
+    code = _issue(client, "xuse").json()["code"]
+    suspended = client.post("/agents/xuse/suspend", headers=TENANT, json={})
+    assert suspended.status_code == 200, suspended.text
+
+    rejected = client.post("/connect/redeem", json={"code": code})
+    unknown = client.post("/connect/redeem", json={"code": "not-a-real-code"})
+    assert rejected.status_code == unknown.status_code == 401
+    assert rejected.json()["detail"] == unknown.json()["detail"]
+    agents = client.get("/agents", headers=TENANT).json()
+    assert next(a for a in agents if a["agent_id"] == "xuse")["status"] == "Suspended"
+    assert client.post("/agents/xuse/heartbeat",
+                       headers={"X-API-Key": original["agent_key"]},
+                       json={}).status_code == 401
+
+
+def test_disconnect_invalidates_pending_reconnect_code(client):
+    _connect(client, "disconnect-me")
+    code = _issue(client, "disconnect-me").json()["code"]
+    disconnected = client.post("/agents/disconnect-me/disconnect",
+                               headers=TENANT, json={})
+    assert disconnected.status_code == 200, disconnected.text
+
+    rejected = client.post("/connect/redeem", json={"code": code})
+    unknown = client.post("/connect/redeem", json={"code": "not-a-real-code"})
+    assert rejected.status_code == unknown.status_code == 401
+    assert rejected.json()["detail"] == unknown.json()["detail"]
+    agents = client.get("/agents", headers=TENANT).json()
+    assert next(a for a in agents if a["agent_id"] == "disconnect-me")["status"] == "Suspended"
+
+
+def test_connect_key_revoke_also_invalidates_pending_reconnect_code(client):
+    _connect(client, "revoke-me")
+    code = _issue(client, "revoke-me").json()["code"]
+    revoked = client.post("/agents/revoke-me/connect/revoke",
+                          headers=TENANT, json={})
+    assert revoked.status_code == 200, revoked.text
+
+    rejected = client.post("/connect/redeem", json={"code": code})
+    unknown = client.post("/connect/redeem", json={"code": "not-a-real-code"})
+    assert rejected.status_code == unknown.status_code == 401
+    assert rejected.json()["detail"] == unknown.json()["detail"]
+    agents = client.get("/agents", headers=TENANT).json()
+    assert next(a for a in agents if a["agent_id"] == "revoke-me")["status"] == "Active"
+
+
+def test_init_db_adds_connect_code_revoked_at_to_old_schema(
+        tmp_path, monkeypatch):
+    import sqlite3
+
+    from app import config, storage as db
+
+    old_path = tmp_path / "old-connect-codes.db"
+    with sqlite3.connect(old_path) as conn:
+        conn.execute("""
+            CREATE TABLE connect_codes (
+                code_hash TEXT PRIMARY KEY, tenant_id TEXT NOT NULL,
+                agent_id TEXT NOT NULL, name TEXT NOT NULL,
+                vendor TEXT NOT NULL DEFAULT '',
+                capabilities TEXT NOT NULL DEFAULT '[]',
+                expires_at TEXT NOT NULL, used_at TEXT, created_at TEXT NOT NULL
+            )
+        """)
+        conn.execute(
+            "INSERT INTO connect_codes (code_hash, tenant_id, agent_id, name,"
+            " expires_at, created_at) VALUES ('old-hash', 'tenant-a',"
+            " 'xuse', 'xuse', '2030-01-01T00:00:00+00:00',"
+            " '2026-01-01T00:00:00+00:00')")
+    monkeypatch.setattr(config, "DATABASE_PATH", str(old_path))
+    monkeypatch.setenv("AI_FLEET_DB", f"sqlite:///{old_path}")
+    db.init_db()
+    with db.connect() as conn:
+        columns = {r[1] for r in conn.execute(
+            "PRAGMA table_info(connect_codes)").fetchall()}
+        row = conn.execute(
+            "SELECT code_hash, revoked_at FROM connect_codes"
+            " WHERE code_hash='old-hash'").fetchone()
+    assert "revoked_at" in columns
+    assert row["code_hash"] == "old-hash" and row["revoked_at"] is None
