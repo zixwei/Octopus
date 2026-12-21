@@ -234,5 +234,25 @@ void main() {
       expect(fb.polling, isFalse);
       fb.dispose();
     });
+    test('B9 waiting window visible refresh; no-binding construct', () async {
+      int polls = 0;
+      final EventStreamFallback fb = EventStreamFallback(
+        onPoll: () => polls++,
+        fallbackAfter: const Duration(milliseconds: 500),
+        pollInterval: const Duration(milliseconds: 300),
+        visiblePollInterval: const Duration(milliseconds: 40),
+      );
+      fb.onVisibilityChanged(false);
+      fb.onStatus(EventStreamStatus.disconnected);
+      expect(fb.polling, isFalse);
+      fb.onVisibilityChanged(true);
+      expect(polls, 1);
+      fb.onVisibilityChanged(false);
+      fb.onFocusChanged(true);
+      expect(polls, 2);
+      fb.dispose();
+      fb.dispose();
+    });
+
   });
 }

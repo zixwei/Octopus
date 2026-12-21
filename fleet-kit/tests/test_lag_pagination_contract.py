@@ -56,7 +56,7 @@ def test_tasks_contract_headers_and_cursor(client):
     assert r.headers["x-total-count"] == "5"
     assert r.headers["x-has-more"] == "true"
     cursor = r.headers["x-next-cursor"]
-    assert cursor == r.json()[0]["task_id"]
+    assert cursor.startswith("v1.")  # opaque composite cursor
     r2 = client.get("/tasks", params={"limit": 2, "before_task_id": cursor})
     assert r2.status_code == 200 and len(r2.json()) == 2
     assert not {t["task_id"] for t in r.json()} & {
@@ -185,3 +185,160 @@ def test_task_timeline_limit_contract(client):
     assert len(body["entries"]) <= 1
     assert client.get("/tasks/task-0/timeline",
                       params={"limit": 0}).status_code == 422
+
+
+def _seed_task(tid, created):
+    with storage.connect() as conn:
+        conn.execute(
+            "INSERT INTO tasks (task_id, tenant_id, agent_id, title, status,"
+            " created_at, updated_at) VALUES (?,?,?,?,?,?,?)",
+            (tid, "t-lag", "agent-a", tid, "working", created, created))
+        conn.commit()
+
+
+def test_tasks_cursor_variant_matrix(client):
+    # 乱序: rowid order != created_at order; ties share created_at.
+    _seed_task("A", "2026-01-02T00:00:00Z")
+    _seed_task("B", "2026-01-01T00:00:00Z")
+    _seed_task("C", "2026-01-03T00:00:00Z")
+    _seed_task("D", "2026-01-03T00:00:00Z")  # tie with C
+    seen, cursor = [], None
+    for _ in range(4):
+        params = {"limit": 1}
+        if cursor:
+            params["before_task_id"] = cursor
+        r = client.get("/tasks", params=params)
+        assert r.status_code == 200
+        seen += [t["task_id"] for t in r.json()]
+        cursor = r.headers["x-next-cursor"] or None
+        if cursor is None:
+            break
+    assert seen == ["D", "C", "A", "B"]  # no dup, no skip, exact-full ends
+    # 并发新增 newer row between pages does not dup/skip older pages.
+    r = client.get("/tasks", params={"limit": 2})
+    cursor = r.headers["x-next-cursor"]
+    _seed_task("E", "2026-01-04T00:00:00Z")
+    r2 = client.get("/tasks", params={"limit": 2, "before_task_id": cursor})
+    assert [t["task_id"] for t in r2.json()] == ["B", "A"]
+    # 已删游标行: opaque cursor carries keys, older page still served.
+    with storage.connect() as conn:
+        conn.execute("DELETE FROM tasks WHERE task_id = 'C'")
+        conn.commit()
+    r3 = client.get("/tasks", params={"limit": 2, "before_task_id": cursor})
+    assert [t["task_id"] for t in r3.json()] == ["B", "A"]
+    # 垃圾/未知游标 422, never silent empty page.
+    for bad in ("v1.garbage!!", "v1.e30", "no-such-task"):
+        assert client.get("/tasks", params={
+            "before_task_id": bad}).status_code == 422
+
+
+def test_group_cursor_deleted_garbage_and_parse_window(client, monkeypatch):
+    with storage.connect() as conn:
+        conn.execute(
+            "INSERT INTO group_chats (chat_id, tenant_id, name,"
+            " client_idempotency_key, created_at, updated_at)"
+            " VALUES ('gc1','t-lag','g','k1','2026-01-01','2026-01-01')")
+        conn.execute(
+            "INSERT INTO tasks (task_id, tenant_id, agent_id, title, status,"
+            " created_at, updated_at) VALUES ('gt','t-lag','agent-a','t',"
+            "'working','2026-01-01','2026-01-01')")
+        conn.execute(
+            "INSERT INTO group_chat_tasks (chat_id, task_id, agent_id, kind,"
+            " created_at) VALUES ('gc1','gt','agent-a','dispatch','2026-01-01')")
+        for i in range(120):
+            conn.execute(
+                "INSERT INTO messages (idempotency_key, message_id, event_id,"
+                " task_id, tenant_id, sender_agent_id, recipient_agent_id,"
+                " event_type, payload, created_at) VALUES (?,?,?,?,?,?,?,?,?,?)",
+                (f"gk{i}", f"gm{i}", f"ge{i}", "gt", "t-lag", "agent-a",
+                 "console", "task.message", '{"text":"hi"}',
+                 f"2026-01-01T00:{i // 60:02d}:{i % 60:02d}Z"))
+        conn.commit()
+    from app import group_chats
+    calls = []
+    orig = storage.parse_message_payload
+    monkeypatch.setattr(storage, "parse_message_payload",
+                        lambda raw: (calls.append(1), orig(raw))[1])
+    r = client.get("/group-chats/gc1/timeline", params={"limit": 65})
+    assert r.json()["total"] == 120 and len(calls) == 65
+    cursor = r.json()["next_cursor"]
+    calls.clear()
+    r2 = client.get("/group-chats/gc1/timeline", params={
+        "limit": 65, "before_entry_id": cursor})
+    assert len(r2.json()["entries"]) == 55
+    assert len(calls) == 55  # B7: window parse, not full 120
+    # Deleted cursor entry still pages; garbage/unknown 422.
+    with storage.connect() as conn:
+        conn.execute("DELETE FROM messages WHERE message_id = 'gm55'")
+        conn.commit()
+    r3 = client.get("/group-chats/gc1/timeline", params={
+        "limit": 65, "before_entry_id": cursor})
+    assert r3.status_code == 200 and len(r3.json()["entries"]) == 55
+    for bad in ("v1.garbage!!", "no-such-entry"):
+        assert client.get("/group-chats/gc1/timeline", params={
+            "before_entry_id": bad}).status_code == 422
+
+
+def test_task_timeline_before_seq_and_cost_full_aggregate(client):
+    _seed_tasks(1)
+    with storage.connect() as conn:
+        for i in range(250):
+            conn.execute(
+                "INSERT INTO cost_ledger (entry_id, tenant_id, agent_id,"
+                " task_id, tier, amount_cents, created_at)"
+                " VALUES (?,?,?,?,?,?,?)",
+                (f"c{i}", "t-lag", "agent-a", "task-0", "hub_measured", 2,
+                 "2026-01-01T00:00:00Z"))
+        conn.commit()
+    r = client.get("/tasks/task-0/timeline", params={"limit": 1})
+    body = r.json()
+    # B6: 250 cost rows > limit, summary exact.
+    assert body["cost_summary"]["total_cents"] == 500
+    assert body["cost_summary"]["count"] == 250
+
+
+def test_task_timeline_before_seq_pages(client):
+    _seed_tasks(1)
+    with storage.connect() as conn:
+        for i in range(5):
+            conn.execute(
+                "INSERT INTO task_ledger (tenant_id, task_id, event_type,"
+                " created_at) VALUES ('t-lag','task-0','note',?)",
+                (f"2026-01-0{i + 1}T00:00:00Z",))
+        conn.commit()
+    body = client.get("/tasks/task-0/timeline", params={"limit": 2}).json()
+    assert body["has_more"] is True and len(body["entries"]) == 2
+    cursor = body["next_cursor"]
+    assert cursor == body["entries"][0]["seq"]
+    r2 = client.get("/tasks/task-0/timeline", params={
+        "limit": 2, "before_seq": cursor})
+    assert r2.status_code == 200
+    seqs2 = [e["seq"] for e in r2.json()["entries"]]
+    assert seqs2 and max(seqs2) < cursor
+    assert r2.json()["total"] == body["total"]
+    assert client.get("/tasks/task-0/timeline", params={
+        "before_seq": 10 ** 9}).status_code == 422
+
+def test_messages_since_seq_order_and_cursor_no_regress(client):
+    _seed_tasks(1)
+    with storage.connect() as conn:
+        # created_at逆序 vs rowid/seq order.
+        for i, day in enumerate((3, 1, 2)):
+            conn.execute(
+                "INSERT INTO messages (idempotency_key, message_id, event_id,"
+                " task_id, tenant_id, sender_agent_id, recipient_agent_id,"
+                " event_type, payload, created_at) VALUES (?,?,?,?,?,?,?,?,?,?)",
+                (f"sk{i}", f"sm{i}", f"se{i}", "task-0", "t-lag", "console",
+                 "agent-a", "task.message", "{}", f"2026-01-0{day}T00:00:00Z"))
+        conn.commit()
+    body = client.get("/tasks/task-0/messages", params={"since": 0}).json()
+    seqs = [m["seq"] for m in body["messages"]]
+    assert seqs == sorted(seqs) and len(seqs) == 3
+    body2 = client.get("/tasks/task-0/messages",
+                       params={"since": 10 ** 9}).json()
+    assert body2["next_cursor"] == 10 ** 9  # M3 no regress
+
+
+def test_health_commit_garbage_env(client, monkeypatch):
+    monkeypatch.setenv("OCTOPUS_COMMIT", "not-a-sha; rm -rf")
+    assert client.get("/health").json()["commit"] == "unknown"

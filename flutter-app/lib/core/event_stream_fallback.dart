@@ -49,7 +49,11 @@ class EventStreamFallback with WidgetsBindingObserver {
     // No binding yet (plain unit tests, headless use): skip observer
     // registration, onVisibilityChanged still works when fed manually.
     try {
-      WidgetsBinding.instance.addObserver(this);
+      final WidgetsBinding binding = WidgetsBinding.instance;
+      // M4: initial visibility from lifecycle, not恒 true.
+      final AppLifecycleState? state = binding.lifecycleState;
+      _visible = state == null || state == AppLifecycleState.resumed;
+      binding.addObserver(this);
       _observerRegistered = true;
     } on StateError {
       _observerRegistered = false;
@@ -92,6 +96,12 @@ class EventStreamFallback with WidgetsBindingObserver {
     onVisibilityChanged(state == AppLifecycleState.resumed);
   }
 
+  /// M5: 窗口焦点信号 (桌面): 获得焦点视为可见并立即刷新 (断开时),
+  /// 失去焦点不改可见性 (窗口仍可能可见, 轮询间隔不变)。
+  void onFocusChanged(bool focused) {
+    if (focused) onVisibilityChanged(true);
+  }
+
   /// 可见性变化 (B6): 恢复可见立即刷新一次并按可见间隔重排轮询;
   /// 转不可见按 30s 重排。SSE 连通时不轮询, 只记状态。
   void onVisibilityChanged(bool visible) {
@@ -100,8 +110,8 @@ class EventStreamFallback with WidgetsBindingObserver {
     if (_polling) {
       _restartPollTimer();
       if (visible) _onPoll();
-    } else if (visible && !_sseConnected && _fallbackTimer == null) {
-      // 断开且不在等待/轮询 (如刚恢复): 立即刷新, 不等下一轮。
+    } else if (visible && !_sseConnected) {
+      // B9: 断开时恢复可见一律立即刷新, 含 fallback 等待窗口内。
       _onPoll();
     }
   }
@@ -158,7 +168,11 @@ class EventStreamFallback with WidgetsBindingObserver {
     if (_disposed) return;
     _disposed = true;
     if (_observerRegistered) {
-      WidgetsBinding.instance.removeObserver(this);
+      try {
+        WidgetsBinding.instance.removeObserver(this);
+      } on StateError {
+        // binding 已消失, 无需注销。
+      }
       _observerRegistered = false;
     }
     _stop(notify: false);

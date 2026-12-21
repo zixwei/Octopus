@@ -41,6 +41,7 @@ creates nothing.
 Long-term memory is not shared (principle 3): the only shared thing is the
 group context rendered into a newly dispatched task's body.
 """
+import base64
 import copy
 import functools
 import hashlib
@@ -90,6 +91,10 @@ MODE_SKIPPED = "skipped"
 
 class GroupChatNotFound(LookupError):
     """Unknown, deleted or other-tenant chat: HTTP 404 (existence never leaked)."""
+
+
+class GroupChatInvalidCursor(ValueError):
+    pass
 
 
 class GroupChatConflict(Exception):
@@ -256,7 +261,9 @@ def _reply_is_ack(raw):
     by construction (the length cap in is_ack_text)."""
     if not isinstance(raw, str):
         return is_ack_text(_message_text(db.parse_message_payload(raw)))
-    if len(raw) > 1200 and not any(m in raw for m in _ACK_RAW_MARKERS):
+    # Every ack pattern carries 在线/ack entry; marker-free payloads
+    # (any length) are substantive without parsing (B7 window parse).
+    if not any(m in raw for m in _ACK_RAW_MARKERS):
         return False
     return is_ack_text(_message_text(db.parse_message_payload(raw)))
 
@@ -296,7 +303,7 @@ def chat_view(chat, timeline=None):
     if timeline is None:
         # Preview needs only the latest entry; never materialize the
         # whole history for it (2026-12-20 latency root fix).
-        timeline, _total = _timeline_entries(chat, tail_limit=1)
+        timeline, _total, _rem = _timeline_entries(chat, tail_limit=1)
     last_activity_at = chat["created_at"]
     preview = None
     if timeline:
@@ -1084,7 +1091,36 @@ def render_dispatch_body(chat, message, agent_id):
 # --- timeline & files -------------------------------------------------------
 
 
-def _timeline_entries(chat, tail_limit=None):
+_ORDER = {"message": 0, "reply": 1, "system": 2}
+
+
+def _entry_key(e):
+    return (e["created_at"], _ORDER[e["kind"]], str(e["entry_id"]))
+
+
+def _encode_entry_cursor(e):
+    raw = json.dumps(list(_entry_key(e)), separators=(",", ":")).encode()
+    return "v1." + base64.urlsafe_b64encode(raw).decode().rstrip("=")
+
+
+def _decode_entry_cursor(cursor):
+    """Composite cursor carries sort keys (deleted entry cannot silently
+    truncate, B4); legacy bare entry_id returns None for in-list resolve;
+    garbage v1 raises GroupChatInvalidCursor (422)."""
+    if isinstance(cursor, str) and cursor.startswith("v1."):
+        try:
+            raw = base64.urlsafe_b64decode(cursor[3:] + "=" * (-len(cursor[3:]) % 4))
+            created_at, order, entry_id = json.loads(raw)
+            if not isinstance(created_at, str) or order not in (0, 1, 2) \
+                    or not isinstance(entry_id, str):
+                raise ValueError
+            return (created_at, order, entry_id)
+        except Exception:
+            raise GroupChatInvalidCursor("invalid cursor") from None
+    return None
+
+
+def _timeline_entries(chat, tail_limit=None, before_entry_id=None):
     """Merged timeline, oldest first (spec §3.4). Three kinds only:
     - message: a group message (owner or member; once, not its per-task
       copies), carrying sender_agent_id (None for the owner);
@@ -1228,9 +1264,20 @@ def _timeline_entries(chat, tail_limit=None):
             # from both.
             "acked_agent_ids": acked_ids,
         })
-    order = {"message": 0, "reply": 1, "system": 2}
-    entries.sort(key=lambda e: (e["created_at"], order[e["kind"]]))
+    entries.sort(key=_entry_key)
     total = len(entries)
+    if before_entry_id is not None:
+        key = _decode_entry_cursor(before_entry_id)
+        if key is None:  # legacy bare entry_id, resolve in-list
+            match = next((e for e in entries
+                          if e.get("entry_id") == before_entry_id), None)
+            if match is None:
+                raise GroupChatInvalidCursor("invalid cursor")
+            key = _entry_key(match)
+        entries = [e for e in entries if _entry_key(e) < key]
+    remaining = len(entries)
+    # Window slice BEFORE payload parse (B7): cursor pages parse only
+    # their window, never full history.
     if tail_limit is not None:
         entries = entries[-tail_limit:] if tail_limit > 0 else []
     for e in entries:
@@ -1238,34 +1285,25 @@ def _timeline_entries(chat, tail_limit=None):
         if e["kind"] == "reply":
             e["payload"] = db.parse_message_payload(raw)
             e["text"] = _message_text(e["payload"])
-    return entries, total
+    return entries, total, remaining
 
 
 def timeline(tenant_id, chat_id, limit=TIMELINE_DEFAULT_LIMIT, agent_id=None,
              before_entry_id=None):
     chat = _get_chat_or_404(tenant_id, chat_id, agent_id)
     limit = max(1, min(int(limit), TIMELINE_MAX_LIMIT))
-    if before_entry_id is None:
-        entries, total = _timeline_entries(chat, tail_limit=limit)
-        remaining = total
-    else:
-        all_entries, total = _timeline_entries(chat)
-        idx = next((i for i, e in enumerate(all_entries)
-                    if e.get("entry_id") == before_entry_id), None)
-        older = all_entries[:idx] if idx is not None else []
-        remaining = len(older)
-        entries = older[-limit:] if limit > 0 else []
+    entries, total, remaining = _timeline_entries(
+        chat, tail_limit=limit, before_entry_id=before_entry_id)
     has_more = remaining > len(entries)
     return {
         "chat_id": chat_id,
         "entries": entries,
-        # Pagination contract (additive): truncation is always visible.
         "total": total,
         "total_count": total,
         "has_more": has_more,
-        "next_cursor": entries[0]["entry_id"] if has_more and entries else None,
+        "next_cursor": _encode_entry_cursor(entries[0])
+        if has_more and entries else None,
     }
-
 
 def files(tenant_id, chat_id):
     """COMPLETED artifacts of the chat's MAPPED tasks only (tasks put into

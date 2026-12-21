@@ -1076,7 +1076,10 @@ async def health():
     # absent (local dev) reports unknown, never another env value.
     return {"status": "ok", "service": "agent-fleet-hub",
             "version": "1.0.0-fleet-kit",
-            "commit": os.environ.get("OCTOPUS_COMMIT") or "unknown",
+            "commit": (os.environ.get("OCTOPUS_COMMIT")
+                       if re.fullmatch(r"[0-9a-f]{40}",
+                                       os.environ.get("OCTOPUS_COMMIT") or "")
+                       else "unknown"),
             "db_pool": db.pool_stats()}
 
 
@@ -3228,6 +3231,7 @@ def _with_participants_batch(tasks: list) -> list:
             out.append(t)
             continue
         item = dict(t)
+        item.pop("_cursor", None)
         ids_set = parties.get(t.get("task_id"), set()) | {
             t.get("agent_id"), t.get("created_by_agent_id")}
         item["participant_agent_ids"] = sorted(i for i in ids_set if i)
@@ -3263,20 +3267,26 @@ def list_tasks(
             raise HTTPException(status_code=404, detail="project not found")
         if auth["agent_id"] not in proj["member_agent_ids"]:
             raise HTTPException(status_code=403, detail="not a member of this project")
-    tasks = orchestration.list_tasks(
-        auth["tenant_id"], group_id=group_id,
-        participant_agent_id=auth.get("agent_id"),
-        project_id=clean_pid, limit=limit,
-        before_task_id=before_task_id,
-    )
-    total = orchestration.count_tasks_filtered(
-        auth["tenant_id"], group_id=group_id,
-        participant_agent_id=auth.get("agent_id"), project_id=clean_pid)
-    remaining = orchestration.count_tasks_filtered(
-        auth["tenant_id"], group_id=group_id,
-        participant_agent_id=auth.get("agent_id"), project_id=clean_pid,
-        before_task_id=before_task_id)
+    try:
+        tasks = orchestration.list_tasks(
+            auth["tenant_id"], group_id=group_id,
+            participant_agent_id=auth.get("agent_id"),
+            project_id=clean_pid, limit=limit,
+            before_task_id=before_task_id,
+        )
+        total = orchestration.count_tasks_filtered(
+            auth["tenant_id"], group_id=group_id,
+            participant_agent_id=auth.get("agent_id"), project_id=clean_pid)
+        remaining = orchestration.count_tasks_filtered(
+            auth["tenant_id"], group_id=group_id,
+            participant_agent_id=auth.get("agent_id"), project_id=clean_pid,
+            before_task_id=before_task_id)
+    except ValueError:
+        raise HTTPException(status_code=422, detail="invalid cursor")
     has_more = remaining > len(tasks)
+    next_cursor = tasks[0].get("_cursor", "") if has_more and tasks else ""
+    for t in tasks:
+        t.pop("_cursor", None)
     # Pagination contract in headers: body shape unchanged (bare list),
     # truncation is visible instead of silent.
     return JSONResponse(
@@ -3284,7 +3294,7 @@ def list_tasks(
         headers={
             "X-Total-Count": str(total),
             "X-Has-More": "true" if has_more else "false",
-            "X-Next-Cursor": tasks[0]["task_id"] if has_more and tasks else "",
+            "X-Next-Cursor": next_cursor,
         })
 
 
@@ -3434,7 +3444,7 @@ def _strip_audit_chain_fields(rows):
 
 
 def _timeline_payload(tenant_id, task_id, fleet_task_obj=None,
-                      agent_id=None, limit=200):
+                      agent_id=None, limit=200, before_seq=None):
     """Merge ledger + deliveries + fleet lease/attempts + heartbeat
     (current row and append-only history) + audit + cost for one task
     (Buildathon #b9f7g0). A hub task linked to a fleet task picks up
@@ -3485,7 +3495,7 @@ def _timeline_payload(tenant_id, task_id, fleet_task_obj=None,
     cost_rows = {}
     for target in targets:
         for row in db.list_cost_entries(tenant_id, task_id=target,
-                                        limit=limit):
+                                        limit=None):  # B6 aggregate full
             cost_rows[row["entry_id"]] = row
     # Heartbeat history rows are keyed by the fleet task id (the beat's
     # attempt); gather under both ids like the ledger rows above.
@@ -3510,10 +3520,16 @@ def _timeline_payload(tenant_id, task_id, fleet_task_obj=None,
     )
     entries = payload.get("entries") or []
     total = len(entries)
-    if total > limit:
-        payload["entries"] = entries[-limit:]
+    if before_seq is not None:
+        idx = next((i for i, e in enumerate(entries)
+                    if e.get("seq") == before_seq), None)
+        if idx is None:
+            raise HTTPException(status_code=422, detail="invalid cursor")
+        entries = entries[:idx]
+    remaining = len(entries)
+    payload["entries"] = entries[-limit:] if remaining > limit else entries
     payload["total"] = total
-    payload["has_more"] = total > limit
+    payload["has_more"] = remaining > len(payload["entries"])
     payload["next_cursor"] = (
         payload["entries"][0].get("seq") if payload["has_more"]
         and payload["entries"] else None)
@@ -3523,6 +3539,7 @@ def _timeline_payload(tenant_id, task_id, fleet_task_obj=None,
 @app.get("/tasks/{task_id}/timeline")
 def task_timeline(task_id: str,
                   limit: int = Query(default=200, ge=1, le=500),
+                  before_seq: int | None = Query(default=None, ge=0),
                   auth=Depends(require_api_key)):
     """Dispatch timeline for a hub task (ledger chain + ACK + fleet
     lease/attempts + heartbeat + audit/cost summaries). Same
@@ -3532,12 +3549,14 @@ def task_timeline(task_id: str,
     if agent_id is not None and not _is_task_participant(task, agent_id):
         raise HTTPException(status_code=404, detail="task not found")
     return _timeline_payload(auth["tenant_id"], task_id,
-                             agent_id=agent_id, limit=limit)
+                             agent_id=agent_id, limit=limit,
+                             before_seq=before_seq)
 
 
 @app.get("/fleet/tasks/{task_id}/timeline")
 def fleet_task_timeline(task_id: str,
                         limit: int = Query(default=200, ge=1, le=500),
+                        before_seq: int | None = Query(default=None, ge=0),
                         auth=Depends(require_api_key)):
     """Dispatch timeline for a P0 fleet task. Same visibility as
     GET /fleet/tasks/{id}/ledger."""
@@ -3553,7 +3572,8 @@ def fleet_task_timeline(task_id: str,
         if role not in parties:
             raise HTTPException(status_code=404, detail="task not found")
     return _timeline_payload(auth["tenant_id"], task_id, fleet_task_obj=t,
-                             agent_id=agent_id, limit=limit)
+                             agent_id=agent_id, limit=limit,
+                             before_seq=before_seq)
 
 
 def _audit_page_payload(auth, task_id, fleet_task_obj=None):
@@ -4632,13 +4652,16 @@ def list_messages(task_id: str,
         )
     if since is None:
         return messages  # old-client shape unchanged (bare list)
-    fresh = [m for m in messages if int(m.get("seq") or 0) > since]
+    fresh = sorted(
+        (m for m in messages if int(m.get("seq") or 0) > since),
+        key=lambda m: int(m.get("seq") or 0))  # B8: seq order, not created_at
     return {
         "messages": fresh,
         "total": len(messages),
         "has_more": False,
-        "next_cursor": max([int(m.get("seq") or 0) for m in messages],
-                           default=since),
+        # M3: cursor never moves backwards when since > max.
+        "next_cursor": max([since] + [int(m.get("seq") or 0)
+                                      for m in messages]),
     }
 
 
@@ -5305,6 +5328,8 @@ def _group_call(fn, *args, **kwargs):
             status_code=403, detail="budget_exceeded",
             headers={"X-Trace-Id": e.trace_id or ""},
         )
+    except group_chat_service.GroupChatInvalidCursor:
+        raise HTTPException(status_code=422, detail="invalid cursor")
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
 
