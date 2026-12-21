@@ -288,6 +288,7 @@ def prune_expired_backups(directory, *, now=None, audit_cb=None) -> dict:
     and unparseable entries are left alone and reported."""
     now = _now(now)
     deleted, kept, skipped = [], [], []
+    audit_failed, prune_failed = [], []
     for entry in sorted(Path(directory).glob("*.db")):
         manifest = _load_manifest(entry)
         if manifest is None:
@@ -296,11 +297,29 @@ def prune_expired_backups(directory, *, now=None, audit_cb=None) -> dict:
         if not is_expired(manifest, now):
             kept.append(entry.name)
             continue
-        entry.unlink()
-        with contextlib.suppress(OSError):
+        # Audit BEFORE unlink (B-AUDIT-FAILOPEN): if the audit write
+        # raises, the backup+manifest stay on disk, the name is
+        # reported in skipped/audit_failed, and the remaining expired
+        # backups are still processed.
+        try:
+            _prune_audit(audit_cb, {"action": "backup.pruned",
+                                    "backup": entry.name,
+                                    "created_at": manifest.get("created_at")})
+        except Exception:
+            skipped.append(entry.name)
+            audit_failed.append(entry.name)
+            continue
+        try:
+            entry.unlink()
+        except OSError:
+            # Audited but not deleted: report, never claim deleted.
+            skipped.append(entry.name)
+            prune_failed.append(entry.name)
+            continue
+        try:
             manifest_path(entry).unlink()
+        except OSError:
+            prune_failed.append(entry.name)
         deleted.append(entry.name)
-        _prune_audit(audit_cb, {"action": "backup.pruned",
-                                "backup": entry.name,
-                                "created_at": manifest.get("created_at")})
-    return {"deleted": deleted, "kept": kept, "skipped": skipped}
+    return {"deleted": deleted, "kept": kept, "skipped": skipped,
+            "audit_failed": audit_failed, "prune_failed": prune_failed}

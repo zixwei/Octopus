@@ -42,3 +42,17 @@ Deferred wiring is listed at the end, not silently claimed.
   #fxtzvh; allowlist persistence + admin endpoint card #kmbhva;
   backup encryption at-rest + scheduling card #c44bys (0600 access
   control landed in slice1).
+
+## B-AUDIT-FAILOPEN fix head (wuse list 7909667525, mapping before push)
+- Audit-before-effect ordering in both modules: allowlist add/modify
+  audits before mutating entries (audit raises -> entries unchanged,
+  snapshot restore undoes reentrant callback mutation, error
+  surfaces); prune audits before unlink (audit raises -> backup kept,
+  reported skipped+audit_failed, remaining expired still processed;
+  unlink failure reported prune_failed, never claimed deleted);
+  refusal audit best-effort (ordinary audit failure swallowed,
+  SSRFRejected with reason always raised, BaseException propagates).
+- Pins: tests/test_p1_fail_fix_pins.py B-AUDIT-FAILOPEN section
+  (add/modify/reentrant/refusal x2/BaseException/prune partial/
+  prune all-fail/unlink failure); literal ordering mutations
+  self-run red; existing delete-audit-write mutation pins kept.

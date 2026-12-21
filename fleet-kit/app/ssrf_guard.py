@@ -253,12 +253,18 @@ def add_allowlist_entry(entries: list, *, tenant_id, purpose, scheme,
     scheme = (scheme or "").lower()
 
     def refuse(reason, category=None):
-        _audit(audit_cb, {
-            "action": "ssrf.allowlist.refused", "tenant_id": tenant_id,
-            "purpose": purpose, "scheme": scheme, "host": host,
-            "port": port, "actor": actor, "actor_role": actor_role,
-            "reason": reason,
-        })
+        # Refusal audit is best-effort: an ordinary audit failure must
+        # never mask the refusal itself (B-AUDIT-FAILOPEN shape 3).
+        # BaseException (KeyboardInterrupt/SystemExit) still propagates.
+        try:
+            _audit(audit_cb, {
+                "action": "ssrf.allowlist.refused", "tenant_id": tenant_id,
+                "purpose": purpose, "scheme": scheme, "host": host,
+                "port": port, "actor": actor, "actor_role": actor_role,
+                "reason": reason,
+            })
+        except Exception:
+            pass
         raise SSRFRejected(reason, category)
 
     if scheme not in ALLOWED_SCHEMES | ALLOWLIST_ONLY_SCHEMES:
@@ -283,17 +289,26 @@ def add_allowlist_entry(entries: list, *, tenant_id, purpose, scheme,
         refuse("allowlist_expiry_too_long")
     entry = AllowlistEntry(tenant_id, purpose, scheme, norm_host, port,
                            expires_at, actor)
+    # Audit BEFORE the state change takes effect (B-AUDIT-FAILOPEN):
+    # if the audit write raises, entries stay exactly as they were
+    # (snapshot restore also undoes a reentrant callback mutation),
+    # for both add and same-binding modify.
+    snapshot = list(entries)
+    try:
+        _audit(audit_cb, {
+            "action": "ssrf.allowlist.added", "tenant_id": tenant_id,
+            "purpose": purpose, "scheme": scheme, "host": norm_host,
+            "port": port, "actor": actor, "actor_role": actor_role,
+            "expires_at": expires_at.isoformat(),
+        })
+    except Exception:
+        entries[:] = snapshot
+        raise
     # Modify = replace same binding; audited like an add.
     entries[:] = [e for e in entries if not (
         e.tenant_id == tenant_id and e.purpose == purpose
         and e.scheme == scheme and e.host == norm_host and e.port == port)]
     entries.append(entry)
-    _audit(audit_cb, {
-        "action": "ssrf.allowlist.added", "tenant_id": tenant_id,
-        "purpose": purpose, "scheme": scheme, "host": norm_host,
-        "port": port, "actor": actor, "actor_role": actor_role,
-        "expires_at": expires_at.isoformat(),
-    })
     return entry
 
 

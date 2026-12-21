@@ -626,3 +626,130 @@ def test_mutation_skip_epoch_bump_leaves_session_alive(tmp_path):
             "SELECT COUNT(*) FROM sessions").fetchone()[0]
         conn.close()
     assert alive == 1  # without the hook the pin above would redden
+
+
+# --------------------------------------- B-AUDIT-FAILOPEN (wuse 7909667525)
+# Audit write succeeds before the recorded change takes effect, or
+# the change does not happen. Literal ordering mutations (restore
+# append/unlink-before-audit, drop the refusal swallow) redden these.
+
+def _raising_audit(event):
+    raise RuntimeError("audit store down")
+
+
+def test_audit_raises_on_add_leaves_no_usable_entry():
+    entries = []
+    with pytest.raises(RuntimeError):
+        _add(entries, [], host="10.0.0.5", audit_cb=_raising_audit)
+    assert entries == []
+    with pytest.raises(guard.SSRFRejected):
+        _validate("https://10.0.0.5/hook", allowlist=entries)
+
+
+def test_audit_raises_on_modify_keeps_prior_binding():
+    entries, audit = [], []
+    _add(entries, audit)
+    prior = entries[0]
+    with pytest.raises(RuntimeError):
+        _add(entries, [], expires_at=NOW + timedelta(days=60),
+             audit_cb=_raising_audit)
+    assert entries == [prior]
+    assert entries[0].expires_at == NOW + timedelta(days=30)
+
+
+def test_audit_callback_reentrant_mutation_rolled_back_on_raise():
+    entries, audit = [], []
+    _add(entries, audit)
+    prior = list(entries)
+
+    def evil(event):
+        entries.clear()
+        raise RuntimeError("audit store down")
+
+    with pytest.raises(RuntimeError):
+        _add(entries, [], host="10.0.0.5", audit_cb=evil)
+    assert entries == prior
+
+
+def test_audit_raises_on_refusal_still_ssrf_rejected():
+    entries = []
+    with pytest.raises(guard.SSRFRejected) as exc:
+        _add(entries, [], host="192.168.1.10",
+             actor_role="tenant_admin", audit_cb=_raising_audit)
+    assert exc.value.reason == "allowlist_requires_system_admin"
+    assert entries == []
+    with pytest.raises(guard.SSRFRejected) as exc:
+        _add(entries, [], host="169.254.169.254",
+             audit_cb=_raising_audit)
+    assert exc.value.reason == "metadata_never_allowlistable"
+    assert entries == []
+
+
+def test_refusal_audit_base_exception_propagates():
+    def interrupt(event):
+        raise KeyboardInterrupt
+
+    with pytest.raises(KeyboardInterrupt):
+        _add([], [], host="192.168.1.10", actor_role="tenant_admin",
+             audit_cb=interrupt)
+
+
+def test_prune_audit_raises_keeps_backup_and_processes_rest(tmp_path):
+    src = tmp_path / "hub.db"
+    _make_db(src)
+    first = tmp_path / "a-old.db"
+    second = tmp_path / "b-old.db"
+    backup_mod.create_backup(src, first, now=NOW - timedelta(days=15))
+    backup_mod.create_backup(src, second, now=NOW - timedelta(days=16))
+    audit = []
+
+    def flaky(event):
+        if event["backup"] == "a-old.db":
+            raise RuntimeError("audit store down")
+        audit.append(event)
+
+    result = backup_mod.prune_expired_backups(
+        tmp_path, now=NOW, audit_cb=flaky)
+    assert first.exists()
+    assert backup_mod.manifest_path(first).exists()
+    assert "a-old.db" in result["skipped"]
+    assert result["audit_failed"] == ["a-old.db"]
+    assert result["deleted"] == ["b-old.db"]
+    assert not second.exists()
+    assert [a["backup"] for a in audit] == ["b-old.db"]
+
+
+def test_prune_audit_raises_for_all_deletes_nothing(tmp_path):
+    src = tmp_path / "hub.db"
+    _make_db(src)
+    for name in ("a-old.db", "b-old.db"):
+        backup_mod.create_backup(
+            src, tmp_path / name, now=NOW - timedelta(days=15))
+    result = backup_mod.prune_expired_backups(
+        tmp_path, now=NOW, audit_cb=_raising_audit)
+    assert result["deleted"] == []
+    assert sorted(result["audit_failed"]) == ["a-old.db", "b-old.db"]
+    assert (tmp_path / "a-old.db").exists()
+    assert (tmp_path / "b-old.db").exists()
+
+
+def test_prune_unlink_failure_reported_not_deleted(tmp_path, monkeypatch):
+    src = tmp_path / "hub.db"
+    _make_db(src)
+    old = tmp_path / "old.db"
+    backup_mod.create_backup(src, old, now=NOW - timedelta(days=15))
+    real_unlink = backup_mod.Path.unlink
+
+    def failing_unlink(self, *args, **kwargs):
+        if self.name == "old.db":
+            raise OSError("read-only")
+        return real_unlink(self, *args, **kwargs)
+
+    monkeypatch.setattr(backup_mod.Path, "unlink", failing_unlink)
+    audit = []
+    result = backup_mod.prune_expired_backups(
+        tmp_path, now=NOW, audit_cb=audit.append)
+    assert old.exists()
+    assert result["deleted"] == []
+    assert result["prune_failed"] == ["old.db"]
+    assert "old.db" in result["skipped"]
