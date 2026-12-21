@@ -508,6 +508,89 @@ def test_secret_scan_case_permutation_full_descriptor_baseline():
                 spelling
 
 
+def test_secret_scan_permutation_whitewash_matrix_rejected():
+    # B-PERM-WHITEWASH: a permuted credential head plus a
+    # same-first-word exempt tail must not whitewash the head.
+    # Arbitration is segment-bound; reverting it to first-word
+    # comparison turns this red. Only combinations whose
+    # plaintext form refuses are pinned (a descriptor-suffix
+    # tail that legitimately exempts the head stays legal).
+    heads = [
+        ("secret", "hash"), ("password", "hash"),
+        ("client", "secret"), ("access", "token"),
+        ("api", "key"), ("secret",), ("token",),
+        ("private", "key"), ("session", "token"),
+        ("refresh", "token"),
+    ]
+    tails = {
+        "secret": ["secret_key_id", "secret_key_hash", "secret_id"],
+        "password": ["password_id", "password_fingerprint"],
+        "client": ["client_secret_id", "client_id"],
+        "access": ["access_token_client_id", "access_key_id",
+                   "access_token_id"],
+        "api": ["api_key_id", "api_key_hash"],
+        "token": ["token_id", "token_type"],
+        "private": ["private_key_id"],
+        "session": ["session_token_id", "session_id"],
+        "refresh": ["refresh_token_id"],
+    }
+    camel_tails = {
+        "secret": "secretKeyId", "password": "passwordId",
+        "client": "clientSecretId", "access": "accessTokenId",
+        "api": "apiKeyId", "token": "tokenId",
+        "private": "privateKeyId", "session": "sessionTokenId",
+        "refresh": "refreshTokenId",
+    }
+    checked = 0
+    for head in heads:
+        plain_head = "_".join(head)
+        for tail in tails[head[0]] + [camel_tails[head[0]]]:
+            if not tc._is_forbidden_secret_key(
+                    plain_head + "_" + tail):
+                continue
+            for sep in ("_", "-", ".", " "):
+                for spelling in _case_permutations(sep.join(head)):
+                    assert tc._is_forbidden_secret_key(
+                        spelling + "_" + tail), spelling + "_" + tail
+                    checked += 1
+    assert checked > 500
+    # Reverse direction: camel head refused, separator exempt
+    # tail in a later segment.
+    for key in ("apiKey_api_key_id", "clientSecret_client_secret_id",
+                "accessToken_access_token_id",
+                "passwordHash_password_id",
+                "secretHash_secret_key_id",
+                "privateKey_private_key_id",
+                "SeCrEt_HaSh_secretKeyId"):
+        assert tc._is_forbidden_secret_key(key), key
+    # Reverse order, sandwich and multi-credential forms.
+    for key in ("secret_key_id_secret_hash", "api_key_id_api_key",
+                "secret_hash_api_key_id_secret_hash",
+                "api_key_api_key_id_api_key",
+                "secret_hash_password_hash", "apiKey_clientSecret",
+                "SeCrEt_HaSh_PaSsWoRd_HaSh", "token_id_secret_hash",
+                "secret_key_id_SeCrEt_HaSh"):
+        assert tc._is_forbidden_secret_key(key), key
+
+
+def test_secret_scan_arbitration_baselines_still_pass():
+    # The three segment-bound arbitration baselines (wuse
+    # 7914695519) plus permutations of their separator forms
+    # and of the algorithm segment: zero false blocks. Naive
+    # reject-wins arbitration turns this red.
+    for key in ("Jwt_AlGoRiThM", "token_expiresIn",
+                "secret_keyHash"):
+        assert not tc._is_forbidden_secret_key(key), key
+    for key in ("jwt_algorithm", "token_expires_in",
+                "secret_key_hash"):
+        for spelling in _case_permutations(key):
+            assert not tc._is_forbidden_secret_key(spelling), \
+                spelling
+    for spelling in _case_permutations("algorithm"):
+        assert not tc._is_forbidden_secret_key(
+            "jwt_" + spelling), spelling
+
+
 @pytest.mark.parametrize("key", [
     # Camel direction regression pins for the dual tokenization.
     "passwordHash", "clientSecret", "apiKey", "accessToken",

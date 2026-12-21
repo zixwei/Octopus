@@ -134,11 +134,30 @@ def _singular(word: str) -> str:
     return word
 
 
+def _secret_key_words_segmented(key: str, camel: bool) -> tuple:
+    """((word, segment_index), ...) for one tokenization.
+
+    Segment index is the shared coordinate between the two
+    tokenizations: the n-th separator-delimited segment of the
+    raw key. Camel words inherit the segment they were split
+    from; separator words are one per segment. B-PERM-WHITEWASH
+    arbitration binds occurrences by this coordinate, so an
+    exempt occurrence in a later segment can never whitewash a
+    refused occurrence in an earlier one."""
+    out = []
+    segments = [s for s in _KEY_SEPARATOR_RE.split(key) if s]
+    for index, segment in enumerate(segments):
+        pieces = _CAMEL_BOUNDARY_RE.sub(" ", segment).split() \
+            if camel else (segment,)
+        for piece in pieces:
+            word = _singular(piece.casefold().rstrip("0123456789"))
+            if word:
+                out.append((word, index))
+    return tuple(out)
+
+
 def _secret_key_words(key: str) -> tuple:
-    split = _CAMEL_BOUNDARY_RE.sub(" ", key)
-    words = [_singular(w.casefold().rstrip("0123456789"))
-             for w in _KEY_SEPARATOR_RE.split(split) if w]
-    return tuple(w for w in words if w)
+    return tuple(w for w, _ in _secret_key_words_segmented(key, True))
 
 
 def _secret_key_words_separator(key: str) -> tuple:
@@ -149,9 +168,8 @@ def _secret_key_words_separator(key: str) -> tuple:
     occurrence never forms. This variant ignores case entirely
     inside a segment, making it case-permutation invariant for
     every separator spelling (snake/kebab/dot/space)."""
-    words = [_singular(w.casefold().rstrip("0123456789"))
-             for w in _KEY_SEPARATOR_RE.split(key) if w]
-    return tuple(w for w in words if w)
+    return tuple(
+        w for w, _ in _secret_key_words_segmented(key, False))
 
 
 def normalize_secret_key(key: str) -> str:
@@ -229,8 +247,13 @@ _HARD_SECRET_PHRASES = frozenset(
     for name in ("password hash", "secret hash"))
 
 
-def _words_verdict(words) -> tuple:
-    """(forbidden, forbidding_phrase, exempt_phrases)."""
+def _words_verdict(segmented) -> tuple:
+    """(forbidden, forbidding_occurrence, exempt_occurrences).
+
+    An occurrence is (phrase, start_segment, end_segment) in the
+    shared separator-segment coordinate (see
+    _secret_key_words_segmented)."""
+    words = tuple(w for w, _ in segmented)
     if not words:
         return (False, None, ())
     exempt = []
@@ -258,14 +281,16 @@ def _words_verdict(words) -> tuple:
             if span > desc_span and \
                     words[start:start + span] == phrase:
                 desc_span = span
+        occurrence = (cred_phrase, segmented[start][1],
+                      segmented[start + cred_span - 1][1])
         if desc_span > cred_span:
-            exempt.append(cred_phrase)
+            exempt.append(occurrence)
             continue
         if cred_phrase in _HARD_SECRET_PHRASES:
-            return (True, cred_phrase, tuple(exempt))
+            return (True, occurrence, tuple(exempt))
         if not _suffix_is_descriptor(words[start + cred_span:]):
-            return (True, cred_phrase, tuple(exempt))
-        exempt.append(cred_phrase)
+            return (True, occurrence, tuple(exempt))
+        exempt.append(occurrence)
     return (False, None, tuple(exempt))
 
 
@@ -280,20 +305,32 @@ def _is_forbidden_secret_key(key: str) -> bool:
     # authoritative, so descriptor baselines keep zero false
     # blocks; a passing variant with no occurrence at all never
     # whitewashes the other variant's refusal.
-    camel = _words_verdict(_secret_key_words(key))
-    separator = _words_verdict(_secret_key_words_separator(key))
+    camel = _words_verdict(_secret_key_words_segmented(key, True))
+    separator = _words_verdict(
+        _secret_key_words_segmented(key, False))
     if camel[0] == separator[0]:
         return camel[0]
     forbidding, passing = (camel, separator) if camel[0] \
         else (separator, camel)
-    # The passing parse is authoritative only when its exempt
-    # occurrence is the same credential the other tokenization
-    # refused (same first word: jwt in Jwt_AlGoRiThM, token in
-    # token_expiresIn, secret/secret_key in secret_keyHash).
-    # An unrelated exempt occurrence (token_id beside a camel
-    # api_key in apiKey_token_id) never whitewashes a refusal.
+    # B-PERM-WHITEWASH: the passing parse is authoritative only
+    # when its exempt occurrence is position-bound to the refused
+    # occurrence -- same first word AND the same separator
+    # segment start, or an exempt segment span covering the
+    # refused span (jwt in Jwt_AlGoRiThM, token in
+    # token_expiresIn, secret/secret_key in secret_keyHash: all
+    # segment start 0). Comparing first words alone let a
+    # permuted credential head plus a same-first-word exempt
+    # tail whitewash the refusal (SeCrEt_HaSh_secret_key_id,
+    # apiKey_api_key_id): the exempt occurrence sits in a later
+    # segment than the refused one, so it no longer counts.
+    # Naive reject-wins is not used: it would false-block the
+    # three baselines above.
+    refused_phrase, refused_start, refused_end = forbidding[1]
     return not any(
-        phrase[0] == forbidding[1][0] for phrase in passing[2])
+        phrase[0] == refused_phrase[0]
+        and (start == refused_start
+             or (start <= refused_start and end >= refused_end))
+        for phrase, start, end in passing[2])
 
 
 class ThinClientError(ValueError):
