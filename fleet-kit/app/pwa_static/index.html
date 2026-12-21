@@ -716,8 +716,22 @@
   function armDelete(btn, name) {
     if (btn.dataset.armed === "1") {
       // dwell gate: an accidental double-click / key repeat landing
-      // within 400ms of arming must not delete; stay armed instead
-      if (Date.now() - Number(btn.dataset.armedAt || 0) < 400) return;
+      // within 400ms of arming must not delete; stay armed instead.
+      // A blocked activation resets the dwell clock, so a held-key
+      // repeat stream can never cross the gate: dwell runs from the
+      // last activation, and only a fresh click >=400ms after the
+      // stream ends confirms.
+      const armedAt = Number(btn.dataset.armedAt);
+      if (!Number.isFinite(armedAt) || armedAt <= 0) {
+        btn.dataset.armed = "";
+        btn.textContent = "删除";
+        btn.style.color = "";
+        return;
+      }
+      if (Date.now() - armedAt < 400) {
+        btn.dataset.armedAt = String(Date.now());
+        return;
+      }
       btn.dataset.armed = "";
       deleteSecret(btn, name);
       return;

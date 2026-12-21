@@ -110,8 +110,16 @@ def test_delete_two_step_inline_confirm_and_encoded():
     assert "deleteSecret(btn, name)" in armed_branch
     # dwell gate: double-click / key repeat within 400ms cannot delete
     assert "btn.dataset.armedAt = String(Date.now())" in arm
-    assert "Date.now() - Number(btn.dataset.armedAt || 0) < 400" in arm
+    assert "Date.now() - armedAt < 400" in arm
     assert arm.index("< 400") < arm.index("deleteSecret(btn, name)")
+    # B-REPEAT: a blocked activation resets the dwell clock before
+    # returning, so a held-key repeat stream never crosses the gate
+    blocked = arm.split("Date.now() - armedAt < 400")[1].split(
+        "deleteSecret(btn, name)")[0]
+    assert "btn.dataset.armedAt = String(Date.now())" in blocked
+    assert blocked.index("btn.dataset.armedAt") < blocked.index("return")
+    # M-3 fail-closed: non-finite / non-positive armedAt disarms
+    assert "!Number.isFinite(armedAt) || armedAt <= 0" in arm
     # 5s revert disarms and restores the button
     assert "}, 5000)" in arm
     timer = arm.split("setTimeout(() => {")[1].split("}, 5000)")[0]
