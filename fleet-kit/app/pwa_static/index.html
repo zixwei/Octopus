@@ -223,10 +223,33 @@
         <div id="fleet-grid" class="cards-grid"></div>
       </section>
 
+
+      <section id="tab-secrets" class="tab-panel">
+        <div style="flex:1;overflow-y:auto;width:100%;">
+          <div class="card" style="margin:14px;">
+            <h3>存密钥</h3>
+            <div style="display:flex;flex-direction:column;gap:8px;">
+              <input id="secret-name" placeholder="名称, 如 neon-entitlements-database-url" autocomplete="off" />
+              <input id="secret-value" type="password" placeholder="值 (提交后立即清空, 不回显)" autocomplete="new-password" />
+              <div style="font-size:12px;color:var(--muted);">新建时授权给 (更新已有密钥时保留原授权, 此处不生效):</div>
+              <div id="secret-agents" class="chips"></div>
+              <button id="secret-save-btn" class="btn primary" type="button" disabled>保存</button>
+              <div id="secret-msg" style="font-size:12px;color:var(--muted);"></div>
+            </div>
+          </div>
+          <div style="display:flex;justify-content:space-between;align-items:center;margin:0 14px;">
+            <strong style="font-size:13px;">已存密钥 (只显示名称, 不显示值)</strong>
+            <button id="refresh-secrets-btn" class="btn" type="button">刷新</button>
+          </div>
+          <div id="secrets-list" class="cards-grid"></div>
+        </div>
+      </section>
+
       <nav class="bottom-nav">
         <button data-tab="chats" class="active" type="button">群聊</button>
         <button data-tab="tasks" type="button">任务</button>
         <button data-tab="fleet" type="button">成员与设备</button>
+        <button data-tab="secrets" type="button">密钥库</button>
       </nav>
     </div>
   </main>
@@ -537,6 +560,9 @@
   }
 
   function logout() {
+    $("secret-value").value = "";
+    $("secret-name").value = "";
+    secretsCache = null;
     apiKey = "";
     localStorage.removeItem(KEY_STORAGE);
     if (sseAbort) sseAbort.abort();
@@ -595,6 +621,141 @@
     await selectTask(t);
   };
 
+
+  const SYSTEM_SECRET_HEADS = new Set(["connector", "connector-tombstone", "connector-cleared"]);
+  let secretsCache = null;
+
+  function isSystemSecret(name) {
+    const parts = String(name || "").split(".");
+    return parts.length === 3 && SYSTEM_SECRET_HEADS.has(parts[0]);
+  }
+
+  function secretMsg(text, isErr) {
+    const el = $("secret-msg");
+    el.textContent = text || "";
+    el.style.color = isErr ? "var(--err)" : "var(--muted)";
+  }
+
+  function renderSecretAgents() {
+    const box = $("secret-agents");
+    box.textContent = "";
+    for (const a of agentsCache) {
+      const label = document.createElement("label");
+      label.className = "chip";
+      const cb = document.createElement("input");
+      cb.type = "checkbox";
+      cb.value = a.agent_id;
+      cb.style.width = "auto";
+      label.append(cb, document.createTextNode(" " + a.agent_id));
+      box.appendChild(label);
+    }
+  }
+
+  function renderSecrets() {
+    const grid = $("secrets-list");
+    grid.textContent = "";
+    for (const m of (secretsCache || [])) {
+      const card = document.createElement("div");
+      card.className = "card";
+      const h3 = document.createElement("h3");
+      const nameSpan = document.createElement("span");
+      nameSpan.textContent = m.name;
+      h3.appendChild(nameSpan);
+      const system = isSystemSecret(m.name);
+      if (system) {
+        const badge = document.createElement("span");
+        badge.className = "badge";
+        badge.textContent = "系统记录";
+        h3.appendChild(badge);
+      } else if (m.expired) {
+        const badge = document.createElement("span");
+        badge.className = "badge";
+        badge.style.color = "var(--err)";
+        badge.textContent = "已过期";
+        h3.appendChild(badge);
+      }
+      const kv = document.createElement("div");
+      kv.className = "kv";
+      const grants = (m.agent_ids && m.agent_ids.length > 0)
+        ? m.agent_ids.join(", ")
+        : (m.name === "octopus-wake-smtp" ? "无 (仅 Hub 内部使用)" : "无授权");
+      const expiry = m.expires_at
+        ? `过期: ${String(m.expires_at).slice(0, 19)} (剩 ${m.days_remaining} 天)`
+        : "不过期";
+      kv.textContent = `授权: ${grants} | 更新: ${String(m.updated_at || "-").slice(0, 19)} | ${expiry}`;
+      card.append(h3, kv);
+      if (!system) {
+        const del = document.createElement("button");
+        del.type = "button";
+        del.className = "btn";
+        del.style.marginTop = "8px";
+        del.textContent = "删除";
+        del.onclick = () => deleteSecret(m.name);
+        card.appendChild(del);
+      }
+      grid.appendChild(card);
+    }
+  }
+
+  async function loadSecrets() {
+    try {
+      secretsCache = await api("/secrets");
+      renderSecrets();
+      $("secret-save-btn").disabled = false;
+    } catch (e) {
+      secretsCache = null;
+      $("secret-save-btn").disabled = true;
+      secretMsg("密钥列表加载失败, 表单已禁用: " + (e.message || e), true);
+    }
+  }
+
+  async function deleteSecret(name) {
+    if (!confirm(`删除密钥 ${name}? 此操作不可恢复。`)) return;
+    try {
+      await api(`/secrets/${encodeURIComponent(name)}`, { method: "DELETE" });
+      secretMsg(`已删除 ${name}`);
+      await loadSecrets();
+    } catch (e) {
+      secretMsg("删除失败: " + (e.message || e), true);
+    }
+  }
+
+  $("secret-save-btn").onclick = async () => {
+    const name = $("secret-name").value.trim();
+    const valueInput = $("secret-value");
+    const value = valueInput.value;
+    valueInput.value = "";
+    if (!name || !value) { secretMsg("名称和值都要填 (值已清空, 请重粘)", true); return; }
+    if (isSystemSecret(name)) { secretMsg("系统记录名不许手工存: " + name, true); return; }
+    const btn = $("secret-save-btn");
+    btn.disabled = true;
+    try {
+      await loadSecrets();
+      if (!secretsCache) { secretMsg("列表刷新失败, 未保存, 请重粘值再试", true); return; }
+      const exists = secretsCache.some((m) => m.name === name);
+      const body = { name, value };
+      if (!exists) {
+        body.agent_ids = Array.from(
+          document.querySelectorAll("#secret-agents input:checked")).map((cb) => cb.value);
+      }
+      const meta = await api("/secrets", { method: "POST", body: JSON.stringify(body) });
+      const grants = (meta.agent_ids && meta.agent_ids.length > 0)
+        ? meta.agent_ids.join(", ") : "无授权";
+      let text = `已存 ${meta.name}, 授权实况: ${grants}`;
+      if (!exists && meta.created === false) {
+        text += " (警告: 预期新建但服务器说已存在, 授权按原有保留)";
+      }
+      secretMsg(text);
+      $("secret-name").value = "";
+      await loadSecrets();
+    } catch (e) {
+      secretMsg("保存失败 (值已清空, 请重粘): " + (e.message || e), true);
+    } finally {
+      btn.disabled = !secretsCache;
+    }
+  };
+  $("refresh-secrets-btn").onclick = loadSecrets;
+
   $("refresh-chats-btn").onclick = loadChats;
   $("refresh-tasks-btn").onclick = loadTasks;
   $("chat-back-btn").onclick = () => $("chats-split").classList.remove("detail-open");
@@ -606,6 +767,13 @@
       document.querySelectorAll(".tab-panel").forEach((p) => p.classList.remove("active"));
       btn.classList.add("active");
       $("tab-" + btn.dataset.tab).classList.add("active");
+      if (btn.dataset.tab === "secrets") {
+        if (agentsCache.length === 0) loadAgentsAndRunners().then(renderSecretAgents);
+        else renderSecretAgents();
+        loadSecrets();
+      } else {
+        $("secret-value").value = "";
+      }
     };
   });
 

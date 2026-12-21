@@ -1,0 +1,103 @@
+"""Web console secrets page (direction #lsnz9d, wuse N1-N5 #o0pfni).
+
+Static assertions on the single-file console: the page must list
+metadata only, never render a value, clear the value box before
+awaiting, and fail closed on grants.
+"""
+import re
+from pathlib import Path
+
+HTML = (Path(__file__).resolve().parents[1]
+        / "app" / "pwa_static" / "index.html").read_text(encoding="utf-8")
+
+
+def test_secrets_tab_exists():
+    assert 'data-tab="secrets"' in HTML
+    assert 'id="tab-secrets"' in HTML
+
+
+def test_value_box_is_password_new_password():
+    m = re.search(r'<input id="secret-value"[^>]*>', HTML)
+    assert m, "secret-value input missing"
+    assert 'type="password"' in m.group(0)
+    assert 'autocomplete="new-password"' in m.group(0)
+
+
+def test_value_cleared_before_await():
+    save = HTML.split('$("secret-save-btn").onclick')[1]
+    clear_at = save.index('valueInput.value = ""')
+    await_at = save.index("await loadSecrets()")
+    assert clear_at < await_at
+
+
+def test_value_not_trimmed_and_not_stored():
+    block = HTML.split("SYSTEM_SECRET_HEADS")[1].split(
+        '$("refresh-chats-btn")')[0]
+    assert "value.trim()" not in block
+    for store in ("localStorage", "sessionStorage"):
+        for line in HTML.splitlines():
+            if store in line:
+                assert "secret" not in line.lower() or "api_key" in line
+
+
+def test_list_renders_metadata_never_value():
+    render = HTML.split("function renderSecrets()")[1].split(
+        "async function loadSecrets")[0]
+    assert "m.name" in render and "m.agent_ids" in render
+    assert "m.value" not in render
+    assert "innerHTML" not in render
+
+
+def test_no_inner_html_with_server_fields_in_secrets_block():
+    block = HTML.split("SYSTEM_SECRET_HEADS")[1].split(
+        '$("refresh-chats-btn")')[0]
+    assert "innerHTML" not in block
+    assert "console." not in block
+
+
+def test_system_record_classification():
+    assert 'parts.length === 3' in HTML
+    for head in ("connector", "connector-tombstone", "connector-cleared"):
+        assert f'"{head}"' in HTML
+    # boundary shapes must not match: exact set membership, not prefix
+    assert "startsWith" not in HTML.split("function isSystemSecret")[1].split("}")[0]
+
+
+def test_system_records_have_no_delete_and_form_rejects():
+    render = HTML.split("function renderSecrets()")[1].split(
+        "async function loadSecrets")[0]
+    assert "if (!system)" in render
+    assert "系统记录名不许手工存" in HTML
+
+
+def test_grants_fail_closed():
+    # update omits agent_ids (keeps grants); create sends selection
+    assert "if (!exists)" in HTML
+    assert "body.agent_ids" in HTML
+    # list load failure disables the form
+    assert '$("secret-save-btn").disabled = true' in HTML
+    # submit refreshes and re-judges before POST
+    save = HTML.split('$("secret-save-btn").onclick')[1]
+    assert save.index("await loadSecrets()") < save.index('api("/secrets"')
+    # created=false while expecting create warns
+    assert "meta.created === false" in HTML
+    # saved grants shown from response, hub-only zero-grant visible
+    assert "meta.agent_ids" in HTML
+    assert "octopus-wake-smtp" in HTML and "仅 Hub 内部使用" in HTML
+
+
+def test_delete_confirm_and_encoded():
+    assert "confirm(" in HTML
+    assert "encodeURIComponent(name)" in HTML
+    assert 'method: "DELETE"' in HTML
+
+
+def test_page_never_calls_expiry_reminders():
+    assert "expiry/reminders" not in HTML
+
+
+def test_submit_disables_button_and_logout_clears():
+    save = HTML.split('$("secret-save-btn").onclick')[1]
+    assert "btn.disabled = true" in save
+    logout = HTML.split("function logout()")[1].split("}")[0]
+    assert '$("secret-value").value = ""' in logout
