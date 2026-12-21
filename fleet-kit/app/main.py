@@ -332,6 +332,7 @@ from app.messaging.bus import bus
 from app import orchestration
 from app import storage as db
 from app import events as events_service
+from app import outbox as outbox_service
 from app import subscriptions
 from app import workflows as workflow_service
 from app import group_chats as group_chat_service
@@ -3653,10 +3654,26 @@ def return_task(task_id: str, body: ReturnTaskIn,
     return updated
 
 
+
+def _resolve_event_cursor(request, after_seq, since, tenant_id_param):
+    """#ppdhtn: tenant only from auth (param present -> 400); cursor
+    priority after_seq > Last-Event-ID > legacy since > snapshot."""
+    if tenant_id_param is not None:
+        raise HTTPException(status_code=400, detail="tenant_id parameter not accepted")
+    try:
+        return outbox_service.resolve_cursor(
+            after_seq=after_seq,
+            last_event_id=request.headers.get("last-event-id") if request else None,
+            since=since)
+    except outbox_service.OutboxValidationError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
 @app.get("/events/stream")
 async def events_stream(
     request: Request,
-    since: int | None = Query(default=None),
+    since: str | None = Query(default=None),
+    after_seq: str | None = Query(default=None),
+    tenant_id: str | None = Query(default=None),
     tasks: str | None = Query(default=None),
     auth=Depends(require_api_key),
 ):
@@ -3675,6 +3692,7 @@ async def events_stream(
     """
     if auth.get("agent_id") is not None:
         raise HTTPException(status_code=401, detail="tenant credential required")
+    cursor = _resolve_event_cursor(request, after_seq, since, tenant_id)
     tenant_id = auth["tenant_id"]
     task_filter = events_service.parse_tasks_param(tasks)
     # Legacy issue 4: the design's normative value is 400 (not the 404
@@ -3686,19 +3704,18 @@ async def events_stream(
             if t is None or t["tenant_id"] != tenant_id:
                 raise HTTPException(status_code=400, detail=f"unknown task {tid}")
     return StreamingResponse(
-        events_service.stream_response_body(tenant_id, since, task_filter),
+        events_service.stream_response_body(tenant_id, cursor, task_filter),
         media_type="text/event-stream",
-        headers={
-            "Cache-Control": "no-cache",
-            "Connection": "keep-alive",
-            "X-Accel-Buffering": "no",
-        },
+        headers=dict(outbox_service.SSE_HEADERS),
     )
 
 
 @app.get("/events")
 def events_catchup(
-    since: int | None = Query(default=None),
+    request: Request,
+    since: str | None = Query(default=None),
+    after_seq: str | None = Query(default=None),
+    tenant_id: str | None = Query(default=None),
     tasks: str | None = Query(default=None),
     limit: int = Query(default=100, ge=1, le=500),
     auth=Depends(require_api_key),
@@ -3730,6 +3747,7 @@ def events_catchup(
     same outbox rows, filtered to those tasks. The tenant-credential path
     is unchanged (no `tasks` = whole tenant). GET /events/stream still
     rejects agent credentials with 401."""
+    cursor = _resolve_event_cursor(request, after_seq, since, tenant_id)
     tenant_id = auth["tenant_id"]
     task_filter = events_service.parse_tasks_param(tasks)
     agent_id = auth.get("agent_id")
@@ -3753,27 +3771,32 @@ def events_catchup(
             if t is None or t["tenant_id"] != tenant_id:
                 raise HTTPException(status_code=400, detail=f"unknown task {tid}")
     rows = db.list_hub_events_after(
-        since or 0, tenant_id=tenant_id, tasks=task_filter, limit=limit + 1
+        cursor or 0, tenant_id=tenant_id, tasks=task_filter, limit=limit + 1
     )
     has_more = len(rows) > limit
     rows = rows[:limit]
-    out_events = [
-        {
+    out_events = []
+    for r in rows:
+        envelope = mcp_policy.clean_surrogates_deep(
+            loads_stored_json(r["envelope_json"],
+                {"_unparseable_envelope": True}))
+        # #ppdhtn: unknown schema_version skipped+warned, latest_seq
+        # below still advances past it (rows[-1], pre-filter).
+        if events_service._skip_unknown_version(envelope, r["tenant_seq"]):
+            continue
+        out_events.append({
             "event_type": r["event_type"],
             "seq": r["tenant_seq"],
-            "envelope": mcp_policy.clean_surrogates_deep(
-                loads_stored_json(r["envelope_json"],
-                    {"_unparseable_envelope": True})),
-        }
-        for r in rows
-    ]
-    latest_seq = rows[-1]["tenant_seq"] if rows else (since or 0)
-    resync = db.hub_event_seq_is_outside_retention(tenant_id, since or 0)
+            "envelope": envelope,
+        })
+    latest_seq = rows[-1]["tenant_seq"] if rows else (cursor or 0)
+    resync = db.hub_event_seq_is_outside_retention(tenant_id, cursor or 0)
     return {
         "events": out_events,
         "latest_seq": latest_seq,
         "has_more": has_more,
         "resync": resync,
+        "resync_required": resync,
     }
 
 
