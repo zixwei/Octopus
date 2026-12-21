@@ -129,6 +129,11 @@ class SecurityHeadersMiddleware:
                 + _FALLBACK_HEADERS,
             })
             await send({"type": "http.response.body", "body": body})
+            # Re-raise after answering: ServerErrorMiddleware sees
+            # the response already started (no double-send), the
+            # server still logs the crash, and TestClient's
+            # raise_server_exceptions contract is preserved.
+            raise
 
 
 class _ResponseReplaced(Exception):
