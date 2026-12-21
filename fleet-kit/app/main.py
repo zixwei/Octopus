@@ -346,6 +346,7 @@ from app import audit_page as audit_page_service
 from app import nexus_proof as nexus_service
 from app import shared_files as shared_file_service
 from app import secret_vault as vault_service
+from app import oauth_hub as oauth_service
 from app import search as search_service
 from app import memory_store as memory_service
 from app import cost_ledger as cost_service
@@ -447,11 +448,30 @@ class _EmergencyStopMiddleware:
     async def __call__(self, scope, receive, send):
         method = (scope.get("method") or "").upper()
         path = (scope.get("path") or "/").rstrip("/") or "/"
+        if (scope.get("type") == "http" and method == "GET"
+                and path.startswith("/oauth/")
+                and path.endswith("/callback")
+                and mcp_policy.emergency_stop_active()):
+            # Callback mints a binding; deny before the handler so
+            # the one-time state is not consumed. Disconnect
+            # (DELETE binding) stays available for response.
+            response = JSONResponse(
+                {"detail": "emergency_stop",
+                 "error": "policy_denied", "tier": mcp_policy.DENY,
+                 "reason": "emergency_stop"},
+                status_code=403,
+                headers={"Cache-Control": "no-store",
+                         "Referrer-Policy": "no-referrer"})
+            await response(scope, receive, send)
+            return
         if (scope.get("type") == "http"
                 and method not in ("GET", "HEAD", "OPTIONS")
                 and path != "/mcp"
                 and mcp_policy.emergency_stop_active()):
-            if (method, path) in _EMERGENCY_STOP_CREDENTIAL_MINTS:
+            if (method, path) in _EMERGENCY_STOP_CREDENTIAL_MINTS or (
+                    method == "POST" and path.startswith("/oauth/")
+                    and path.rsplit("/", 1)[-1] in (
+                        "start", "paste-token", "refresh")):
                 response = JSONResponse(
                     {"detail": "emergency_stop",
                      "error": "policy_denied", "tier": mcp_policy.DENY,
@@ -608,10 +628,56 @@ class _TenantIsolationMiddleware:
                 return
         await self.app(scope, receive, send)
 
+class _OAuthHeadersMiddleware:
+    """P3 (#b3lnso) B-HEADERS: oauth no-store/no-referrer converge
+    at one outermost layer. Every /oauth response -- handler,
+    middleware refusal (emergency stop, tenant isolation, CSRF,
+    kill switch), 404, or unhandled 500 -- carries both heads, so
+    no error branch can leak them by constructing its own response
+    below this layer. Non-oauth paths are untouched."""
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        path = scope.get("path") or ""
+        if scope.get("type") != "http" or not (
+                path == "/oauth" or path.startswith("/oauth/")):
+            await self.app(scope, receive, send)
+            return
+        started = False
+
+        async def send_with_heads(message):
+            nonlocal started
+            if message.get("type") == "http.response.start":
+                started = True
+                headers = [
+                    (k, v) for k, v in message.get("headers") or []
+                    if k.lower() not in (b"cache-control",
+                                         b"referrer-policy")]
+                headers.append((b"cache-control", b"no-store"))
+                headers.append((b"referrer-policy", b"no-referrer"))
+                message = {**message, "headers": headers}
+            await send(message)
+
+        try:
+            await self.app(scope, receive, send_with_heads)
+        except Exception:
+            if started:
+                raise
+            response = JSONResponse(
+                {"detail": "internal_error"}, status_code=500,
+                headers={"Cache-Control": "no-store",
+                         "Referrer-Policy": "no-referrer"})
+            await response(scope, receive, send)
+
+
 # Middleware order (Starlette: last added = outermost), outer -> inner:
-# _TenantIsolationMiddleware (tenant_id query 400 + kill switch 503,
-# before any session touch) -> _SessionCsrfMiddleware (cookie single
-# parse + CSRF triple) -> _EmergencyStopMiddleware -> gzip -> router.
+# _OAuthHeadersMiddleware (oauth heads on every /oauth response,
+# incl. refusals/500 below) -> _TenantIsolationMiddleware
+# (tenant_id query 400 + kill switch 503, before any session
+# touch) -> _SessionCsrfMiddleware (cookie single parse + CSRF
+# triple) -> _EmergencyStopMiddleware -> gzip -> router.
 # #381 B-MERGE: both middlewares retained, order pinned by tests
 # (kill switch closes session writes 503, ?tenant_id= with session
 # cookie 400).
@@ -652,6 +718,7 @@ async def _csp_report(request: Request):
     return JSONResponse(payload, status_code=status)
 
 
+app.add_middleware(_OAuthHeadersMiddleware)
 from app.routers import adapters as _adapters_router
 from app.routers import costs as _costs_router
 from app.routers import dispatch_score as _dispatch_score_router
@@ -917,6 +984,12 @@ async def audited_http_exception_handler(request: Request, exc: StarletteHTTPExc
     # F6r-residual: a detail echoing caller text must never 500 the
     # render on a lone surrogate.
     exc.detail = mcp_policy.clean_surrogates_deep(exc.detail)
+    if request.url.path.startswith("/oauth/"):
+        # Every OAuth error branch (incl. auth-layer refusals)
+        # carries no-store + no-referrer.
+        exc.headers = {**(exc.headers or {}),
+                       "Cache-Control": "no-store",
+                       "Referrer-Policy": "no-referrer"}
     return await http_exception_handler(request, exc)
 
 
@@ -943,10 +1016,14 @@ async def validation_exception_handler(request: Request,
     # (string_unicode) and the default handler echoes the raw input,
     # so rendering the 422 itself 500d. Degrade the echoed input
     # (surrogates -> U+FFFD, non-finite floats -> text).
+    headers = ({"Cache-Control": "no-store",
+                "Referrer-Policy": "no-referrer"}
+               if request.url.path.startswith("/oauth/") else None)
     return JSONResponse(
         status_code=422,
         content={"detail": mcp_policy.clean_surrogates_deep(
             _json_safe(jsonable_encoder(exc.errors())))},
+        headers=headers,
     )
 
 
@@ -1544,6 +1621,125 @@ def rotate_secrets(auth=Depends(require_tenant_auth)):
                   "failed": result["failed"],
                   "principal": audit.principal(auth)})
     return result
+
+
+
+_OAUTH_NO_STORE = {"Cache-Control": "no-store",
+                   "Referrer-Policy": "no-referrer"}
+
+
+def _oauth_http(exc):
+    return HTTPException(status_code=exc.status, detail=exc.code,
+                         headers=_OAUTH_NO_STORE)
+
+
+def _oauth_audit_hook(action, principal=None):
+    def hook(tenant_id, provider, account):
+        detail = {"account": account}
+        if principal is not None:
+            detail["principal"] = principal
+        audit.record(tenant_id, action, provider, detail)
+    return hook
+
+
+class OAuthStartIn(BaseModel):
+    redirect_uri: object = None
+
+
+class OAuthPasteIn(BaseModel):
+    account: object = None
+    token: object = None
+
+
+@app.post("/oauth/{provider}/start")
+def oauth_start(provider: str, body: OAuthStartIn,
+                auth=Depends(require_tenant_auth)):
+    try:
+        # Audit-before-commit inside start(): an audit failure is
+        # 503 oauth_audit_failed with no state row minted.
+        url, session = oauth_service.start(
+            auth["tenant_id"], provider, body.redirect_uri,
+            audit_hook=_oauth_audit_hook(
+                "oauth.start", audit.principal(auth)))
+    except oauth_service.OAuthError as exc:
+        raise _oauth_http(exc)
+    resp = JSONResponse({"authorize_url": url},
+                        headers=_OAUTH_NO_STORE)
+    resp.set_cookie(oauth_service.SESSION_COOKIE, session,
+                    max_age=oauth_service.STATE_TTL_SECONDS,
+                    httponly=True, samesite="lax", path="/oauth/")
+    return resp
+
+
+@app.get("/oauth/{provider}/callback")
+def oauth_callback(provider: str, request: Request,
+                   code: str = "", state: str = ""):
+    # Query carries code/state: never logged, never echoed. Errors
+    # return fixed codes with the same no-store/no-referrer heads.
+    try:
+        result = oauth_service.callback(
+            provider, code, state,
+            request.cookies.get(oauth_service.SESSION_COOKIE, ""),
+            oauth_service.admin_still_valid,
+            audit_hook=_oauth_audit_hook("oauth.bind"))
+    except oauth_service.OAuthError as exc:
+        return JSONResponse({"detail": exc.code},
+                            status_code=exc.status,
+                            headers=_OAUTH_NO_STORE)
+    resp = JSONResponse({"bound": True, "provider": provider,
+                         "account": result["account"]},
+                        headers=_OAUTH_NO_STORE)
+    resp.delete_cookie(oauth_service.SESSION_COOKIE, path="/oauth/")
+    return resp
+
+
+@app.get("/oauth/bindings")
+def oauth_bindings(auth=Depends(require_tenant_auth)):
+    return JSONResponse(
+        {"bindings": oauth_service.list_bindings(auth["tenant_id"])},
+        headers=_OAUTH_NO_STORE)
+
+
+@app.post("/oauth/{provider}/paste-token")
+def oauth_paste(provider: str, body: OAuthPasteIn,
+                auth=Depends(require_tenant_auth)):
+    try:
+        result = oauth_service.paste_token(
+            auth["tenant_id"], provider,
+            body.account if isinstance(body.account, str) else "",
+            body.token if isinstance(body.token, str) else "",
+            audit_hook=_oauth_audit_hook(
+                "oauth.paste_bind", audit.principal(auth)))
+    except oauth_service.OAuthError as exc:
+        raise _oauth_http(exc)
+    return JSONResponse(result, headers=_OAUTH_NO_STORE)
+
+
+@app.post("/oauth/{provider}/refresh")
+def oauth_refresh(provider: str, body: OAuthPasteIn,
+                  auth=Depends(require_tenant_auth)):
+    try:
+        result = oauth_service.refresh(
+            auth["tenant_id"], provider,
+            body.account if isinstance(body.account, str) else "",
+            audit_hook=_oauth_audit_hook(
+                "oauth.refresh", audit.principal(auth)))
+    except oauth_service.OAuthError as exc:
+        raise _oauth_http(exc)
+    return JSONResponse(result, headers=_OAUTH_NO_STORE)
+
+
+@app.delete("/oauth/{provider}/binding")
+def oauth_disconnect(provider: str, account: str = "",
+                     auth=Depends(require_tenant_auth)):
+    try:
+        result = oauth_service.disconnect(
+            auth["tenant_id"], provider, account,
+            audit_hook=_oauth_audit_hook(
+                "oauth.unbind", audit.principal(auth)))
+    except oauth_service.OAuthError as exc:
+        raise _oauth_http(exc)
+    return JSONResponse(result, headers=_OAUTH_NO_STORE)
 
 
 @app.delete("/secrets/{name}")
