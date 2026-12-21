@@ -724,9 +724,10 @@ class ApiClient {
 
   /// 类型化接口: 任务、消息、产出物。
   Future<List<TaskItem>> listTasks({String? groupId}) async {
+    // Explicit page size: never rely on the server default (B3).
     final String path = (groupId != null && groupId.isNotEmpty)
-        ? '/tasks?group_id=${Uri.encodeQueryComponent(groupId)}'
-        : '/tasks';
+        ? '/tasks?limit=200&group_id=${Uri.encodeQueryComponent(groupId)}'
+        : '/tasks?limit=200';
     final List<dynamic> data = await getList(path);
     return data
         .map((dynamic item) => TaskItem.fromJson(asJsonMap(item)))
@@ -1398,9 +1399,11 @@ class ApiClient {
   }) async {
     final Map<String, dynamic> data = await get(
       '/group-chats/${_enc(chatId)}/timeline',
-      queryParameters: limit == null
-          ? null
-          : <String, dynamic>{'limit': limit.clamp(1, 500)},
+      // Explicit limit (default 50): truncation stays visible via
+      // the contract fields instead of silent server defaults (B3).
+      queryParameters: <String, dynamic>{
+        'limit': (limit ?? 50).clamp(1, 500),
+      },
     );
     final dynamic entries = data['entries'];
     if (entries is! List) return <GroupTimelineEntry>[];

@@ -1072,8 +1072,15 @@ async def sqlite_operational_handler(request: Request,
 
 @app.get("/health")
 async def health():
+    # Additive deploy identity: rolling deploy injects the main sha;
+    # absent (local dev) reports unknown, never another env value.
     return {"status": "ok", "service": "agent-fleet-hub",
-            "version": "1.0.0-fleet-kit", "db_pool": db.pool_stats()}
+            "version": "1.0.0-fleet-kit",
+            "commit": (os.environ.get("OCTOPUS_COMMIT")
+                       if re.fullmatch(r"[0-9a-f]{40}",
+                                       os.environ.get("OCTOPUS_COMMIT") or "")
+                       else "unknown"),
+            "db_pool": db.pool_stats()}
 
 
 # --- P2 (#q4hrx1) browser sessions -------------------------------------
@@ -3224,6 +3231,7 @@ def _with_participants_batch(tasks: list) -> list:
             out.append(t)
             continue
         item = dict(t)
+        item.pop("_cursor", None)
         ids_set = parties.get(t.get("task_id"), set()) | {
             t.get("agent_id"), t.get("created_by_agent_id")}
         item["participant_agent_ids"] = sorted(i for i in ids_set if i)
@@ -3246,7 +3254,8 @@ def _assert_direct_console_send(task: dict, recipient_id: str) -> None:
 def list_tasks(
     group_id: str | None = None,
     project_id: str | None = None,
-    limit: int = 200,
+    limit: int = Query(default=200, ge=1, le=500),
+    before_task_id: str | None = None,
     auth=Depends(require_api_key),
 ):
     # #qela9z: tenant key sees its whole tenant; an agent credential
@@ -3258,12 +3267,35 @@ def list_tasks(
             raise HTTPException(status_code=404, detail="project not found")
         if auth["agent_id"] not in proj["member_agent_ids"]:
             raise HTTPException(status_code=403, detail="not a member of this project")
-    tasks = orchestration.list_tasks(
-        auth["tenant_id"], group_id=group_id,
-        participant_agent_id=auth.get("agent_id"),
-        project_id=clean_pid, limit=limit,
-    )
-    return _with_participants_batch(tasks)
+    try:
+        tasks = orchestration.list_tasks(
+            auth["tenant_id"], group_id=group_id,
+            participant_agent_id=auth.get("agent_id"),
+            project_id=clean_pid, limit=limit,
+            before_task_id=before_task_id, with_cursor=True,
+        )
+        total = orchestration.count_tasks_filtered(
+            auth["tenant_id"], group_id=group_id,
+            participant_agent_id=auth.get("agent_id"), project_id=clean_pid)
+        remaining = orchestration.count_tasks_filtered(
+            auth["tenant_id"], group_id=group_id,
+            participant_agent_id=auth.get("agent_id"), project_id=clean_pid,
+            before_task_id=before_task_id)
+    except ValueError:
+        raise HTTPException(status_code=422, detail="invalid cursor")
+    has_more = remaining > len(tasks)
+    next_cursor = tasks[0].get("_cursor", "") if has_more and tasks else ""
+    for t in tasks:
+        t.pop("_cursor", None)
+    # Pagination contract in headers: body shape unchanged (bare list),
+    # truncation is visible instead of silent.
+    return JSONResponse(
+        content=jsonable_encoder(_with_participants_batch(tasks)),
+        headers={
+            "X-Total-Count": str(total),
+            "X-Has-More": "true" if has_more else "false",
+            "X-Next-Cursor": next_cursor,
+        })
 
 
 @app.get("/tasks/counts")
@@ -3411,8 +3443,47 @@ def _strip_audit_chain_fields(rows):
             for row in rows]
 
 
+
+def _timeline_entry_key(e):
+    """Merged-order key: (unparseable-last, at, ledger-before-heartbeat,
+    source seq). Unique per entry; cursor carries it so a heartbeat
+    page head is never a dead null cursor (B5')."""
+    at = e.get("at")
+    ts = timeline_service._parse_ts(at)
+    is_hb = e.get("category") == "heartbeat"
+    seq = (e.get("detail") or {}).get("heartbeat_seq") if is_hb else e.get("seq")
+    return (1 if ts is None else 0, ts.timestamp() if ts else 0.0,
+            1 if is_hb else 0, seq if isinstance(seq, int) else 0)
+
+
+def _encode_timeline_cursor(e):
+    import base64 as _b64
+    import json as _json
+    raw = _json.dumps([e.get("at"),
+                       1 if e.get("category") == "heartbeat" else 0,
+                       _timeline_entry_key(e)[3]],
+                      separators=(",", ":")).encode()
+    return "v1." + _b64.urlsafe_b64encode(raw).decode().rstrip("=")
+
+
+def _decode_timeline_cursor(cursor):
+    import base64 as _b64
+    import json as _json
+    try:
+        raw = _b64.urlsafe_b64decode(cursor[3:] + "=" * (-len(cursor[3:]) % 4))
+        at, kind, seq = _json.loads(raw)
+        if kind not in (0, 1) or not isinstance(seq, int) \
+                or not -(2**63) <= seq < 2**63 \
+                or not (at is None or isinstance(at, str)):
+            raise ValueError
+    except Exception:
+        raise HTTPException(status_code=422, detail="invalid cursor") from None
+    ts = timeline_service._parse_ts(at)
+    return (1 if ts is None else 0, ts.timestamp() if ts else 0.0, kind, seq)
+
+
 def _timeline_payload(tenant_id, task_id, fleet_task_obj=None,
-                      agent_id=None):
+                      agent_id=None, limit=200, before_seq=None):
     """Merge ledger + deliveries + fleet lease/attempts + heartbeat
     (current row and append-only history) + audit + cost for one task
     (Buildathon #b9f7g0). A hub task linked to a fleet task picks up
@@ -3423,18 +3494,20 @@ def _timeline_payload(tenant_id, task_id, fleet_task_obj=None,
     target alone exposed hidden material rows to a colliding fleet
     task id and global seq bracket-counted hidden events (B1-R5)."""
     board = fleet_service.read_board(tenant_id)
-    links = db.list_fleet_task_links(tenant_id)  # fleet_id -> hub_id
+    # Only this task's link row, not the tenant's whole link table.
     fleet_task = None
     fleet_id = None
     if fleet_task_obj is not None:
         fleet_id = fleet_task_obj.id
+        hub_id = db.get_fleet_task_link_for_fleet(tenant_id, fleet_id)
+        links = {fleet_id: hub_id} if hub_id else {}
         fleet_task = fleet_service.task_view(fleet_task_obj, links)
     else:
-        for fid, hid in links.items():
-            if hid == task_id and fid in board.tasks:
-                fleet_id = fid
-                fleet_task = fleet_service.task_view(board.tasks[fid], links)
-                break
+        fid = db.get_fleet_task_link_for_hub(tenant_id, task_id)
+        if fid and fid in board.tasks:
+            fleet_id = fid
+            fleet_task = fleet_service.task_view(
+                board.tasks[fid], {fid: task_id})
     heartbeat = None
     holder = (fleet_task or {}).get("holder")
     if holder:
@@ -3461,7 +3534,7 @@ def _timeline_payload(tenant_id, task_id, fleet_task_obj=None,
     cost_rows = {}
     for target in targets:
         for row in db.list_cost_entries(tenant_id, task_id=target,
-                                        limit=None):
+                                        limit=None):  # B6 aggregate full
             cost_rows[row["entry_id"]] = row
     # Heartbeat history rows are keyed by the fleet task id (the beat's
     # attempt); gather under both ids like the ledger rows above.
@@ -3472,7 +3545,7 @@ def _timeline_payload(tenant_id, task_id, fleet_task_obj=None,
     audit_sorted = sorted(audit_rows.values(), key=lambda r: r["seq"])
     if agent_id is not None:
         audit_sorted = _strip_audit_chain_fields(audit_sorted)
-    return timeline_service.build_timeline(
+    payload = timeline_service.build_timeline(
         task_id=task_id,
         ledger=sorted(ledger_rows.values(), key=lambda r: r["seq"]),
         deliveries=list(delivery_rows.values()),
@@ -3484,10 +3557,40 @@ def _timeline_payload(tenant_id, task_id, fleet_task_obj=None,
         cost_entries=list(cost_rows.values()),
         agent_view=agent_id is not None,
     )
+    entries = payload.get("entries") or []
+    total = len(entries)
+    if before_seq is not None:
+        if isinstance(before_seq, str) and before_seq.startswith("v1."):
+            key = _decode_timeline_cursor(before_seq)
+            entries = [e for e in entries if _timeline_entry_key(e) < key]
+        else:  # legacy bare seq, exact match
+            try:
+                legacy = int(before_seq)
+            except (TypeError, ValueError):
+                raise HTTPException(status_code=422,
+                                    detail="invalid cursor") from None
+            if not -(2**63) <= legacy < 2**63:
+                raise HTTPException(status_code=422, detail="invalid cursor")
+            idx = next((i for i, e in enumerate(entries)
+                        if e.get("seq") == legacy), None)
+            if idx is None:
+                raise HTTPException(status_code=422, detail="invalid cursor")
+            entries = entries[:idx]
+    remaining = len(entries)
+    payload["entries"] = entries[-limit:] if remaining > limit else entries
+    payload["total"] = total
+    payload["has_more"] = remaining > len(payload["entries"])
+    payload["next_cursor"] = (
+        _encode_timeline_cursor(payload["entries"][0])
+        if payload["has_more"] and payload["entries"] else None)
+    return payload
 
 
 @app.get("/tasks/{task_id}/timeline")
-def task_timeline(task_id: str, auth=Depends(require_api_key)):
+def task_timeline(task_id: str,
+                  limit: int = Query(default=200, ge=1, le=500),
+                  before_seq: str | None = Query(default=None),
+                  auth=Depends(require_api_key)):
     """Dispatch timeline for a hub task (ledger chain + ACK + fleet
     lease/attempts + heartbeat + audit/cost summaries). Same
     visibility as GET /tasks/{id}/ledger."""
@@ -3496,11 +3599,15 @@ def task_timeline(task_id: str, auth=Depends(require_api_key)):
     if agent_id is not None and not _is_task_participant(task, agent_id):
         raise HTTPException(status_code=404, detail="task not found")
     return _timeline_payload(auth["tenant_id"], task_id,
-                             agent_id=agent_id)
+                             agent_id=agent_id, limit=limit,
+                             before_seq=before_seq)
 
 
 @app.get("/fleet/tasks/{task_id}/timeline")
-def fleet_task_timeline(task_id: str, auth=Depends(require_api_key)):
+def fleet_task_timeline(task_id: str,
+                        limit: int = Query(default=200, ge=1, le=500),
+                        before_seq: str | None = Query(default=None),
+                        auth=Depends(require_api_key)):
     """Dispatch timeline for a P0 fleet task. Same visibility as
     GET /fleet/tasks/{id}/ledger."""
     board = fleet_service.read_board(auth["tenant_id"])
@@ -3515,7 +3622,8 @@ def fleet_task_timeline(task_id: str, auth=Depends(require_api_key)):
         if role not in parties:
             raise HTTPException(status_code=404, detail="task not found")
     return _timeline_payload(auth["tenant_id"], task_id, fleet_task_obj=t,
-                             agent_id=agent_id)
+                             agent_id=agent_id, limit=limit,
+                             before_seq=before_seq)
 
 
 def _audit_page_payload(auth, task_id, fleet_task_obj=None):
@@ -3669,15 +3777,29 @@ def register_nexus_proof(body: dict, auth=Depends(require_agent_auth)):
 @app.get("/deliveries/mine")
 def my_deliveries(status: str | None = None,
                   limit: int = Query(default=200, ge=1, le=500),
-                  before_cursor: int | None = Query(default=None, ge=0),
+                  before_cursor: int | None = Query(default=None, ge=0, le=9223372036854775807),
                   auth=Depends(require_agent_auth)):
     """Newest first; page older with before_cursor=<last cursor>.
-    Each row carries send_state (room-ops three-state)."""
-    return [room_ops_service.with_send_state(row)
+    Each row carries send_state (room-ops three-state). Pagination
+    contract rides in headers (body stays a bare list)."""
+    rows = [room_ops_service.with_send_state(row)
             for row in db.list_deliveries(auth["tenant_id"],
                                           recipient_agent_id=auth["agent_id"],
                                           status=status, limit=limit,
                                           before_cursor=before_cursor)]
+    total = db.count_deliveries_filtered(
+        auth["tenant_id"], recipient_agent_id=auth["agent_id"], status=status)
+    remaining = db.count_deliveries_filtered(
+        auth["tenant_id"], recipient_agent_id=auth["agent_id"], status=status,
+        before_cursor=before_cursor)
+    has_more = remaining > len(rows)
+    return JSONResponse(
+        content=jsonable_encoder(rows),
+        headers={
+            "X-Total-Count": str(total),
+            "X-Has-More": "true" if has_more else "false",
+            "X-Next-Cursor": str(rows[-1]["cursor"]) if has_more and rows else "",
+        })
 
 
 def _watch_batch(events, batched):
@@ -3707,7 +3829,7 @@ def _watch_batch(events, batched):
 @app.get("/deliveries/watch")
 async def watch_deliveries(
     wait: float = Query(default=25, ge=0, le=3600),
-    since: int = Query(default=0, ge=0),
+    since: int = Query(default=0, ge=0, le=9223372036854775807),
     limit: int = Query(default=50, ge=1, le=200),
     auth=Depends(require_agent_auth),
 ):
@@ -4561,7 +4683,9 @@ def send_message(task_id: str, body: MessageIn, auth=Depends(require_task_auth))
 
 
 @app.get("/tasks/{task_id}/messages")
-def list_messages(task_id: str, auth=Depends(require_api_key)):
+def list_messages(task_id: str,
+                  since: int | None = Query(default=None, ge=0, le=9223372036854775807),
+                  auth=Depends(require_api_key)):
     task = _get_task_for_tenant(task_id, auth["tenant_id"])
     messages = bus.list_for_task(task_id)
     # Participant check (#99 review): a tenant key reads its whole
@@ -4569,12 +4693,26 @@ def list_messages(task_id: str, auth=Depends(require_api_key)):
     # part in -- assignee, creator, or sender/recipient of one of its
     # messages. Any other agent in the tenant gets 403 and no text.
     agent_id = auth.get("agent_id")
+    # Participant check runs on the UNFILTERED set: since filtering
+    # must never change the 403 semantics.
     if agent_id is not None and not _is_task_participant(task, agent_id, messages):
         raise HTTPException(
             status_code=403,
             detail="agent is not a participant of this task",
         )
-    return messages
+    if since is None:
+        return messages  # old-client shape unchanged (bare list)
+    fresh = sorted(
+        (m for m in messages if int(m.get("seq") or 0) > since),
+        key=lambda m: int(m.get("seq") or 0))  # B8: seq order, not created_at
+    return {
+        "messages": fresh,
+        "total": len(messages),
+        "has_more": False,
+        # M3: cursor never moves backwards when since > max.
+        "next_cursor": max([since] + [int(m.get("seq") or 0)
+                                      for m in messages]),
+    }
 
 
 class ReceiptIn(BaseModel):
@@ -5240,6 +5378,8 @@ def _group_call(fn, *args, **kwargs):
             status_code=403, detail="budget_exceeded",
             headers={"X-Trace-Id": e.trace_id or ""},
         )
+    except group_chat_service.GroupChatInvalidCursor:
+        raise HTTPException(status_code=422, detail="invalid cursor")
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
 
@@ -5400,10 +5540,11 @@ def group_chat_timeline(
         default=group_chat_service.TIMELINE_DEFAULT_LIMIT, ge=1,
         le=group_chat_service.TIMELINE_MAX_LIMIT,
     ),
+    before_entry_id: str | None = None,
     auth=Depends(require_api_key),
 ):
     return _group_call(group_chat_service.timeline, auth["tenant_id"], chat_id, limit,
-                       auth.get("agent_id"))
+                       auth.get("agent_id"), before_entry_id)
 
 
 @app.get("/group-chats/{chat_id}/files")
@@ -7071,7 +7212,7 @@ def fleet_execute_action(card_id: str, body: FleetExecuteIn, auth=Depends(requir
 
 @app.get("/fleet/wakes")
 def fleet_wakes(
-    since: int | None = Query(default=None, ge=0),
+    since: int | None = Query(default=None, ge=0, le=9223372036854775807),
     limit: int = Query(default=100, ge=1, le=500),
     auth=Depends(require_api_key),
 ):

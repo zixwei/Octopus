@@ -1,3 +1,4 @@
+import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:octopus/core/config.dart';
 import 'package:octopus/core/event_stream.dart';
@@ -31,6 +32,10 @@ void main() {
         EventStreamFallback.defaultPollInterval,
         const Duration(seconds: 30),
       );
+      expect(
+        EventStreamFallback.defaultVisiblePollInterval,
+        const Duration(seconds: 5),
+      );
     });
 
     test('非正时长构造即 assert, 防轮询风暴', () {
@@ -55,6 +60,7 @@ void main() {
         onPollingChanged: onPollingChanged,
         fallbackAfter: const Duration(milliseconds: 150),
         pollInterval: const Duration(milliseconds: 50),
+        visiblePollInterval: const Duration(milliseconds: 50),
       );
     }
 
@@ -197,5 +203,78 @@ void main() {
       expect(changes, <bool>[true, false, true]);
       fb.dispose();
     });
+  });
+
+  group('B6 SSE x 可见性四状态机', () {
+    test('断开+可见 5s, 断开+不可见 30s, 恢复可见立即刷新', () async {
+      int polls = 0;
+      final EventStreamFallback fb = EventStreamFallback(
+        onPoll: () => polls++,
+        fallbackAfter: const Duration(milliseconds: 20),
+        pollInterval: const Duration(milliseconds: 300),
+        visiblePollInterval: const Duration(milliseconds: 40),
+      );
+      // 连通+可见: 不轮询。
+      fb.onStatus(EventStreamStatus.connected);
+      await Future<void>.delayed(const Duration(milliseconds: 80));
+      expect(fb.polling, isFalse);
+      // 断开+可见: 进入轮询, 间隔为可见间隔。
+      fb.onStatus(EventStreamStatus.disconnected);
+      await waitUntil(() => fb.polling);
+      expect(fb.currentPollInterval, const Duration(milliseconds: 40));
+      // 转不可见: 间隔切 30s 档 (此处等比 300ms)。
+      fb.onVisibilityChanged(false);
+      expect(fb.currentPollInterval, const Duration(milliseconds: 300));
+      final int before = polls;
+      // 恢复可见: 立即刷新一次。
+      fb.onVisibilityChanged(true);
+      expect(polls, before + 1);
+      expect(fb.currentPollInterval, const Duration(milliseconds: 40));
+      // 重连: 停轮询。
+      fb.onStatus(EventStreamStatus.connected);
+      expect(fb.polling, isFalse);
+      fb.dispose();
+    });
+    test('B9 waiting window visible refresh; no-binding construct', () async {
+      int polls = 0;
+      final EventStreamFallback fb = EventStreamFallback(
+        onPoll: () => polls++,
+        fallbackAfter: const Duration(milliseconds: 500),
+        pollInterval: const Duration(milliseconds: 300),
+        visiblePollInterval: const Duration(milliseconds: 40),
+      );
+      fb.onVisibilityChanged(false);
+      fb.onStatus(EventStreamStatus.disconnected);
+      expect(fb.polling, isFalse);
+      fb.onVisibilityChanged(true);
+      expect(polls, 1);
+      fb.onVisibilityChanged(false);
+      fb.onFocusChanged(true);
+      expect(polls, 2);
+      fb.dispose();
+      fb.dispose();
+    });
+    testWidgets('M5 FocusManager wiring refreshes on focus gain',
+        (WidgetTester tester) async {
+      int polls = 0;
+      final EventStreamFallback fb = EventStreamFallback(
+        onPoll: () => polls++,
+        fallbackAfter: const Duration(milliseconds: 500),
+        pollInterval: const Duration(milliseconds: 300),
+        visiblePollInterval: const Duration(milliseconds: 40),
+      );
+      final FocusNode node = FocusNode();
+      await tester.pumpWidget(MaterialApp(
+        home: Focus(focusNode: node, child: const SizedBox()),
+      ));
+      fb.onVisibilityChanged(false);
+      fb.onStatus(EventStreamStatus.disconnected);
+      node.requestFocus();
+      await tester.pump();
+      expect(polls, greaterThanOrEqualTo(1));
+      fb.dispose();
+      node.dispose();
+    });
+
   });
 }

@@ -52,6 +52,7 @@ def _patch_services(monkeypatch, captured=None):
         participant_agent_id=None,
         project_id=None,
         limit=200,
+        before_task_id=None,
     ):
         if captured is not None:
             captured.append(limit)

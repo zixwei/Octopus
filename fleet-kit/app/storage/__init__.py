@@ -4,6 +4,7 @@ Thin SQLite layer. Every table write goes through here so the PostgreSQL
 adapter (planned, plan v0.2.6 §23) can replace this module without touching
 the other five modules. No ORM: plain SQL, one connection per call.
 """
+import base64
 import hashlib
 import json
 import math
@@ -3669,46 +3670,94 @@ def delete_task(task_id):
         return True
 
 
-def list_tasks(tenant_id=None, group_id=None, participant_agent_id=None, project_id=None, limit=200):
+def _encode_task_cursor(created_at, rowid):
+    raw = json.dumps([created_at, int(rowid)], separators=(",", ":")).encode()
+    return "v1." + base64.urlsafe_b64encode(raw).decode().rstrip("=")
+
+
+def _resolve_task_cursor(conn, tenant_id, cursor):
+    """Composite (created_at,rowid) cursor: carries its sort keys, so
+    deleting the cursor row cannot silently truncate paging (B3/B4).
+    Legacy bare task_id resolves tenant-scoped; unknown/garbage raises
+    ValueError (API maps to 422, truncation stays visible)."""
+    if isinstance(cursor, str) and cursor.startswith("v1."):
+        try:
+            raw = base64.urlsafe_b64decode(cursor[3:] + "=" * (-len(cursor[3:]) % 4))
+            created_at, rowid = json.loads(raw)
+            if not isinstance(created_at, str) or not isinstance(rowid, int) \
+                    or not -(2**63) <= rowid < 2**63:
+                raise ValueError
+            return created_at, rowid
+        except Exception:
+            raise ValueError("invalid cursor") from None
+    if tenant_id:
+        row = conn.execute(
+            "SELECT created_at, rowid FROM tasks WHERE task_id = ? AND tenant_id = ?",
+            (cursor, tenant_id)).fetchone()
+    else:
+        row = conn.execute(
+            "SELECT created_at, rowid FROM tasks WHERE task_id = ?",
+            (cursor,)).fetchone()
+    if row is None:
+        raise ValueError("invalid cursor")
+    return row["created_at"], row["rowid"]
+
+
+def _task_filter(tenant_id, group_id, participant_agent_id, project_id,
+                 before_task_id, conn):
+    conditions, params = [], []
+    if tenant_id:
+        conditions.append("tenant_id = ?"); params.append(tenant_id)
+    if group_id is not None:
+        conditions.append("group_id = ?"); params.append(group_id)
+    if project_id is not None:
+        conditions.append("project_id = ?"); params.append(project_id)
+    if participant_agent_id is not None:
+        conditions.append(_task_participant_clause("tasks"))
+        params.extend([participant_agent_id] * 6)
+    if before_task_id is not None:
+        created_at, rowid = _resolve_task_cursor(conn, tenant_id, before_task_id)
+        conditions.append("(created_at < ? OR (created_at = ? AND rowid < ?))")
+        params.extend([created_at, created_at, rowid])
+    where = f" WHERE {' AND '.join(conditions)}" if conditions else ""
+    return where, params
+
+
+def list_tasks(tenant_id=None, group_id=None, participant_agent_id=None, project_id=None, limit=200, before_task_id=None, with_cursor=False):
     with connect() as conn:
-        conditions = []
-        params = []
-        if tenant_id:
-            conditions.append("tenant_id = ?")
-            params.append(tenant_id)
-        if group_id is not None:
-            conditions.append("group_id = ?")
-            params.append(group_id)
-        if project_id is not None:
-            conditions.append("project_id = ?")
-            params.append(project_id)
-        if participant_agent_id is not None:
-            # #qela9z: an agent credential only sees tasks it takes part
-            # in -- assignee, creator, or sender/recipient of a message.
-            conditions.append(_task_participant_clause("tasks"))
-            params.extend([participant_agent_id] * 6)
-        where = f" WHERE {' AND '.join(conditions)}" if conditions else ""
+        where, params = _task_filter(tenant_id, group_id, participant_agent_id,
+                                     project_id, before_task_id, conn)
         if limit is None:
             rows = conn.execute(
-                f"SELECT * FROM tasks{where} ORDER BY created_at, rowid",
-                tuple(params),
-            ).fetchall()
+                f"SELECT *, rowid AS _rowid FROM tasks{where} ORDER BY created_at, rowid",
+                tuple(params)).fetchall()
         else:
-            # Most recent N, still returned oldest-first (client order).
             limit = max(1, min(int(limit), 1000))
             rows = conn.execute(
                 f"SELECT * FROM (SELECT *, rowid AS _rowid FROM tasks{where} "
                 "ORDER BY created_at DESC, rowid DESC LIMIT ?) "
                 "ORDER BY created_at, _rowid",
-                tuple(params) + (limit,),
-            ).fetchall()
+                tuple(params) + (limit,)).fetchall()
     out = []
     for r in rows:
         d = dict(r)
-        d.pop("_rowid", None)
+        rowid = d.pop("_rowid", None)
+        if with_cursor:
+            d["_cursor"] = _encode_task_cursor(d.get("created_at"), rowid)
         out.append(clean_surrogates_deep(d))
     return out
 
+
+def count_tasks_filtered(tenant_id=None, group_id=None,
+                         participant_agent_id=None, project_id=None,
+                         before_task_id=None):
+    """Total for GET /tasks contract; before cursor counts remaining."""
+    with connect() as conn:
+        where, params = _task_filter(tenant_id, group_id, participant_agent_id,
+                                     project_id, before_task_id, conn)
+        row = conn.execute(
+            f"SELECT COUNT(*) AS n FROM tasks{where}", tuple(params)).fetchone()
+    return int(row["n"])
 
 def count_active_tasks(tenant_id=None, participant_agent_id=None):
     """Badge count without shipping the task list (latency fix).
@@ -4753,6 +4802,18 @@ def get_delivery(tenant_id, delivery_id):
     return dict(row) if row else None
 
 
+_INT64_MIN, _INT64_MAX = -(2**63), 2**63 - 1
+
+
+def _int64_cursor(value):
+    """Cursor integers outside sqlite int64 raise ValueError (422),
+    never OverflowError 500 (B4')."""
+    value = int(value)
+    if not _INT64_MIN <= value <= _INT64_MAX:
+        raise ValueError("invalid cursor")
+    return value
+
+
 def list_deliveries(tenant_id, recipient_agent_id=None, status=None,
                     task_id=None, limit=200, before_cursor=None):
     """Newest first (2026-12-19: oldest-first hid new deliveries
@@ -4771,11 +4832,26 @@ def list_deliveries(tenant_id, recipient_agent_id=None, status=None,
         params.append(status)
     if before_cursor is not None:
         sql += " AND rowid < ?"
-        params.append(int(before_cursor))
+        params.append(_int64_cursor(before_cursor))
     sql += " ORDER BY rowid DESC LIMIT ?"
     params.append(max(1, min(int(limit), 500)))
     with connect() as conn:
         return [dict(r) for r in conn.execute(sql, params).fetchall()]
+
+
+def count_deliveries_filtered(tenant_id, recipient_agent_id=None,
+                              status=None, before_cursor=None):
+    """Total for the GET /deliveries/mine pagination contract."""
+    sql = "SELECT COUNT(*) AS n FROM deliveries WHERE tenant_id = ?"
+    params = [tenant_id]
+    if recipient_agent_id:
+        sql += " AND recipient_agent_id = ?"; params.append(recipient_agent_id)
+    if status:
+        sql += " AND status = ?"; params.append(status)
+    if before_cursor is not None:
+        sql += " AND rowid < ?"; params.append(_int64_cursor(before_cursor))
+    with connect() as conn:
+        return int(conn.execute(sql, params).fetchone()["n"])
 
 
 def prune_deliveries(acked_days=30, notice_days=30, undelivered_days=90):
@@ -5283,7 +5359,7 @@ def get_receipt(message_id):
 def list_messages(task_id):
     with connect() as conn:
         rows = conn.execute(
-            "SELECT * FROM messages WHERE task_id = ? ORDER BY created_at",
+            "SELECT rowid AS seq, * FROM messages WHERE task_id = ? ORDER BY created_at, rowid",
             (task_id,),
         ).fetchall()
         # Receipts in one query on the same connection: the old
@@ -6264,6 +6340,25 @@ def list_fleet_task_links(tenant_id):
             "SELECT * FROM fleet_task_links WHERE tenant_id = ?", (tenant_id,)
         ).fetchall()
         return {r["fleet_task_id"]: r["hub_task_id"] for r in rows}
+
+
+def get_fleet_task_link_for_hub(tenant_id, hub_task_id):
+    """One linked fleet id for a hub task (timeline: no full link scan)."""
+    with connect() as conn:
+        row = conn.execute(
+            "SELECT fleet_task_id FROM fleet_task_links "
+            "WHERE tenant_id = ? AND hub_task_id = ?",
+            (tenant_id, hub_task_id)).fetchone()
+    return row["fleet_task_id"] if row else None
+
+
+def get_fleet_task_link_for_fleet(tenant_id, fleet_task_id):
+    with connect() as conn:
+        row = conn.execute(
+            "SELECT hub_task_id FROM fleet_task_links "
+            "WHERE tenant_id = ? AND fleet_task_id = ?",
+            (tenant_id, fleet_task_id)).fetchone()
+    return row["hub_task_id"] if row else None
 
 
 def get_fleet_action_approval_by_card(tenant_id, card_id):

@@ -105,7 +105,7 @@ void main() {
         () async {
       final _RoutingAdapter adapter = _RoutingAdapter(
         <String, Object>{
-          '/tasks': <dynamic>[
+          '/tasks?limit=200': <dynamic>[
             <String, dynamic>{'task_id': '1', 'status': 'submitted'},
             <String, dynamic>{'task_id': '2', 'status': 'working'},
             <String, dynamic>{
@@ -120,11 +120,11 @@ void main() {
       );
       final ApiClient client = _client(adapter);
       expect(await client.activeTaskCount(), 2);
-      expect(adapter.paths, <String>['/tasks/counts', '/tasks']);
+      expect(adapter.paths, <String>['/tasks/counts', '/tasks?limit=200']);
       client.invalidateGetCache();
       expect(await client.activeTaskCount(), 2);
       // No second probe of the missing endpoint.
-      expect(adapter.paths, <String>['/tasks/counts', '/tasks', '/tasks']);
+      expect(adapter.paths, <String>['/tasks/counts', '/tasks?limit=200', '/tasks?limit=200']);
     });
 
     test('non-404 counts error propagates, no silent list fallback', () async {
