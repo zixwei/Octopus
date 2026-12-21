@@ -56,3 +56,13 @@ def test_pwa_shell_manifest_sw_and_icon(pwa_client):
     assert r_icon.status_code == 200
     assert "image/svg+xml" in r_icon.headers["content-type"]
     assert "<svg" in r_icon.text
+
+
+def test_agent_status_dot_colors(pwa_client):
+    # 状态灯两端一致 (2026-12-21): 空闲绿, 运行中黄, 离线红。
+    text = pwa_client.get("/app").text
+    assert ".agent-dot.idle { background: #22c55e; }" in text
+    assert ".agent-dot.running { background: #facc15; }" in text
+    assert ".agent-dot.offline { background: #ef4444; }" in text
+    assert "function agentDotState(a)" in text
+    assert 'dot.className = "agent-dot " + dotState;' in text

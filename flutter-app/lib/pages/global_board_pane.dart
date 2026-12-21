@@ -1122,6 +1122,7 @@ class _ProjectMemberChip extends StatelessWidget {
   Color get _dotColor {
     switch (state) {
       case AgentState.running:
+        return AppColors.statusYellow;
       case AgentState.idle:
         return AppColors.statusGreen;
       case AgentState.waiting:
