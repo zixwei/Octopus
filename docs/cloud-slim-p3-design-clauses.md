@@ -53,7 +53,7 @@ glm-5p3 采纳), wuse exact-head 复核, xuse 验收, DO NOT MERGE.
 | 断开撤销 + tombstone 不复活 | DELETE binding | 断开后旧 token 读拒; tombstone 在; 重连须新 state | 删 tombstone / 断开不撤销转红 |
 | envelope AAD tenant+provider+account, key version, 无 version 重授权不降级, 轮换重加密 | oauth_hub envelope | 错 AAD 解不开; 库中无明文 token; 未知 version needs_reauth; 轮换后新 version 可解旧 version 行 CAS | 明文降级 / AAD 去 account 转红 |
 | 密钥材料不入备份/日志 | manifest 钉 | 备份 manifest/日志扫描无 key material 字段与值形 | manifest 带密钥转红 |
-| 刷新单飞 + version CAS + lost 可恢复不重放 | refresh journal | 并发只一胜; 失败方不重放旧 refresh; 响应丢失标 lost 后下次成功 version+1 不覆盖 | 双刷 / 重放旧 token / 覆盖新版本转红 |
+| 刷新单飞 + version CAS + lost 可恢复不重放 | refresh journal | 并发只一胜; 失败方不重放旧 refresh; 响应丢失标 lost, 下次刷新转 needs_reauth 不重放旧 token 不覆盖 | 双刷 / 重放旧 token / 覆盖新版本转红 |
 | 正向基线: 正常绑定 + 正常刷新业务可用 | 全流程假 provider | 绑定落库 tenant+provider+account 齐; 刷新后新 token 调业务成功 version+1 | 误拒合法流程转红 |
 | 粘贴备路正向: 只读 scope/24h/日志无原文 | paste-token + 使用时强制 | 绑定落库 scope readonly; 写操作拒只读可用; 24h 临界内可用过期拒; 日志扫描无原文 | 误拒备路 / scope 只存不强制 / 过期不强制转红 |
 | secret 扫描模式集 (v2.4 七模式 + JSON 引号键 + 大写 env) | secret_scan.py | 每模式合成样本命中; 占位符七项不命中 | 删任一模式转红 |

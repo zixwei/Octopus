@@ -344,6 +344,7 @@ from app import audit_page as audit_page_service
 from app import nexus_proof as nexus_service
 from app import shared_files as shared_file_service
 from app import secret_vault as vault_service
+from app import oauth_hub as oauth_service
 from app import search as search_service
 from app import memory_store as memory_service
 from app import cost_ledger as cost_service
@@ -444,7 +445,10 @@ class _EmergencyStopMiddleware:
                 and method not in ("GET", "HEAD", "OPTIONS")
                 and path != "/mcp"
                 and mcp_policy.emergency_stop_active()):
-            if (method, path) in _EMERGENCY_STOP_CREDENTIAL_MINTS:
+            if (method, path) in _EMERGENCY_STOP_CREDENTIAL_MINTS or (
+                    method == "POST" and path.startswith("/oauth/")
+                    and path.rsplit("/", 1)[-1] in (
+                        "start", "paste-token", "refresh")):
                 response = JSONResponse(
                     {"detail": "emergency_stop",
                      "error": "policy_denied", "tier": mcp_policy.DENY,
@@ -1256,6 +1260,117 @@ def rotate_secrets(auth=Depends(require_tenant_auth)):
                   "failed": result["failed"],
                   "principal": audit.principal(auth)})
     return result
+
+
+
+_OAUTH_NO_STORE = {"Cache-Control": "no-store",
+                   "Referrer-Policy": "no-referrer"}
+
+
+def _oauth_http(exc):
+    return HTTPException(status_code=exc.status, detail=exc.code)
+
+
+class OAuthStartIn(BaseModel):
+    redirect_uri: object = None
+
+
+class OAuthPasteIn(BaseModel):
+    account: object = None
+    token: object = None
+
+
+@app.post("/oauth/{provider}/start")
+def oauth_start(provider: str, body: OAuthStartIn,
+                auth=Depends(require_tenant_auth)):
+    try:
+        url, session = oauth_service.start(
+            auth["tenant_id"], provider,
+            body.redirect_uri if isinstance(body.redirect_uri, str)
+            else None)
+    except oauth_service.OAuthError as exc:
+        raise _oauth_http(exc)
+    audit.record(auth["tenant_id"], "oauth.start", provider,
+                 {"principal": audit.principal(auth)})
+    resp = JSONResponse({"authorize_url": url},
+                        headers=_OAUTH_NO_STORE)
+    resp.set_cookie(oauth_service.SESSION_COOKIE, session,
+                    max_age=oauth_service.STATE_TTL_SECONDS,
+                    httponly=True, samesite="lax", path="/oauth/")
+    return resp
+
+
+@app.get("/oauth/{provider}/callback")
+def oauth_callback(provider: str, request: Request,
+                   code: str = "", state: str = ""):
+    # Query carries code/state: never logged, never echoed. Errors
+    # return fixed codes with the same no-store/no-referrer heads.
+    try:
+        result = oauth_service.callback(
+            provider, code, state,
+            request.cookies.get(oauth_service.SESSION_COOKIE, ""),
+            oauth_service.admin_still_valid)
+    except oauth_service.OAuthError as exc:
+        return JSONResponse({"detail": exc.code},
+                            status_code=exc.status,
+                            headers=_OAUTH_NO_STORE)
+    audit.record(result["tenant_id"], "oauth.bind", provider,
+                 {"account": result["account"]})
+    resp = JSONResponse({"bound": True, "provider": provider,
+                         "account": result["account"]},
+                        headers=_OAUTH_NO_STORE)
+    resp.delete_cookie(oauth_service.SESSION_COOKIE, path="/oauth/")
+    return resp
+
+
+@app.get("/oauth/bindings")
+def oauth_bindings(auth=Depends(require_tenant_auth)):
+    return {"bindings": oauth_service.list_bindings(auth["tenant_id"])}
+
+
+@app.post("/oauth/{provider}/paste-token")
+def oauth_paste(provider: str, body: OAuthPasteIn,
+                auth=Depends(require_tenant_auth)):
+    try:
+        result = oauth_service.paste_token(
+            auth["tenant_id"], provider,
+            body.account if isinstance(body.account, str) else "",
+            body.token if isinstance(body.token, str) else "")
+    except oauth_service.OAuthError as exc:
+        raise _oauth_http(exc)
+    audit.record(auth["tenant_id"], "oauth.paste_bind", provider,
+                 {"account": result["account"],
+                  "principal": audit.principal(auth)})
+    return JSONResponse(result, headers=_OAUTH_NO_STORE)
+
+
+@app.post("/oauth/{provider}/refresh")
+def oauth_refresh(provider: str, body: OAuthPasteIn,
+                  auth=Depends(require_tenant_auth)):
+    try:
+        result = oauth_service.refresh(
+            auth["tenant_id"], provider,
+            body.account if isinstance(body.account, str) else "")
+    except oauth_service.OAuthError as exc:
+        raise _oauth_http(exc)
+    audit.record(auth["tenant_id"], "oauth.refresh", provider,
+                 {"account": result["account"],
+                  "principal": audit.principal(auth)})
+    return JSONResponse(result, headers=_OAUTH_NO_STORE)
+
+
+@app.delete("/oauth/{provider}/binding")
+def oauth_disconnect(provider: str, account: str = "",
+                     auth=Depends(require_tenant_auth)):
+    try:
+        result = oauth_service.disconnect(
+            auth["tenant_id"], provider, account)
+    except oauth_service.OAuthError as exc:
+        raise _oauth_http(exc)
+    audit.record(auth["tenant_id"], "oauth.unbind", provider,
+                 {"account": account,
+                  "principal": audit.principal(auth)})
+    return JSONResponse(result, headers=_OAUTH_NO_STORE)
 
 
 @app.delete("/secrets/{name}")
