@@ -477,6 +477,10 @@ ROUTES_WITHOUT_AUTH_DEPENDENCY = frozenset({
     ("GET", "/auth/session"),
     ("DELETE", "/auth/session"),
     ("POST", "/auth/session/rotate"),
+    # P1 (#szsi4m) CSP violation reports: browsers POST unauthenticated
+    # by design; body capped, field-whitelist sanitized, rate limited,
+    # aggregate counters only, never triggers actions.
+    ("POST", "/csp-report"),
     # P3 (#b3lnso) provider OAuth callback: public by necessity
     # (the provider redirects the browser here), authenticated by
     # its own one-time 256-bit state hash atomically consumed +
