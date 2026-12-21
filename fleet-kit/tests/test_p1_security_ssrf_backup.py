@@ -54,8 +54,8 @@ def _synthetic_app(tmp_path=None, env=None, header_builder=None):
         path.write_text("asset")
         return FileResponse(path)
 
-    app.add_middleware(sh.SecurityHeadersMiddleware, env=env or {},
-                       header_builder=header_builder)
+    sh.install_security_headers(app, env=env or {},
+                                header_builder=header_builder)
     return app
 
 

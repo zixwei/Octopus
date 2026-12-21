@@ -6,11 +6,24 @@ report intake. Design: cloud-slimming conforming v2-v2.5, P1.
   form-action 'self' inside CSP) cannot be ordinarily disabled.
   The only switch toggles CSP report-only vs enforce; a config
   value that does not parse defaults to report-only (on), never off.
-- Headers are set on every HTTP response the middleware sees:
-  2xx/3xx/4xx/5xx, static files, API errors. Downstream exceptions
-  before the response starts become a 500 *with* headers
-  (fail-closed, never a naked response); exceptions after the
-  response started cannot rewrite it and are re-raised.
+- Install OUTERMOST via install_security_headers(app), wrapping the
+  whole built middleware stack (including Starlette's
+  ServerErrorMiddleware). That placement is load-bearing:
+  * every response start that leaves the process - 2xx/3xx/4xx/5xx,
+    static files, API errors, and the 500 ServerErrorMiddleware
+    itself emits for an unhandled exception - passes the send
+    wrapper and gains the headers;
+  * downstream exceptions are NOT swallowed here. An unhandled
+    endpoint exception still propagates after the 500 is sent
+    (ServerErrorMiddleware re-raises), preserving the contract
+    callers/tests rely on. Swallowing it in a user middleware
+    inside ServerErrorMiddleware broke that contract (PR #378 CI:
+    two pre-existing tests DID NOT RAISE) - do not reintroduce.
+  * if building the headers themselves fails, the downstream
+    response is replaced by a 500 carrying the static fallback
+    header set (fail-closed, never naked).
+  * once response start is sent, a later stream error cannot strip
+    the headers already on the wire; it propagates.
 - CSP reports: <=16KB, field whitelist, document-uri sanitized to
   origin+path, rate limited (IP 60/min, tenant 300/min), aggregate
   and drop counters kept, nothing else stored, and a report never
@@ -70,8 +83,9 @@ _FALLBACK_HEADERS = build_headers("report-only")
 
 
 class SecurityHeadersMiddleware:
-    """Pure ASGI middleware. Add it last so it is the outermost
-    user middleware and wraps error handlers and static files."""
+    """Pure ASGI middleware. Install outermost with
+    install_security_headers(); see module docstring for why a
+    plain add_middleware (inside ServerErrorMiddleware) is wrong."""
 
     def __init__(self, app, *, env=None, header_builder=None):
         self.app = app
@@ -83,10 +97,8 @@ class SecurityHeadersMiddleware:
         if scope.get("type") != "http":
             await self.app(scope, receive, send)
             return
-        started = False
 
         async def send_with_headers(message):
-            nonlocal started
             if message["type"] == "http.response.start":
                 try:
                     ours = self._header_builder()
@@ -94,7 +106,9 @@ class SecurityHeadersMiddleware:
                     # Fail closed: refuse the downstream response
                     # rather than emit it without headers. The
                     # fallback header set is static and cannot fail.
-                    started = True
+                    logger.exception(
+                        "security header build failed; answering 500 "
+                        "with fallback headers")
                     await send({
                         "type": "http.response.start", "status": 500,
                         "headers": [(b"content-type", b"application/json")]
@@ -107,37 +121,32 @@ class SecurityHeadersMiddleware:
                         if k.lower() not in _OWNED]
                 message = dict(message)
                 message["headers"] = kept + ours
-                started = True
             await send(message)
 
         try:
             await self.app(scope, receive, send_with_headers)
         except _ResponseReplaced:
             return
-        except Exception:
-            if started:
-                raise
-            logger.exception("downstream error before response start; "
-                             "answering 500 with security headers")
-            # Downstream blew up before responding (unhandled 500
-            # path): still answer with headers, never naked.
-            body = b'{"detail":"internal_error"}'
-            await send({
-                "type": "http.response.start", "status": 500,
-                "headers": [(b"content-type", b"application/json"),
-                            (b"content-length", str(len(body)).encode())]
-                + _FALLBACK_HEADERS,
-            })
-            await send({"type": "http.response.body", "body": body})
-            # Re-raise after answering: ServerErrorMiddleware sees
-            # the response already started (no double-send), the
-            # server still logs the crash, and TestClient's
-            # raise_server_exceptions contract is preserved.
-            raise
+        # Downstream exceptions (before or after response start)
+        # propagate untouched: with outermost installation the 500
+        # ServerErrorMiddleware emits already carried our headers,
+        # and post-start headers are already on the wire.
 
 
 class _ResponseReplaced(Exception):
     pass
+
+
+def install_security_headers(app, *, env=None, header_builder=None):
+    """Wrap the app's entire built middleware stack so security
+    headers are the outermost layer (outside ServerErrorMiddleware).
+    Call once, after all routes/middleware are registered; the app
+    object itself is unchanged, so dependency_overrides, routing
+    and TestClient(app) keep working. Returns the app."""
+    inner = app.build_middleware_stack()
+    app.middleware_stack = SecurityHeadersMiddleware(
+        inner, env=env, header_builder=header_builder)
+    return app
 
 
 def _sanitize_uri(value) -> str:
@@ -172,7 +181,9 @@ def sanitize_csp_report(raw) -> dict | None:
             continue
         value = raw[field_name]
         if field_name == "document-uri":
-            out[field_name] = _sanitize_uri(value)
+            cleaned = _sanitize_uri(value)
+            if cleaned:
+                out[field_name] = cleaned
         elif field_name == "status-code":
             if isinstance(value, int) and not isinstance(value, bool) \
                     and 100 <= value <= 599:

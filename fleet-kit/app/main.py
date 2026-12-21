@@ -493,13 +493,14 @@ class _EmergencyStopMiddleware:
 
 app.add_middleware(_EmergencyStopMiddleware)
 
-# P1 #szsi4m: security headers, outermost user middleware so error
-# handlers, static files and API errors all carry them; fail-closed
-# (see app/security_headers.py). CSP starts report-only; the only
-# switch (OCTOPUS_CSP_MODE) toggles CSP mode, core headers stay on.
+# P1 #szsi4m: security headers are installed OUTERMOST at the end
+# of this module (install_security_headers wraps the whole built
+# middleware stack, outside ServerErrorMiddleware) so error
+# handlers, static files, API errors and unhandled-500 responses
+# all carry them without swallowing downstream exceptions.
+# CSP starts report-only; the only switch (OCTOPUS_CSP_MODE)
+# toggles CSP mode, core headers stay on.
 from app import security_headers as _security_headers
-
-app.add_middleware(_security_headers.SecurityHeadersMiddleware)
 
 _csp_report_store = _security_headers.CSPReportStore()
 
@@ -6683,3 +6684,7 @@ from app import blackboard as _blackboard_mod
 app.include_router(_blackboard_mod.router)
 from app import projects as _projects_mod
 app.include_router(_projects_mod.router)
+
+# P1 #szsi4m: install security headers outermost, after all routes
+# and middleware are registered (see app/security_headers.py).
+_security_headers.install_security_headers(app)

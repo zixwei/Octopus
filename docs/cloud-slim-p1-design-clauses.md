@@ -26,3 +26,19 @@ Deferred wiring is listed at the end, not silently claimed.
 - Backup scheduling, encryption-at-rest/access-control of backup files,
   CSP 7-day observation clock and enforce flip (operational, wuse判定).
 - G1 tombstone ledger implementation (hooks only here).
+
+## FAIL fix head (wuse review on 39110e4, mapping comment before push)
+- Implementation landed in 17a999c; its CI test failure (2 pre-existing
+  tests DID NOT RAISE) root-caused to the headers middleware swallowing
+  downstream exceptions inside ServerErrorMiddleware. Fix:
+  install_security_headers wraps the whole built stack (outermost),
+  exceptions propagate after the headered 500.
+- New pins: tests/test_p1_fail_fix_pins.py (delivery/response-complete
+  legal pins, isolated mutation-sensitivity tests for B-TEST-1/2,
+  CSP degraded-shape matrix, DNS per-class, backup per-leg, restore
+  diff report + epoch effect, post-start invariant).
+- Scope split (B-SCOPE-1), this PR is slice1 only and does not claim
+  P1 completion: outbound call-site migration + inventory pin card
+  #fxtzvh; allowlist persistence + admin endpoint card #kmbhva;
+  backup encryption at-rest + scheduling card #c44bys (0600 access
+  control landed in slice1).

@@ -16,8 +16,8 @@ drill, retention. Design: cloud-slimming conforming v2-v2.5, P1.
   success and on failure. The tombstone ledger itself is G1/other
   cards; this module takes the hooks.
 
-Scheduling and encryption-at-rest/access-control of backup files
-are operational wiring for the next slice, not claimed here.
+Backup file + manifest are chmod 0600 (access control). Scheduling
+and encryption-at-rest are split to card #c44bys, not claimed here.
 """
 from __future__ import annotations
 
@@ -140,6 +140,12 @@ def create_backup(src_path, dest_path, *, now=None) -> dict:
     }
     manifest_path(dest_path).write_text(
         json.dumps(manifest, sort_keys=True), encoding="utf-8")
+    # Access control: backup + manifest owner-only (0600). Best
+    # effort on platforms without POSIX modes; the pin asserts the
+    # mode on POSIX.
+    for protected in (dest_path, manifest_path(dest_path)):
+        with contextlib.suppress(OSError):
+            os.chmod(protected, 0o600)
     result = verify_backup(dest_path, now=now)
     if not result["ok"]:
         raise RuntimeError(
@@ -215,10 +221,17 @@ def verify_backup(backup_path, *, manifest=None, now=None,
 
 @contextlib.contextmanager
 def restored_temp_db(backup_path, *, now=None, tombstone_replay=None,
-                     epoch_bump=None):
+                     epoch_bump=None, report=None):
     """Verify (incl. expiry), copy to a temp DB, re-verify, run G1
     hooks in order (tombstone replay, then session epoch bump),
-    yield the temp path, destroy it on exit either way."""
+    yield the temp path, destroy it on exit either way.
+
+    If `report` (a dict) is given it is populated with the restore
+    diff report: manifest vs restored tables/counts, whether they
+    match, any per-table count diffs, and which G1 hooks ran. The
+    epoch-bump hook is what invalidates pre-restore sessions (401);
+    the session store itself is P2 #q4hrx1, this module guarantees
+    the hook runs, in order, before the restored DB is handed out."""
     result = verify_backup(backup_path, now=now, check_expiry=True)
     if not result["ok"]:
         raise RuntimeError(
@@ -236,11 +249,37 @@ def restored_temp_db(backup_path, *, now=None, tombstone_replay=None,
             tombstone_replay(tmp)
         if epoch_bump is not None:
             epoch_bump(tmp)
+        if report is not None:
+            manifest = result["manifest"]
+            restored_counts = check["info"]["counts"]
+            diffs = {
+                table: {"manifest": manifest["counts"].get(table),
+                        "restored": restored_counts.get(table)}
+                for table in sorted(set(manifest["counts"])
+                                    | set(restored_counts))
+                if manifest["counts"].get(table)
+                != restored_counts.get(table)
+            }
+            report.update({
+                "tables": check["info"]["tables"],
+                "manifest_counts": dict(manifest["counts"]),
+                "restored_counts": dict(restored_counts),
+                "counts_match": not diffs,
+                "count_diffs": diffs,
+                "schema_version": check["info"]["schema_version"],
+                "tombstone_replay_run": tombstone_replay is not None,
+                "epoch_bump_run": epoch_bump is not None,
+            })
         yield tmp
     finally:
         for suffix in ("", "-wal", "-shm", "-journal"):
             with contextlib.suppress(OSError):
                 os.unlink(tmp + suffix)
+
+
+def _prune_audit(audit_cb, event) -> None:
+    if audit_cb is not None:
+        audit_cb(event)
 
 
 def prune_expired_backups(directory, *, now=None, audit_cb=None) -> dict:
@@ -261,7 +300,7 @@ def prune_expired_backups(directory, *, now=None, audit_cb=None) -> dict:
         with contextlib.suppress(OSError):
             manifest_path(entry).unlink()
         deleted.append(entry.name)
-        if audit_cb is not None:
-            audit_cb({"action": "backup.pruned", "backup": entry.name,
-                      "created_at": manifest.get("created_at")})
+        _prune_audit(audit_cb, {"action": "backup.pruned",
+                                "backup": entry.name,
+                                "created_at": manifest.get("created_at")})
     return {"deleted": deleted, "kept": kept, "skipped": skipped}
