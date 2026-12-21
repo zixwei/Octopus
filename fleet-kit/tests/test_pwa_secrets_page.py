@@ -96,7 +96,7 @@ def test_delete_two_step_inline_confirm_and_encoded():
     block = HTML.split("const SYSTEM_SECRET_HEADS")[1].split(
         '$("refresh-chats-btn").onclick')[0]
     assert "confirm(" not in block
-    assert "armDelete(del, m.name)" in block
+    assert "wireDeletePress(del, m.name)" in block
     assert 'btn.dataset.armed === "1"' in block
     assert "确认删除? 不可恢复" in block
     assert "encodeURIComponent(name)" in block
@@ -120,20 +120,27 @@ def test_delete_two_step_inline_confirm_and_encoded():
     assert blocked.index("btn.dataset.armedAt") < blocked.index("return")
     # M-3 fail-closed: non-finite / non-positive armedAt disarms
     assert "!Number.isFinite(armedAt) || armedAt <= 0" in arm
-    # B-REPEAT-K1 release gate: arming clears released, only a real
-    # keyup/pointerup sets it, confirm branch requires it before
-    # deleteSecret, and repeat keydowns are filtered + reset dwell
-    assert 'btn.dataset.released = ""' in arm
-    assert 'del.onkeyup = () => { del.dataset.released = "1"; }' in block
-    assert 'del.onpointerup = () => { del.dataset.released = "1"; }' in block
-    assert 'if (btn.dataset.released !== "1")' in arm
-    assert arm.index('btn.dataset.released !== "1"') < arm.index(
+    # B-REPEAT-K1b press-identity model: pointerdown / non-repeat
+    # Enter-Space keydown starts a pressId, arming records it,
+    # confirm requires a different pressId (checked before
+    # deleteSecret); the released-flag state machine and the
+    # repeat special case are gone, so reverting to the flag
+    # model or dropping the pressId distinction turns this red.
+    assert "del.onpointerdown" in block
+    assert "del.dataset.pressId = String(++pressSeq)" in block
+    assert '!e.repeat && (e.key === "Enter" || e.key === " ")' in block
+    assert "btn.dataset.armPressId = pressId" in arm
+    assert "pressId === btn.dataset.armPressId" in arm
+    assert arm.index("pressId === btn.dataset.armPressId") < arm.index(
         "deleteSecret(btn, name)")
-    rel_blocked = arm.split('btn.dataset.released !== "1"')[1].split(
+    assert "dataset.released" not in block
+    assert "onkeyup" not in block and "onpointerup" not in block
+    # blocked activation restarts the 5s revert timer (A5)
+    press_blocked = arm.split(
+        "pressId === btn.dataset.armPressId")[1].split(
         "deleteSecret(btn, name)")[0]
-    assert "btn.dataset.armedAt = String(Date.now())" in rel_blocked
-    assert "if (e.repeat)" in block
-    assert "e.preventDefault()" in block
+    assert "restartDeleteRevert(btn)" in press_blocked
+    assert "btn.dataset.armedAt = String(Date.now())" in press_blocked
     # 5s revert disarms and restores the button
     assert "}, 5000)" in arm
     timer = arm.split("setTimeout(() => {")[1].split("}, 5000)")[0]
@@ -159,3 +166,92 @@ def test_submit_disables_button_and_logout_clears():
     assert "disabled = secretSaving" in HTML
     logout = HTML.split("function logout()")[1].split("}")[0]
     assert '$("secret-value").value = ""' in logout
+
+
+def test_delete_press_identity_variant_matrix():
+    # B-REPEAT-K1b variant matrix, executed against the shipped
+    # wireDeletePress/armDelete source extracted verbatim (not a
+    # mirror): A1/A3/A4/A5 mixed-input confirms DELETE once, A9
+    # held-key repeat streams DELETE zero times. Event order per
+    # browser: Enter keydown->click, Space keyup->click,
+    # pointerup->click. Reverting to the released-flag model or
+    # dropping the pressId distinction turns A1/A3/A4/A5 or A9 red.
+    import json
+    import shutil
+    import subprocess
+
+    node = shutil.which("node")
+    if node is None:
+        import pytest
+        pytest.skip("node not available for JS variant matrix")
+    src = "  // B-REPEAT-K1b" + HTML.split("  // B-REPEAT-K1b")[1].split(
+        "  async function deleteSecret")[0]
+    harness = """
+let now = 100000, deletes = 0, timerSeq = 0;
+const timers = new Map();
+Date.now = () => now;
+globalThis.setTimeout = (fn, ms) => {
+  const id = ++timerSeq; timers.set(id, { at: now + ms, fn }); return id;
+};
+globalThis.clearTimeout = (id) => timers.delete(id);
+function advance(ms) {
+  now += ms;
+  for (const [id, t] of [...timers].sort((a, b) => a[1].at - b[1].at)) {
+    if (t.at <= now) { timers.delete(id); t.fn(); }
+  }
+}
+function secretMsg() {}
+function deleteSecret() { deletes++; }
+""" + src + """
+function fresh() {
+  now = 100000; deletes = 0; timers.clear();
+  const btn = { dataset: {}, style: {}, textContent: "删除" };
+  wireDeletePress(btn, "k");
+  return btn;
+}
+const mouse = (b) => { b.onpointerdown(); b.onclick(); };
+const touch = mouse;
+const enter = (b) => { b.onkeydown({ key: "Enter", repeat: false }); b.onclick(); };
+const space = (b) => { b.onkeydown({ key: " ", repeat: false }); b.onclick(); };
+const enterRepeat = (b) => { b.onkeydown({ key: "Enter", repeat: true }); b.onclick(); };
+const out = {};
+let b = fresh(); mouse(b); advance(1000); enter(b); out.A1 = deletes;
+b = fresh(); space(b); advance(1000); enter(b); out.A3 = deletes;
+b = fresh(); touch(b); advance(1000); enter(b); out.A4 = deletes;
+b = fresh(); mouse(b); advance(4500); enter(b); out.A5_first = deletes;
+advance(700); enter(b); out.A5 = deletes;
+b = fresh(); enter(b);
+for (let i = 0; i < 20; i++) { advance(100); enterRepeat(b); }
+out.A9_enter_hold = deletes;
+b = fresh(); mouse(b); advance(100); enter(b);
+for (let i = 0; i < 20; i++) { advance(100); enterRepeat(b); }
+out.A9_mouse_then_hold = deletes;
+b = fresh(); mouse(b); advance(100); enter(b); advance(500);
+for (let i = 0; i < 10; i++) { advance(100); enterRepeat(b); }
+out.A9_long_initial_delay = deletes;
+b = fresh(); enter(b); advance(1000); mouse(b); out.A6 = deletes;
+b = fresh(); mouse(b); advance(1000); space(b); out.A7 = deletes;
+b = fresh(); mouse(b); advance(1000); mouse(b); out.A8 = deletes;
+b = fresh(); mouse(b); advance(200); mouse(b); out.dwell_block = deletes;
+advance(500); mouse(b); out.dwell_then_fresh = deletes;
+b = fresh(); enter(b); advance(4900); enterRepeat(b); out.revert_block = deletes;
+advance(4900); out.revert_armed_text = b.textContent;
+advance(200); out.revert_expired_text = b.textContent;
+console.log(JSON.stringify(out));
+"""
+    r = subprocess.run([node, "-e", harness], capture_output=True,
+                       text=True, timeout=30)
+    assert r.returncode == 0, r.stderr
+    out = json.loads(r.stdout.strip().splitlines()[-1])
+    assert out["A1"] == 1 and out["A3"] == 1 and out["A4"] == 1
+    assert out["A5_first"] == 1 and out["A5"] == 1
+    assert out["A9_enter_hold"] == 0
+    assert out["A9_mouse_then_hold"] == 0
+    assert out["A9_long_initial_delay"] == 0
+    assert out["A6"] == 1 and out["A7"] == 1 and out["A8"] == 1
+    assert out["dwell_block"] == 0 and out["dwell_then_fresh"] == 1
+    # blocked confirm at +4900 restarts the 5s revert: still armed
+    # at +9800, reverted by +10000
+    assert out["revert_block"] == 0
+    assert out["revert_armed_text"] == "确认删除? 不可恢复"
+    assert out["revert_expired_text"] == "删除"
