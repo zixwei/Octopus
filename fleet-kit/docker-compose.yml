@@ -39,6 +39,15 @@ services:
       AI_FLEET_SECRET_MASTER_KEYS_OLD: "${AI_FLEET_SECRET_MASTER_KEYS_OLD:-}"
       AI_FLEET_SECRET_MASTER_KEY_OLD: "${AI_FLEET_SECRET_MASTER_KEY_OLD:-}"
       AI_FLEET_FILES_DIR: "${AI_FLEET_FILES_DIR:-}"
+      # DB connection pool: repo defaults sized for the fleet Hub
+      # (32/64/5s). Rollouts replace this file, so the sizing must
+      # live here, not only in a local compose edit -- a local-only
+      # pool edit was dropped by the 2026-12-21 rollout and the pool
+      # fell back to 8/16/2s, queueing requests into timeouts.
+      # .env still overrides each value.
+      AI_FLEET_DB_POOL_SIZE: "${AI_FLEET_DB_POOL_SIZE:-32}"
+      AI_FLEET_DB_POOL_QUEUE_MAX: "${AI_FLEET_DB_POOL_QUEUE_MAX:-64}"
+      AI_FLEET_DB_POOL_WAIT_SECONDS: "${AI_FLEET_DB_POOL_WAIT_SECONDS:-5}"
     volumes:
       - fleet-data:/data
     healthcheck:
