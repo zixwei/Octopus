@@ -305,6 +305,22 @@ def test_route_registry_every_route_authenticated_or_allowlisted(client):
             assert required not in ti.ROUTES_WITHOUT_AUTH_DEPENDENCY
 
 
+def test_csp_report_public_with_cookie_other_writes_still_csrf(client):
+    # P1 (#szsi4m) x isolation registry: /csp-report is allowlisted
+    # public observation; a session cookie must not CSRF-403 it,
+    # while the same cookie on a real write stays refused.
+    assert ("POST", "/csp-report") in ti.ROUTES_WITHOUT_AUTH_DEPENDENCY
+    cookie = {"Cookie": "__Host-octopus_session=not-a-real-session"}
+    r = client.post("/csp-report", headers=cookie, json={"csp-report": {
+        "document-uri": "https://hub.example/app",
+        "violated-directive": "script-src",
+        "disposition": "report", "status-code": 200}})
+    assert r.status_code == 204, r.text
+    r = client.post("/tasks", headers=cookie,
+                    json={"title": "x", "assignee": "agent-a"})
+    assert r.status_code in (401, 403), r.text
+
+
 def test_table_registry_every_table_tenant_scoped_or_allowlisted(fresh_db):
     conn = sqlite3.connect(str(fresh_db))
     try:

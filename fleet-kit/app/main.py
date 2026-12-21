@@ -536,6 +536,12 @@ class _SessionCsrfMiddleware:
             resp = JSONResponse({"detail": detail}, status_code=403)
             await resp(scope, receive, send)
 
+        # P1 (#szsi4m): CSP reports are public observation only (see
+        # tenant_isolation allowlist); a session cookie riding along
+        # must not 403 the browser's report. Exact route only.
+        if (method, path) == ("POST", "/csp-report"):
+            await self.app(scope, receive, send)
+            return
         if ambiguous:
             await deny("ambiguous_credentials")
             return
