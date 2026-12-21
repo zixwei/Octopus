@@ -1,5 +1,7 @@
 import 'dart:async';
 
+import 'package:flutter/widgets.dart';
+
 import 'config.dart';
 import 'event_stream.dart';
 
@@ -24,26 +26,49 @@ import 'event_stream.dart';
 /// 回调约定: [onPoll] 与 onPollingChanged 不得同步抛错, 控制器不
 /// 吞异常 (与原页面 Timer.periodic 直调刷新一致); 异步刷新失败由
 /// 页面自己的 load 方法处理。
-class EventStreamFallback {
+class EventStreamFallback with WidgetsBindingObserver {
   EventStreamFallback({
     required void Function() onPoll,
     void Function(bool polling)? onPollingChanged,
     Duration fallbackAfter = AppConfig.eventStreamFallbackAfter,
     Duration pollInterval = defaultPollInterval,
+    Duration visiblePollInterval = defaultVisiblePollInterval,
   }) : assert(fallbackAfter > Duration.zero, 'fallbackAfter must be positive'),
        assert(pollInterval > Duration.zero, 'pollInterval must be positive'),
+       assert(
+         visiblePollInterval > Duration.zero,
+         'visiblePollInterval must be positive',
+       ),
        _onPoll = onPoll,
        _onPollingChanged = onPollingChanged,
        _fallbackAfter = fallbackAfter,
-       _pollInterval = pollInterval;
+       _pollInterval = pollInterval,
+       _visiblePollInterval = visiblePollInterval {
+    // B6: lifecycle signal source. resumed = visible; anything else
+    // (paused/hidden/inactive/detached) counts as not visible.
+    WidgetsBinding.instance.addObserver(this);
+  }
 
   /// 默认轮询间隔。单测直接钉此常量, 防改小导致刷新风暴。
   static const Duration defaultPollInterval = Duration(seconds: 30);
+
+  /// SSE 断开且页面可见时的轮询间隔 (B6 状态机)。
+  static const Duration defaultVisiblePollInterval = Duration(seconds: 5);
 
   final void Function() _onPoll;
   final void Function(bool polling)? _onPollingChanged;
   final Duration _fallbackAfter;
   final Duration _pollInterval;
+  final Duration _visiblePollInterval;
+  bool _visible = true;
+  bool _sseConnected = false;
+
+  /// 当前是否可见 (测试与页面状态展示用)。
+  bool get visible => _visible;
+
+  /// 当前生效的轮询间隔: 断开+可见 5s, 断开+不可见 30s。
+  Duration get currentPollInterval =>
+      _visible ? _visiblePollInterval : _pollInterval;
 
   Timer? _fallbackTimer;
   Timer? _pollTimer;
@@ -54,11 +79,37 @@ class EventStreamFallback {
   bool get polling => _polling;
 
   /// 喂入 SSE 状态变化。页面在 status 订阅里调用。
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    onVisibilityChanged(state == AppLifecycleState.resumed);
+  }
+
+  /// 可见性变化 (B6): 恢复可见立即刷新一次并按可见间隔重排轮询;
+  /// 转不可见按 30s 重排。SSE 连通时不轮询, 只记状态。
+  void onVisibilityChanged(bool visible) {
+    if (_disposed || visible == _visible) return;
+    _visible = visible;
+    if (_polling) {
+      _restartPollTimer();
+      if (visible) _onPoll();
+    } else if (visible && !_sseConnected && _fallbackTimer == null) {
+      // 断开且不在等待/轮询 (如刚恢复): 立即刷新, 不等下一轮。
+      _onPoll();
+    }
+  }
+
+  void _restartPollTimer() {
+    _pollTimer?.cancel();
+    _pollTimer = Timer.periodic(currentPollInterval, (_) => _onPoll());
+  }
+
   void onStatus(EventStreamStatus status) {
     if (_disposed) return;
     if (status == EventStreamStatus.connected) {
+      _sseConnected = true;
       _stop(notify: true);
     } else if (status == EventStreamStatus.disconnected) {
+      _sseConnected = false;
       // 已在轮询时不重排等待定时器, 避免冗余 Timer 到期空转。
       if (_polling) return;
       // ??= : 截止从首次断开算起, 反复断开不重启 (P2-6)。
@@ -77,7 +128,7 @@ class EventStreamFallback {
     // 注: 首个 onPoll 在进入轮询后一个 pollInterval 才触发,
     // 与原页面一致 (2026-12-16 核六页 _startFallbackPolling 原文:
     // 均为 Timer.periodic, 进入轮询时不立即刷新)。
-    _pollTimer = Timer.periodic(_pollInterval, (_) => _onPoll());
+    _pollTimer = Timer.periodic(currentPollInterval, (_) => _onPoll());
     _polling = true;
     _onPollingChanged?.call(true);
   }
@@ -98,6 +149,7 @@ class EventStreamFallback {
   void dispose() {
     if (_disposed) return;
     _disposed = true;
+    WidgetsBinding.instance.removeObserver(this);
     _stop(notify: false);
   }
 }

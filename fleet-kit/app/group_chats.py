@@ -1241,14 +1241,29 @@ def _timeline_entries(chat, tail_limit=None):
     return entries, total
 
 
-def timeline(tenant_id, chat_id, limit=TIMELINE_DEFAULT_LIMIT, agent_id=None):
+def timeline(tenant_id, chat_id, limit=TIMELINE_DEFAULT_LIMIT, agent_id=None,
+             before_entry_id=None):
     chat = _get_chat_or_404(tenant_id, chat_id, agent_id)
     limit = max(1, min(int(limit), TIMELINE_MAX_LIMIT))
-    entries, total = _timeline_entries(chat, tail_limit=limit)
+    if before_entry_id is None:
+        entries, total = _timeline_entries(chat, tail_limit=limit)
+        remaining = total
+    else:
+        all_entries, total = _timeline_entries(chat)
+        idx = next((i for i, e in enumerate(all_entries)
+                    if e.get("entry_id") == before_entry_id), None)
+        older = all_entries[:idx] if idx is not None else []
+        remaining = len(older)
+        entries = older[-limit:] if limit > 0 else []
+    has_more = remaining > len(entries)
     return {
         "chat_id": chat_id,
         "entries": entries,
-        "has_more": total > limit,
+        # Pagination contract (additive): truncation is always visible.
+        "total": total,
+        "total_count": total,
+        "has_more": has_more,
+        "next_cursor": entries[0]["entry_id"] if has_more and entries else None,
     }
 
 

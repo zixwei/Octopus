@@ -3669,7 +3669,7 @@ def delete_task(task_id):
         return True
 
 
-def list_tasks(tenant_id=None, group_id=None, participant_agent_id=None, project_id=None, limit=200):
+def list_tasks(tenant_id=None, group_id=None, participant_agent_id=None, project_id=None, limit=200, before_task_id=None):
     with connect() as conn:
         conditions = []
         params = []
@@ -3687,6 +3687,12 @@ def list_tasks(tenant_id=None, group_id=None, participant_agent_id=None, project
             # in -- assignee, creator, or sender/recipient of a message.
             conditions.append(_task_participant_clause("tasks"))
             params.extend([participant_agent_id] * 6)
+        if before_task_id is not None:
+            # Cursor page: rows older than the cursor task (rowid order
+            # matches the created_at,rowid list order for paging).
+            conditions.append(
+                "rowid < COALESCE((SELECT rowid FROM tasks WHERE task_id = ?), 0)")
+            params.append(before_task_id)
         where = f" WHERE {' AND '.join(conditions)}" if conditions else ""
         if limit is None:
             rows = conn.execute(
@@ -3708,6 +3714,33 @@ def list_tasks(tenant_id=None, group_id=None, participant_agent_id=None, project
         d.pop("_rowid", None)
         out.append(clean_surrogates_deep(d))
     return out
+
+
+def count_tasks_filtered(tenant_id=None, group_id=None,
+                         participant_agent_id=None, project_id=None,
+                         before_task_id=None):
+    """Total for the GET /tasks pagination contract (same filters and
+    participant visibility as list_tasks; before_task_id counts the
+    remaining older rows for has_more)."""
+    conditions, params = [], []
+    if tenant_id:
+        conditions.append("tenant_id = ?"); params.append(tenant_id)
+    if group_id is not None:
+        conditions.append("group_id = ?"); params.append(group_id)
+    if project_id is not None:
+        conditions.append("project_id = ?"); params.append(project_id)
+    if participant_agent_id is not None:
+        conditions.append(_task_participant_clause("tasks"))
+        params.extend([participant_agent_id] * 6)
+    if before_task_id is not None:
+        conditions.append(
+            "rowid < COALESCE((SELECT rowid FROM tasks WHERE task_id = ?), 0)")
+        params.append(before_task_id)
+    where = f" WHERE {' AND '.join(conditions)}" if conditions else ""
+    with connect() as conn:
+        row = conn.execute(
+            f"SELECT COUNT(*) AS n FROM tasks{where}", tuple(params)).fetchone()
+    return int(row["n"])
 
 
 def count_active_tasks(tenant_id=None, participant_agent_id=None):
@@ -4778,6 +4811,21 @@ def list_deliveries(tenant_id, recipient_agent_id=None, status=None,
         return [dict(r) for r in conn.execute(sql, params).fetchall()]
 
 
+def count_deliveries_filtered(tenant_id, recipient_agent_id=None,
+                              status=None, before_cursor=None):
+    """Total for the GET /deliveries/mine pagination contract."""
+    sql = "SELECT COUNT(*) AS n FROM deliveries WHERE tenant_id = ?"
+    params = [tenant_id]
+    if recipient_agent_id:
+        sql += " AND recipient_agent_id = ?"; params.append(recipient_agent_id)
+    if status:
+        sql += " AND status = ?"; params.append(status)
+    if before_cursor is not None:
+        sql += " AND rowid < ?"; params.append(int(before_cursor))
+    with connect() as conn:
+        return int(conn.execute(sql, params).fetchone()["n"])
+
+
 def prune_deliveries(acked_days=30, notice_days=30, undelivered_days=90):
     """Delete terminal delivery rows past retention so the table (and
     every list/watch scan) stays small. Pending rows are never
@@ -5283,7 +5331,7 @@ def get_receipt(message_id):
 def list_messages(task_id):
     with connect() as conn:
         rows = conn.execute(
-            "SELECT * FROM messages WHERE task_id = ? ORDER BY created_at",
+            "SELECT rowid AS seq, * FROM messages WHERE task_id = ? ORDER BY created_at, rowid",
             (task_id,),
         ).fetchall()
         # Receipts in one query on the same connection: the old
@@ -6264,6 +6312,25 @@ def list_fleet_task_links(tenant_id):
             "SELECT * FROM fleet_task_links WHERE tenant_id = ?", (tenant_id,)
         ).fetchall()
         return {r["fleet_task_id"]: r["hub_task_id"] for r in rows}
+
+
+def get_fleet_task_link_for_hub(tenant_id, hub_task_id):
+    """One linked fleet id for a hub task (timeline: no full link scan)."""
+    with connect() as conn:
+        row = conn.execute(
+            "SELECT fleet_task_id FROM fleet_task_links "
+            "WHERE tenant_id = ? AND hub_task_id = ?",
+            (tenant_id, hub_task_id)).fetchone()
+    return row["fleet_task_id"] if row else None
+
+
+def get_fleet_task_link_for_fleet(tenant_id, fleet_task_id):
+    with connect() as conn:
+        row = conn.execute(
+            "SELECT hub_task_id FROM fleet_task_links "
+            "WHERE tenant_id = ? AND fleet_task_id = ?",
+            (tenant_id, fleet_task_id)).fetchone()
+    return row["hub_task_id"] if row else None
 
 
 def get_fleet_action_approval_by_card(tenant_id, card_id):
