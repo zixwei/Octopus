@@ -322,8 +322,21 @@ def test_prefilled_id_self_report_reserved_and_dupe_name_rejected(client):
 def test_suspend_invalidates_pending_reconnect_code_and_keeps_status(client):
     original = _connect(client, "xuse")
     code = _issue(client, "xuse").json()["code"]
+    code_hash = hash_key(code)
     suspended = client.post("/agents/xuse/suspend", headers=TENANT, json={})
     assert suspended.status_code == 200, suspended.text
+
+    # Pin the suspension revocation itself before redemption can mask a
+    # missing hook by rejecting solely because the member is non-Active.
+    from app import storage
+
+    with storage.connect() as conn:
+        code_row = conn.execute(
+            "SELECT used_at, revoked_at FROM connect_codes WHERE code_hash=?",
+            (code_hash,),
+        ).fetchone()
+    assert code_row is not None and code_row["used_at"] is None
+    assert code_row["revoked_at"] is not None
 
     rejected = client.post("/connect/redeem", json={"code": code})
     unknown = client.post("/connect/redeem", json={"code": "not-a-real-code"})
