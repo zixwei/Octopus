@@ -472,6 +472,18 @@ def _guarded(request: Request, realm: str, x_api_key: str, check):
 
 def _check_client_key(request: Request, x_api_key: str) -> dict:
     presented = keyhash.presented_hashes(x_api_key, _pepper())
+    # P2 (#q4hrx1) G1: a tenant key exchanged for a browser session is
+    # tombstoned by hash and never revives on the old key path.
+    try:
+        from app import browser_sessions as _bs
+
+        if _bs.tenant_key_revoked(list(presented.values())):
+            raise HTTPException(status_code=401, detail="invalid or missing API key")
+    except HTTPException:
+        raise
+    except Exception:
+        # Tombstone store unreadable: fail closed, never revive (G1).
+        raise HTTPException(status_code=401, detail="invalid or missing API key")
     # All three lookups always run (no short-circuit), each over every entry.
     entry = keyhash.find(presented, _hashed_entries(_agent_key_map()))
     if entry is None:
@@ -539,8 +551,57 @@ def _check_client_key(request: Request, x_api_key: str) -> dict:
     return auth
 
 
+# P2 (#q4hrx1): cookie-forbidden prefixes live in browser_sessions
+# (single table, shared with the CSRF middleware).
+
+
+def _session_auth(request: Request):
+    from app import browser_sessions as _bs
+
+    # Single normalization pipeline: middleware parsed the cookie once
+    # into scope; never re-parse via Starlette (#381 B-CSRF-DESYNC).
+    token = _bs.session_token_from_scope(request.scope)
+    if not token:
+        return None
+    path = request.url.path.rstrip("/") or "/"
+    if any(path == p or path.startswith(p + "/")
+           for p in _bs.COOKIE_FORBIDDEN_PREFIXES):
+        raise HTTPException(status_code=401, detail="session cookie not accepted here")
+    sess = _bs.validate_session(token, touch=False)
+    if sess is None:
+        raise HTTPException(status_code=401, detail="invalid or expired session")
+    # P2: emergency stop revokes all sessions of the tenant (M-2 set),
+    # checked before any idle touch; stop-read errors fail closed.
+    try:
+        from app import mcp_policy as _mp
+
+        stopped = _mp.emergency_stop_active()
+    except Exception:
+        raise HTTPException(status_code=401, detail="emergency_stop")
+    if stopped:
+        _bs.revoke_all(sess["tenant_id"], reason="emergency_stop")
+        raise HTTPException(status_code=401, detail="emergency_stop")
+    # B-SESSION-REVALIDATE (#381): the touching re-validate is
+    # authoritative. None (revoked/expired/epoch bump between the two
+    # reads) is 401, never a fallback to the first snapshot.
+    sess = _bs.validate_session(token)
+    if sess is None:
+        raise HTTPException(status_code=401, detail="invalid or expired session")
+    auth = {"tenant_id": sess["tenant_id"], "agent_id": None,
+            "auth_kind": "session", "role": sess["role"],
+            "session_epoch": sess["session_epoch"],
+            "role_epoch": sess["role_epoch"],
+            "session_id_hash": sess["id_hash"]}
+    request.state.auth = auth
+    request.state.session = sess
+    return auth
+
+
 def _resolve(request: Request, x_api_key: str | None) -> dict:
     if not x_api_key:
+        auth = _session_auth(request)
+        if auth is not None:
+            return auth
         # Nothing presented, nothing guessed: refused, not counted.
         raise HTTPException(status_code=401, detail="invalid or missing API key")
     return _guarded(request, "client", x_api_key, _check_client_key)
@@ -614,6 +675,9 @@ def require_task_auth(request: Request, x_api_key: str | None = Header(default=N
     endpoint keeps require_api_key, so the operator key still gets 401
     there (see test_operator_key_does_not_pass_tenant_endpoints)."""
     if not x_api_key:
+        auth = _session_auth(request)
+        if auth is not None:
+            return auth
         # Nothing presented, nothing guessed: refused, not counted.
         raise HTTPException(status_code=401, detail="invalid or missing API key")
     return _enforce_agent_scope(

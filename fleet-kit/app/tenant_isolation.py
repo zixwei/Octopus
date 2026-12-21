@@ -470,4 +470,11 @@ ROUTES_WITHOUT_AUTH_DEPENDENCY = frozenset({
     ("POST", "/webhooks/platform"),
     ("GET", "/mcp"),
     ("POST", "/mcp"),
+    # P2 (#q4hrx1) session routes authenticating by the session cookie
+    # itself (identity._session_auth / validate_session in-handler);
+    # POST /auth/session and /exchange carry require_tenant_auth
+    # Depends and are deliberately not listed here.
+    ("GET", "/auth/session"),
+    ("DELETE", "/auth/session"),
+    ("POST", "/auth/session/rotate"),
 })

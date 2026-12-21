@@ -215,7 +215,7 @@ def replay_rows(tenant_id, since_seq, tasks):
     )
 
 
-async def stream_response_body(tenant_id, since_seq, tasks):
+async def stream_response_body(tenant_id, since_seq, tasks, session_check=None):
     """Generator consumed by the StreamingResponse in app/main.py.
 
     - since_seq is None: no replay at all (design §2.5 step 5: a first
@@ -239,6 +239,8 @@ async def stream_response_body(tenant_id, since_seq, tasks):
     """
     # Register first (see docstring): the queue must exist before the
     # first replay yield suspends this generator.
+    if session_check is not None and not session_check():
+        return
     sub = Subscriber(tenant_id, tasks)
     registry.add(sub)
     # Watermark for live-queue dedup: seqs at or below it are already
@@ -258,6 +260,8 @@ async def stream_response_body(tenant_id, since_seq, tasks):
                 )
             else:
                 for row in rows:
+                    if session_check is not None and not session_check():
+                        return
                     envelope = clean_surrogates_deep(loads_stored_json(
                     row["envelope_json"],
                     {"_unparseable_envelope": True}))
@@ -274,12 +278,18 @@ async def stream_response_body(tenant_id, since_seq, tasks):
                     sub.queue.get(), timeout=HEARTBEAT_INTERVAL_SECONDS
                 )
             except asyncio.TimeoutError:
+                # P2: verify session epoch/expiry before each heartbeat;
+                # revoked/expired/emergency sessions close within 15s.
+                if session_check is not None and not session_check():
+                    break
                 yield heartbeat_frame()
                 continue
             if sub.disconnected:
                 break
             if seq <= watermark:
                 continue
+            if session_check is not None and not session_check():
+                break
             yield sse_frame(event_type, envelope, event_id=seq)
     finally:
         registry.remove(sub)
