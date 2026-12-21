@@ -14,6 +14,7 @@ Design: design-cloud-slimming-conforming-20261221.md P2 v2-v2.5.
 import hashlib
 import hmac
 import os
+import re
 import secrets
 import threading
 import time
@@ -27,6 +28,10 @@ MAX_SESSIONS = 10
 EXCHANGE_IP_LIMIT = 10
 EXCHANGE_TENANT_LIMIT = 30
 ALLOWED_HOSTS_ENV = "OCTOPUS_ALLOWED_HOSTS"
+# Session cookie is never accepted on MCP / OAuth minting / redeem.
+# Single table shared by middleware (401 before handler) and identity.
+COOKIE_FORBIDDEN_PREFIXES = ("/mcp", "/oauth/register", "/oauth/authorize",
+                             "/oauth/token", "/connect/redeem")
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS browser_sessions (
@@ -208,16 +213,16 @@ def tombstone_tenant_key(presented_key_hashes, tenant_id, now=None):
 
 
 def tenant_key_revoked(presented_key_hashes):
-    try:
-        with _conn() as conn:
-            ensure_schema(conn)
-            for h in presented_key_hashes:
-                if conn.execute(
-                        "SELECT 1 FROM revoked_tenant_keys WHERE key_hash=?",
-                        (h,)).fetchone():
-                    return True
-    except Exception:
-        return False  # DB not initialised: caller auth still fail-closed
+    """True if any hash is tombstoned. DB errors propagate: the caller
+    must fail closed (401), never treat an unreadable tombstone store
+    as "not revoked" (G1, #381 B-TOMBSTONE-FAILOPEN)."""
+    with _conn() as conn:
+        ensure_schema(conn)
+        for h in presented_key_hashes:
+            if conn.execute(
+                    "SELECT 1 FROM revoked_tenant_keys WHERE key_hash=?",
+                    (h,)).fetchone():
+                return True
     return False
 
 
@@ -230,6 +235,96 @@ def cookie_header(token):
 def clear_cookie_header():
     return (f"{COOKIE_NAME}=; Secure; HttpOnly; SameSite=Strict; "
             f"Path=/; Max-Age=0")
+
+
+# --- Single cookie normalization pipeline (#381 B-CSRF-DESYNC) -------
+# Middleware parses the raw Cookie header(s) ONCE with this function and
+# stores the result in scope["octopus_session_cookie"]; identity, the
+# session endpoints and SSE read only that scope value. Nothing else
+# may parse the cookie (Starlette request.cookies normalization differs:
+# quoted values, whitespace variants and duplicates desync CSRF).
+# Canonical segment: optional single leading space (the "; " separator
+# browsers emit), exact name, "=", token_urlsafe value (no padding).
+_CANONICAL_SEGMENT = re.compile(
+    r"^ ?" + re.escape(COOKIE_NAME) + r"=([A-Za-z0-9_-]+)$")
+_NAME_MENTION = re.compile(
+    r"(?<![A-Za-z0-9_-])" + re.escape(COOKIE_NAME) + r"(?![A-Za-z0-9_-])",
+    re.IGNORECASE)
+
+
+def parse_session_cookie(headers):
+    """headers: iterable of (name, value) str/bytes pairs (ASGI raw).
+
+    Returns (token_or_None, ambiguous_bool). Ambiguous = the session
+    name is implicated in any non-canonical shape: quoted value/name,
+    whitespace around name or value, tab/double-space separator,
+    duplicate same-name segments, multiple Cookie headers carrying it,
+    case-variant name, comma-joined, or a quoted segment swallowing
+    the separator before it. Other cookies (incl. $Version, empty
+    segments) never implicate it."""
+    values = []
+    for name, value in headers or []:
+        if isinstance(name, bytes):
+            name = name.decode("latin-1")
+        if name.lower() == "cookie":
+            if isinstance(value, bytes):
+                value = value.decode("latin-1")
+            values.append(value)
+    token = None
+    ambiguous = False
+    seen = 0
+    for header in values:
+        quote_open = False
+        for segment in header.split(";"):
+            if segment == "" or segment == " ":
+                continue  # empty segment: skipped, not ambiguous
+            m = _CANONICAL_SEGMENT.match(segment)
+            if m and not quote_open:
+                seen += 1
+                token = m.group(1)
+            elif _NAME_MENTION.search(segment):
+                seen += 1
+                ambiguous = True
+            if segment.count('"') % 2 == 1:
+                quote_open = not quote_open
+        if quote_open and seen:
+            ambiguous = True
+    if seen > 1:
+        ambiguous = True
+    if ambiguous:
+        return None, True
+    return token, False
+
+
+def session_token_from_scope(scope):
+    """Authoritative token: scope value set by middleware, else None.
+    Never re-parses headers (dual-parse resurrection)."""
+    parsed = (scope or {}).get("octopus_session_cookie")
+    if not parsed:
+        return None
+    token, ambiguous = parsed
+    return None if ambiguous else token
+
+
+def session_alive(token):
+    """SSE liveness: valid session and no emergency stop. Stop revokes
+    all tenant sessions in DB (permanent, survives stop lift); a stop
+    read error fails closed. Never touches idle deadline."""
+    if not token:
+        return False
+    sess = validate_session(token, touch=False)
+    if sess is None:
+        return False
+    from app import mcp_policy as _mp
+
+    try:
+        stopped = _mp.emergency_stop_active()
+    except Exception:
+        return False
+    if stopped:
+        revoke_all(sess["tenant_id"], reason="emergency_stop")
+        return False
+    return True
 
 
 def allowed_hosts():
@@ -292,31 +387,168 @@ class ExchangeLimiter:
 
 exchange_limiter = ExchangeLimiter()
 
-# Cookie-authenticated write matrix (v2.4). Login/exchange are key-auth
-# bootstrap (Origin/Host + custom header, no session token exists yet).
+# Cookie-authenticated write matrix (v2.4 registry, #381 B-TEST):
+# every session-reachable write, enumerated from the route table
+# (recursive through lazy included routers): dependencies in
+# {require_api_key, require_tenant_auth, require_task_auth,
+# require_budget_admin, require_api_or_bearer, _require_api_or_bearer}
+# (all accept the session via identity._resolve), minus bootstrap
+# login/exchange (key-auth, session refused), plus the DELETE/rotate
+# session endpoints. Agent-only and no-auth writes (oauth/mcp/redeem/
+# webhooks/a2a) are excluded by dependency, not hand-list. The test
+# re-enumerates and asserts equality; middleware CSRF covers all.
 COOKIE_WRITE_MATRIX = frozenset({
+    ("POST", "/adapter/runs/{run_id}/result"),
+    ("POST", "/admin/sessions/revoke-all"),
+    ("POST", "/agents"),
+    ("PUT", "/agents/order"),
+    ("PATCH", "/agents/{agent_id}"),
+    ("PUT", "/agents/{agent_id}/adapter"),
+    ("POST", "/agents/{agent_id}/approve"),
+    ("POST", "/agents/{agent_id}/card"),
+    ("POST", "/agents/{agent_id}/connect/revoke"),
+    ("POST", "/agents/{agent_id}/digest/collect"),
+    ("POST", "/agents/{agent_id}/disconnect"),
+    ("POST", "/agents/{agent_id}/identity"),
+    ("POST", "/agents/{agent_id}/identity/release"),
+    ("POST", "/agents/{agent_id}/invoke"),
+    ("POST", "/agents/{agent_id}/subscription"),
+    ("POST", "/agents/{agent_id}/subscription/revoke"),
+    ("POST", "/agents/{agent_id}/subscription/verify"),
+    ("POST", "/agents/{agent_id}/suspend"),
+    ("PUT", "/agents/{agent_id}/wake"),
+    ("POST", "/agents/{agent_id}/wake/isolated"),
+    ("DELETE", "/approval-grants/{grant_id}"),
+    ("POST", "/approvals"),
+    ("POST", "/approvals/approve-all-routine"),
+    ("POST", "/approvals/{approval_id}/always-allow"),
+    ("POST", "/approvals/{approval_id}/approve"),
+    ("POST", "/approvals/{approval_id}/deny"),
     ("DELETE", "/auth/session"),
     ("POST", "/auth/session/rotate"),
-    ("POST", "/tasks"),
-    ("PATCH", "/tasks/{id}"),
-    ("POST", "/tasks/{id}/messages"),
-    ("POST", "/group-chats"),
-    ("POST", "/group-chats/{id}/messages"),
-    ("POST", "/approvals/{id}/decide"),
-    ("POST", "/approvals/approve-all-routine"),
-    ("POST", "/agents/connect-codes"),
-    ("POST", "/agents/{id}/suspend"),
-    ("POST", "/agents/{id}/disconnect"),
-    ("POST", "/agents/{id}/revoke"),
-    ("PUT", "/secrets/{name}"),
-    ("DELETE", "/secrets/{name}"),
-    ("POST", "/oauth/{provider}/start"),
-    ("DELETE", "/oauth/{provider}/binding"),
+    ("POST", "/blackboard"),
+    ("PATCH", "/blackboard/{post_id}/pin"),
+    ("POST", "/budgets/{tenant_id}/cost"),
+    ("PUT", "/budgets/{tenant_id}/limit"),
+    ("POST", "/connect-codes"),
+    ("POST", "/connectors"),
+    ("POST", "/connectors/{connector_id}/disable"),
+    ("POST", "/connectors/{connector_id}/enable"),
+    ("POST", "/costs"),
+    ("PUT", "/costs/agents/{agent_id}/profile"),
+    ("POST", "/deliveries/retry-due"),
+    ("POST", "/deliveries/{delivery_id}/resend"),
+    ("POST", "/dispatch/import-history"),
+    ("POST", "/dispatch/quota-sync"),
     ("POST", "/files"),
-    ("DELETE", "/files/{id}"),
-    ("POST", "/import"),
-    ("POST", "/admin/allowlist"),
-    ("POST", "/admin/sessions/revoke-all"),
+    ("POST", "/files/url"),
+    ("DELETE", "/files/{file_id}"),
+    ("POST", "/fleet/action-cards"),
+    ("POST", "/fleet/action-cards/{card_id}/execute"),
+    ("POST", "/fleet/attempts/{attempt_id}/deliver"),
+    ("POST", "/fleet/attempts/{attempt_id}/fail"),
+    ("POST", "/fleet/attempts/{attempt_id}/failure"),
+    ("POST", "/fleet/attempts/{attempt_id}/release"),
+    ("POST", "/fleet/attempts/{attempt_id}/snapshot"),
+    ("POST", "/fleet/heartbeat"),
+    ("POST", "/fleet/questions"),
+    ("POST", "/fleet/questions/{question_id}/resolve"),
+    ("POST", "/fleet/stocktake-categories"),
+    ("POST", "/fleet/sweep"),
+    ("POST", "/fleet/tasks"),
+    ("POST", "/fleet/tasks/{task_id}/amend"),
+    ("POST", "/fleet/tasks/{task_id}/category"),
+    ("POST", "/fleet/tasks/{task_id}/claim"),
+    ("POST", "/fleet/tasks/{task_id}/complete"),
+    ("POST", "/fleet/tasks/{task_id}/handoff"),
+    ("POST", "/fleet/tasks/{task_id}/return-expired"),
+    ("POST", "/fleet/tasks/{task_id}/review"),
+    ("POST", "/fleet/tasks/{task_id}/transition"),
+    ("POST", "/github/locks"),
+    ("POST", "/github/locks/{lock_id}/release"),
+    ("POST", "/github/pr-links"),
+    ("POST", "/group-chats"),
+    ("POST", "/group-chats/{chat_id}/collab-runs"),
+    ("POST", "/group-chats/{chat_id}/collab-runs/{run_id}/advance"),
+    ("POST", "/group-chats/{chat_id}/collab-runs/{run_id}/stop"),
+    ("POST", "/group-chats/{chat_id}/delete"),
+    ("POST", "/group-chats/{chat_id}/final"),
+    ("POST", "/group-chats/{chat_id}/final/ack"),
+    ("POST", "/group-chats/{chat_id}/final/unseal"),
+    ("POST", "/group-chats/{chat_id}/goal"),
+    ("POST", "/group-chats/{chat_id}/handoffs"),
+    ("POST", "/group-chats/{chat_id}/members"),
+    ("POST", "/group-chats/{chat_id}/members/{agent_id}/remove"),
+    ("POST", "/group-chats/{chat_id}/messages"),
+    ("POST", "/group-chats/{chat_id}/pin"),
+    ("POST", "/group-chats/{chat_id}/relay-policy"),
+    ("POST", "/group-chats/{chat_id}/rename"),
+    ("POST", "/group-chats/{chat_id}/shared-context/ops"),
+    ("POST", "/group-chats/{chat_id}/shared-context/sync"),
+    ("POST", "/group-chats/{chat_id}/unpin"),
+    ("POST", "/inbox/read"),
+    ("POST", "/inbox/unread"),
+    ("POST", "/memories"),
+    ("POST", "/memories/archive-task"),
+    ("POST", "/memories/import"),
+    ("DELETE", "/memories/{memory_id}"),
+    ("PATCH", "/memories/{memory_id}"),
+    ("POST", "/memories/{memory_id}/archive"),
+    ("POST", "/memories/{memory_id}/confirm"),
+    ("POST", "/memories/{memory_id}/reject"),
+    ("POST", "/memories/{memory_id}/rollback"),
+    ("POST", "/memories/{memory_id}/undo"),
+    ("POST", "/plugins/install"),
+    ("DELETE", "/plugins/{plugin_id}"),
+    ("POST", "/plugins/{plugin_id}/disable"),
+    ("POST", "/plugins/{plugin_id}/enable"),
+    ("POST", "/plugins/{plugin_id}/update-check"),
+    ("POST", "/projects"),
+    ("PUT", "/projects/order"),
+    ("DELETE", "/projects/{project_id}"),
+    ("PATCH", "/projects/{project_id}"),
+    ("POST", "/runners/register"),
+    ("POST", "/runners/{runner_id}/heartbeat"),
+    ("POST", "/secrets"),
+    ("POST", "/secrets/rotate"),
+    ("DELETE", "/secrets/{name}"),
+    ("PUT", "/secrets/{name}/expiry"),
+    ("PUT", "/secrets/{name}/grants"),
+    ("PUT", "/skills/auto-recommend"),
+    ("POST", "/skills/refresh"),
+    ("DELETE", "/skills/{slug}/install"),
+    ("POST", "/skills/{slug}/install"),
+    ("POST", "/tasks"),
+    ("POST", "/tasks/batch"),
+    ("POST", "/tasks/batch-archive"),
+    ("POST", "/tasks/batch-delete"),
+    ("DELETE", "/tasks/{task_id}"),
+    ("POST", "/tasks/{task_id}/approvals"),
+    ("POST", "/tasks/{task_id}/archive"),
+    ("POST", "/tasks/{task_id}/artifacts"),
+    ("POST", "/tasks/{task_id}/artifacts/{artifact_id}/chunks"),
+    ("POST", "/tasks/{task_id}/artifacts/{artifact_id}/complete"),
+    ("POST", "/tasks/{task_id}/handoff"),
+    ("POST", "/tasks/{task_id}/messages"),
+    ("POST", "/tasks/{task_id}/relay"),
+    ("POST", "/tasks/{task_id}/session/ended"),
+    ("POST", "/tasks/{task_id}/session/started"),
+    ("POST", "/tasks/{task_id}/status"),
+    ("POST", "/tasks/{task_id}/unarchive"),
+    ("POST", "/workflow-runs/{run_id}/reconcile"),
+    ("POST", "/workflows/templates"),
+    ("DELETE", "/workflows/{workflow_id}"),
+    ("POST", "/workflows/{workflow_id}/runs"),
+})
+
+# Credential-minting writes inside the matrix, explicitly registered:
+# 2xx returns a secret/token or activates a credential.
+CREDENTIAL_MINT_WRITES = frozenset({
+    ("POST", "/auth/session/rotate"),
+    ("POST", "/connect-codes"),
+    ("POST", "/secrets"),
+    ("POST", "/secrets/rotate"),
+    ("POST", "/agents/{agent_id}/approve"),
 })
 
 # Closed set for PWA IndexedDB cleanup (v2.5): exact names only.

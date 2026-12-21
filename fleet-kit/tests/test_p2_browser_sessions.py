@@ -1,6 +1,8 @@
 """P2 (#q4hrx1) session/CSRF pins, design v2-v2.5."""
+import asyncio
 import json
 import pathlib
+import re
 
 import pytest
 from fastapi.testclient import TestClient
@@ -92,12 +94,33 @@ def test_session_auth_read_and_csrf_triple_write(client):
     assert client.get("/auth/session").status_code == 200
 
 
-def test_cookie_rejected_on_mcp_and_oauth_mint(client):
-    login(client)
-    assert client.post("/mcp", json={}).status_code in (401, 403)
-    assert client.post("/oauth/token", data={}).status_code in (400, 401, 403)
+def test_cookie_rejected_on_mcp_and_oauth_mint(client, monkeypatch):
+    # Triple-complete (Origin/Host + session CSRF) so only the session
+    # layer can refuse: clearing COOKIE_FORBIDDEN_PREFIXES turns the
+    # /mcp and /oauth/token pins red (#381 B-TEST). The OAuth client is
+    # real, so without the session-layer reject the token handler
+    # would answer invalid_grant (400), not 401.
+    monkeypatch.setenv("AI_FLEET_HUB_PUBLIC_URL", "https://hub.example")
+    bare = TestClient(app, base_url="https://hub.example")
+    reg = bare.post("/oauth/register", json={
+        "client_name": "probe",
+        "redirect_uris": ["https://hub.example/cb"],
+        "grant_types": ["authorization_code", "refresh_token"],
+        "response_types": ["code"],
+        "token_endpoint_auth_method": "none",
+        "scope": "octopus:read"})
+    assert reg.status_code == 201, reg.text
+    r = login(client)
+    hdr = {**ORIGIN, "X-Octopus-CSRF": r.json()["csrf_token"]}
+    assert client.post("/mcp", json={}, headers=hdr).status_code == 401
+    tok = client.post("/oauth/token", headers=hdr, data={
+        "grant_type": "authorization_code",
+        "client_id": reg.json()["client_id"], "code": "bogus"})
+    assert tok.status_code == 401, tok.text
+    assert "session cookie" in tok.text
     # agent endpoint: session is not an agent credential
-    assert client.post("/deliveries/x/ack", json={}).status_code in (401, 403, 404)
+    assert client.post("/deliveries/x/ack", json={},
+                       headers=hdr).status_code == 401
 
 
 def test_cap_kick_oldest_and_revoke_all_epoch(client):
@@ -174,6 +197,29 @@ def test_exchange_rate_boundary_ip(client):
     assert n == 10
 
 
+def test_exchange_tenant_limit_http_30_ok_31_429(client):
+    # Distinct IPs so the IP limit (10) never masks the tenant limit.
+    for i in range(30):
+        c = TestClient(app, base_url="https://hub.example",
+                       client=(f"10.0.0.{i + 1}", 12345))
+        r = c.post("/auth/session/exchange", headers={
+            "X-API-Key": f"exchange-key-{i}", "X-Octopus-CSRF": "bootstrap",
+            **ORIGIN})
+        assert r.status_code == 200, (i, r.text)  # 30th succeeds
+    c = TestClient(app, base_url="https://hub.example",
+                   client=("10.0.1.1", 12345))
+    r = c.post("/auth/session/exchange", headers={
+        "X-API-Key": "exchange-key-30", "X-Octopus-CSRF": "bootstrap",
+        **ORIGIN})
+    assert r.status_code == 429
+    # over-limit: key not revoked, no session created for it
+    assert c.get("/agents", headers={
+        "X-API-Key": "exchange-key-30"}).status_code == 200
+    with db.connect() as conn:
+        n = conn.execute("SELECT COUNT(*) FROM browser_sessions").fetchone()[0]
+    assert n == 30
+
+
 def test_exchange_tenant_limit_unit():
     lim = bs.ExchangeLimiter()
     for i in range(30):
@@ -181,9 +227,31 @@ def test_exchange_tenant_limit_unit():
     assert not lim.allow("tenant:x", bs.EXCHANGE_TENANT_LIMIT, now=104.0)
 
 
-def test_sse_session_check_and_heartbeat():
+def test_sse_session_check_and_heartbeat(client, monkeypatch):
     from app import events
     assert events.HEARTBEAT_INTERVAL_SECONDS == 15
+    monkeypatch.setattr(events, "HEARTBEAT_INTERVAL_SECONDS", 0.05)
+    token = cookie_of(login(client))
+
+    async def drive(check):
+        gen = events.stream_response_body(TENANT, None, None,
+                                          session_check=check)
+        try:
+            first = await asyncio.wait_for(gen.__anext__(), timeout=2)
+            assert b"heartbeat" in first or first  # stream is live
+            return gen
+        except Exception:
+            await gen.aclose()
+            raise
+
+    async def revoke_ends():
+        gen = await drive(lambda: bs.session_alive(token))
+        bs.revoke_session(token, reason="test")
+        with pytest.raises(StopAsyncIteration):
+            await asyncio.wait_for(gen.__anext__(), timeout=2)
+        await gen.aclose()
+
+    asyncio.run(revoke_ends())
 
 
 def test_pwa_closed_set_and_no_key_storage():
@@ -198,6 +266,157 @@ def test_pwa_closed_set_and_no_key_storage():
 
 
 def test_cookie_write_matrix_registered():
-    assert ("POST", "/import") in bs.COOKIE_WRITE_MATRIX
-    assert ("POST", "/admin/sessions/revoke-all") in bs.COOKIE_WRITE_MATRIX
-    assert len(bs.COOKIE_WRITE_MATRIX) == 22
+    # Auto-enumerate the session-reachable write set from the route
+    # table (recursive through lazy included routers) and assert the
+    # registry equals it exactly, real paths only (#381 B-TEST).
+    session_deps = {"require_api_key", "require_tenant_auth",
+                    "require_task_auth", "require_budget_admin",
+                    "require_api_or_bearer", "_require_api_or_bearer"}
+    bootstrap = {("POST", "/auth/session"),
+                 ("POST", "/auth/session/exchange")}
+
+    def walk(routes):
+        for r in routes:
+            orig = getattr(r, "original_router", None)
+            if orig is not None:
+                yield from walk(orig.routes)
+            else:
+                yield r
+
+    def dep_names(d):
+        out = []
+        for sub in getattr(d, "dependencies", []) or []:
+            out.append(getattr(getattr(sub, "call", None), "__name__", ""))
+            out += dep_names(sub)
+        return out
+
+    enumerated = set()
+    for r in walk(app.routes):
+        for m in getattr(r, "methods", None) or set():
+            if m in ("GET", "HEAD", "OPTIONS"):
+                continue
+            ds = dep_names(r.dependant) if hasattr(r, "dependant") else []
+            if session_deps & set(ds):
+                enumerated.add((m, r.path))
+    enumerated -= bootstrap
+    enumerated |= {("DELETE", "/auth/session"),
+                   ("POST", "/auth/session/rotate")}
+    assert enumerated == set(bs.COOKIE_WRITE_MATRIX), (
+        "unregistered", sorted(enumerated - set(bs.COOKIE_WRITE_MATRIX)),
+        "stale", sorted(set(bs.COOKIE_WRITE_MATRIX) - enumerated))
+    assert ("POST", "/secrets/rotate") in bs.COOKIE_WRITE_MATRIX
+    assert ("POST", "/connect-codes") in bs.COOKIE_WRITE_MATRIX
+    assert ("POST", "/fleet/sweep") in bs.COOKIE_WRITE_MATRIX
+    # minting writes explicitly registered, subset of the matrix
+    assert bs.CREDENTIAL_MINT_WRITES <= bs.COOKIE_WRITE_MATRIX
+    assert ("POST", "/connect-codes") in bs.CREDENTIAL_MINT_WRITES
+
+
+def _raw_client(cookie_header):
+    c = TestClient(app, base_url="https://hub.example")
+    c.headers["Cookie"] = cookie_header
+    return c
+
+
+def test_cookie_ambiguous_shapes_403(client):
+    # Every non-canonical shape: rotate and /tasks both 403, never
+    # reaching the handler (#381 B-CSRF-DESYNC). Restoring dual parse
+    # or dropping the ambiguity reject turns these red.
+    r = login(client)
+    token = cookie_of(r)
+    name = bs.COOKIE_NAME
+    shapes = [
+        f'{name}="{token}"',                       # quoted value
+        f'"{name}"={token}',                       # quoted name
+        f"{name} ={token}",                        # space before =
+        f"{name}= {token}",                        # space before value
+        f"{name}=\t{token}",                      # tab before value
+        f"{name}={token} ",                        # trailing space
+        f"{name}=invalid; {name}={token}",         # plain-invalid + valid
+        f"{name}={token}; {name}=invalid",         # duplicate valid-first
+        f"{name}={token}; {name}={token}",         # duplicate identical
+        f"{name.lower()}={token}",                 # case-variant name
+        f"a=1, {name}={token}",                    # comma-joined
+        f'x="a; {name}={token}"',                  # quoted swallows ;
+        f"a=1;\t{name}={token}",                  # tab separator
+        f"a=1;  {name}={token}",                  # double-space separator
+        f"{name}={token}=",                       # value with =
+    ]
+    for shape in shapes:
+        c = _raw_client(shape)
+        assert c.post("/auth/session/rotate",
+                      headers=ORIGIN).status_code == 403, shape
+        assert c.post("/tasks", json={"agent_id": "w", "title": "t"},
+                      headers=ORIGIN).status_code == 403, shape
+        assert c.get("/auth/session").status_code == 403, shape
+    # mixed canonical cookie + key -> 403
+    c = _raw_client(f"{name}={token}")
+    assert c.post("/tasks", json={"agent_id": "w", "title": "t"},
+                  headers={**ORIGIN, "X-API-Key": KEY,
+                           "X-Octopus-CSRF": r.json()["csrf_token"]}
+                  ).status_code == 403
+    # positive baseline: canonical among other cookies, $Version and
+    # empty segments do not implicate the session cookie
+    for shape in (f"{name}={token}", f"$Version=1; {name}={token}",
+                  f"; {name}={token};;", f"a=1; {name}={token}; b=2"):
+        c = _raw_client(shape)
+        assert c.get("/auth/session").status_code == 200, shape
+    # token format pin: urlsafe, no padding, canonical regex holds
+    assert re.fullmatch(r"[A-Za-z0-9_-]+", token) and "=" not in token
+
+
+def test_tombstone_store_unavailable_fail_closed(client, monkeypatch):
+    r = client.post("/auth/session/exchange", headers={
+        "X-API-Key": "exchange-key-0", "X-Octopus-CSRF": "bootstrap",
+        **ORIGIN})
+    assert r.status_code == 200, r.text
+
+    def boom():
+        raise RuntimeError("db down")
+
+    monkeypatch.setattr(bs, "_conn", boom)
+    c2 = TestClient(app, base_url="https://hub.example")
+    # exchanged key must not revive; plain tenant key also fail-closed
+    assert c2.get("/agents", headers={
+        "X-API-Key": "exchange-key-0"}).status_code == 401
+    assert c2.get("/agents", headers={
+        "X-API-Key": "exchange-key-1"}).status_code == 401
+
+
+def test_emergency_stop_revokes_session_and_sse(client, monkeypatch):
+    from app import events
+    r = login(client)
+    token = cookie_of(r)
+    with db.connect() as conn:
+        idle_before = conn.execute(
+            "SELECT idle_deadline FROM browser_sessions").fetchone()[0]
+    monkeypatch.setenv("OCTOPUS_MCP_EMERGENCY_STOP", "1")
+    # GET same layer: 401, revokes in DB, idle not extended
+    assert client.get("/auth/session").status_code == 401
+    with db.connect() as conn:
+        row = conn.execute(
+            "SELECT idle_deadline, revoked_at FROM browser_sessions"
+        ).fetchone()
+    assert row[0] == idle_before and row[1] is not None
+    # SSE generator ends under stop even with no prior HTTP call
+    r2 = None
+    monkeypatch.delenv("OCTOPUS_MCP_EMERGENCY_STOP")
+    c2 = TestClient(app, base_url="https://hub.example")
+    token2 = cookie_of(login(c2))
+    monkeypatch.setenv("OCTOPUS_MCP_EMERGENCY_STOP", "1")
+    monkeypatch.setattr(events, "HEARTBEAT_INTERVAL_SECONDS", 0.05)
+
+    async def stop_ends():
+        gen = events.stream_response_body(
+            TENANT, None, None,
+            session_check=lambda: bs.session_alive(token2))
+        with pytest.raises(StopAsyncIteration):
+            await asyncio.wait_for(gen.__anext__(), timeout=2)
+        await gen.aclose()
+
+    asyncio.run(stop_ends())
+    # lifting the stop never revives either session
+    monkeypatch.delenv("OCTOPUS_MCP_EMERGENCY_STOP")
+    assert client.get("/auth/session").status_code == 401
+    assert c2.get("/auth/session").status_code == 401
+    assert bs.session_alive(token) is False

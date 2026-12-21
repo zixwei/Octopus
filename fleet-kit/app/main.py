@@ -521,17 +521,29 @@ class _SessionCsrfMiddleware:
         path = (scope.get("path") or "/").rstrip("/") or "/"
         headers = {k.decode("latin-1").lower(): v.decode("latin-1")
                    for k, v in scope.get("headers") or []}
-        cookie = ""
-        for part in (headers.get("cookie") or "").split(";"):
-            part = part.strip()
-            if part.startswith(_bs.COOKIE_NAME + "="):
-                cookie = part.split("=", 1)[1]
+        # Single normalization pipeline (#381 B-CSRF-DESYNC): parse the
+        # raw cookie header(s) once, store in scope; routes/identity
+        # read only scope. Ambiguous shapes are refused everywhere.
+        cookie, ambiguous = _bs.parse_session_cookie(scope.get("headers"))
+        scope["octopus_session_cookie"] = (cookie, ambiguous)
+        cookie = cookie or ""
         has_key = bool(headers.get("x-api-key")) or (
             (headers.get("authorization") or "").lower().startswith("bearer "))
 
         async def deny(detail):
             resp = JSONResponse({"detail": detail}, status_code=403)
             await resp(scope, receive, send)
+
+        if ambiguous:
+            await deny("ambiguous_credentials")
+            return
+        if cookie and any(path == p or path.startswith(p + "/")
+                          for p in _bs.COOKIE_FORBIDDEN_PREFIXES):
+            resp = JSONResponse(
+                {"detail": "session cookie not accepted here"},
+                status_code=401)
+            await resp(scope, receive, send)
+            return
 
         if cookie and has_key and (method, path) not in self._BOOTSTRAP:
             await deny("mixed_credentials")
@@ -546,7 +558,7 @@ class _SessionCsrfMiddleware:
             await self.app(scope, receive, send)
             return
         if cookie and not has_key:
-            sess = _bs.validate_session(cookie)
+            sess = _bs.validate_session(cookie, touch=False)
             if sess is None:
                 await self.app(scope, receive, send)  # route auth 401s
                 return
@@ -960,10 +972,13 @@ def exchange_browser_session(request: Request,
 @app.get("/auth/session")
 def current_browser_session(request: Request):
     from app import browser_sessions as _bs
-    token = request.cookies.get(_bs.COOKIE_NAME) or ""
-    sess = _bs.validate_session(token)
-    if sess is None:
+    from app.identity import _session_auth
+    # Same layer as every session route: stop revokes + 401, no touch
+    # during stop (#381 B-STOP-SSE).
+    if _session_auth(request) is None:
         raise HTTPException(status_code=401, detail="invalid or expired session")
+    token = _bs.session_token_from_scope(request.scope) or ""
+    sess = request.state.session
     return {"tenant_id": sess["tenant_id"], "role": sess["role"],
             "csrf_token": _bs.csrf_for(token),
             "session_epoch": sess["session_epoch"],
@@ -974,7 +989,7 @@ def current_browser_session(request: Request):
 @app.delete("/auth/session")
 def delete_browser_session(request: Request):
     from app import browser_sessions as _bs
-    token = request.cookies.get(_bs.COOKIE_NAME) or ""
+    token = _bs.session_token_from_scope(request.scope) or ""
     sess = _bs.validate_session(token, touch=False)
     _bs.revoke_session(token, reason="logout")
     if sess:
@@ -991,7 +1006,7 @@ def delete_browser_session(request: Request):
 @app.post("/auth/session/rotate")
 def rotate_browser_session(request: Request):
     from app import browser_sessions as _bs
-    token = request.cookies.get(_bs.COOKIE_NAME) or ""
+    token = _bs.session_token_from_scope(request.scope) or ""
     out = _bs.rotate_session(token, ua=request.headers.get("user-agent", ""))
     if out is None:
         raise HTTPException(status_code=401, detail="invalid or expired session")
@@ -3821,8 +3836,10 @@ async def events_stream(
     _check = None
     if auth.get("auth_kind") == "session":
         from app import browser_sessions as _bs
-        _tok = request.cookies.get(_bs.COOKIE_NAME) or ""
-        _check = lambda: _bs.validate_session(_tok, touch=False) is not None  # noqa: E731
+        _tok = _bs.session_token_from_scope(request.scope) or ""
+        # Stop-aware: emergency stop closes the stream and revokes in
+        # DB, so lifting the stop never revives the session.
+        _check = lambda: _bs.session_alive(_tok)  # noqa: E731
     return StreamingResponse(
         events_service.stream_response_body(
             tenant_id, since, task_filter, session_check=_check),

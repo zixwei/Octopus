@@ -217,6 +217,8 @@ async def stream_response_body(tenant_id, since_seq, tasks, session_check=None):
     """
     # Register first (see docstring): the queue must exist before the
     # first replay yield suspends this generator.
+    if session_check is not None and not session_check():
+        return
     sub = Subscriber(tenant_id, tasks)
     registry.add(sub)
     # Watermark for live-queue dedup: seqs at or below it are already
@@ -234,6 +236,8 @@ async def stream_response_body(tenant_id, since_seq, tasks, session_check=None):
                 )
             else:
                 for row in rows:
+                    if session_check is not None and not session_check():
+                        return
                     envelope = clean_surrogates_deep(loads_stored_json(
                     row["envelope_json"],
                     {"_unparseable_envelope": True}))

@@ -474,7 +474,8 @@ def _check_client_key(request: Request, x_api_key: str) -> dict:
     except HTTPException:
         raise
     except Exception:
-        pass
+        # Tombstone store unreadable: fail closed, never revive (G1).
+        raise HTTPException(status_code=401, detail="invalid or missing API key")
     # All three lookups always run (no short-circuit), each over every entry.
     entry = keyhash.find(presented, _hashed_entries(_agent_key_map()))
     if entry is None:
@@ -524,36 +525,37 @@ def _check_client_key(request: Request, x_api_key: str) -> dict:
     return auth
 
 
-# P2 (#q4hrx1): the browser session cookie is never accepted on MCP,
-# OAuth credential-minting, or agent-credential endpoints.
-_COOKIE_FORBIDDEN_PREFIXES = ("/mcp", "/oauth/register", "/oauth/authorize",
-                              "/oauth/token", "/connect/redeem")
+# P2 (#q4hrx1): cookie-forbidden prefixes live in browser_sessions
+# (single table, shared with the CSRF middleware).
 
 
 def _session_auth(request: Request):
     from app import browser_sessions as _bs
 
-    token = request.cookies.get(_bs.COOKIE_NAME)
+    # Single normalization pipeline: middleware parsed the cookie once
+    # into scope; never re-parse via Starlette (#381 B-CSRF-DESYNC).
+    token = _bs.session_token_from_scope(request.scope)
     if not token:
         return None
     path = request.url.path.rstrip("/") or "/"
     if any(path == p or path.startswith(p + "/")
-           for p in _COOKIE_FORBIDDEN_PREFIXES):
+           for p in _bs.COOKIE_FORBIDDEN_PREFIXES):
         raise HTTPException(status_code=401, detail="session cookie not accepted here")
-    sess = _bs.validate_session(token)
+    sess = _bs.validate_session(token, touch=False)
     if sess is None:
         raise HTTPException(status_code=401, detail="invalid or expired session")
-    # P2: emergency stop revokes all sessions of the tenant (M-2 set).
+    # P2: emergency stop revokes all sessions of the tenant (M-2 set),
+    # checked before any idle touch; stop-read errors fail closed.
     try:
         from app import mcp_policy as _mp
 
-        if _mp.emergency_stop_active():
-            _bs.revoke_all(sess["tenant_id"], reason="emergency_stop")
-            raise HTTPException(status_code=401, detail="emergency_stop")
-    except HTTPException:
-        raise
+        stopped = _mp.emergency_stop_active()
     except Exception:
-        pass
+        raise HTTPException(status_code=401, detail="emergency_stop")
+    if stopped:
+        _bs.revoke_all(sess["tenant_id"], reason="emergency_stop")
+        raise HTTPException(status_code=401, detail="emergency_stop")
+    sess = _bs.validate_session(token) or sess
     auth = {"tenant_id": sess["tenant_id"], "agent_id": None,
             "auth_kind": "session", "role": sess["role"],
             "session_epoch": sess["session_epoch"],
