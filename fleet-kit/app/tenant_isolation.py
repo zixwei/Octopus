@@ -477,4 +477,12 @@ ROUTES_WITHOUT_AUTH_DEPENDENCY = frozenset({
     ("GET", "/auth/session"),
     ("DELETE", "/auth/session"),
     ("POST", "/auth/session/rotate"),
+    # P3 (#b3lnso) provider OAuth callback: public by necessity
+    # (the provider redirects the browser here), authenticated by
+    # its own one-time 256-bit state hash atomically consumed +
+    # interim session-cookie binding + admin recheck at callback
+    # time (oauth_hub.callback / admin_still_valid), so it carries
+    # no auth dependency. Start/paste/refresh/disconnect/bindings
+    # carry require_tenant_auth Depends and are not listed.
+    ("GET", "/oauth/{provider}/callback"),
 })

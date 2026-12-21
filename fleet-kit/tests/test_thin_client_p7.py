@@ -512,7 +512,7 @@ def _scan(key):
         tc.validate_package(make_package(categories),
                             tenant_id="default")
     except tc.ThinClientError as exc:
-        assert exc.value.code == "plaintext_secret_in_package", key
+        assert exc.code == "plaintext_secret_in_package", key
         return True
     return False
 

@@ -152,7 +152,10 @@ def main() -> None:
     _seed_demo_agents()
     import uvicorn
 
-    uvicorn.run("app.main:app", host=host, port=port, timeout_keep_alive=75)
+    # access_log off: OAuth callback query carries code/state,
+    # which must never land in access logs.
+    uvicorn.run("app.main:app", host=host, port=port,
+                timeout_keep_alive=75, access_log=False)
 
 
 if __name__ == "__main__":
