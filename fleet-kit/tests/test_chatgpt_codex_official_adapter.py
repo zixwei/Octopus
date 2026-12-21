@@ -158,6 +158,96 @@ def _tokens(client, scope="octopus:read", agent_id="chatgpt",
     return client_id, r.json()
 
 
+def test_emergency_stop_blocks_credential_minting_side_effects(hub, monkeypatch):
+    client_id = _register(hub)  # registration works before the stop
+    redeem_code = hub.post("/connect-codes", headers=ADMIN, json={
+        "agent_id": "stop-new", "name": "stop-new"})
+    assert redeem_code.status_code == 200, redeem_code.text
+    normal_code = hub.post("/connect-codes", headers=ADMIN, json={
+        "agent_id": "normal-new", "name": "normal-new"})
+    assert normal_code.status_code == 200, normal_code.text
+    assert hub.post("/connect/redeem", json={
+        "code": normal_code.json()["code"]}).status_code == 200
+    auth_code = _code(hub, client_id)  # authorization works before the stop
+
+    with storage.connect() as conn:
+        before_clients = conn.execute(
+            "SELECT COUNT(*) AS n FROM oauth_clients").fetchone()["n"]
+        before_codes = conn.execute(
+            "SELECT COUNT(*) AS n FROM connect_codes").fetchone()["n"]
+        before_tokens = conn.execute(
+            "SELECT COUNT(*) AS n FROM oauth_tokens").fetchone()["n"]
+        before_auth_codes = conn.execute(
+            "SELECT COUNT(*) AS n FROM oauth_authorization_codes"
+        ).fetchone()["n"]
+        before_used_auth_codes = conn.execute(
+            "SELECT COUNT(*) AS n FROM oauth_authorization_codes"
+            " WHERE used_at IS NOT NULL").fetchone()["n"]
+        before_agents = [tuple(row) for row in conn.execute(
+            "SELECT agent_id, status, product FROM agents"
+            " WHERE tenant_id='tenant-a' ORDER BY agent_id").fetchall()]
+        before_issued_keys = conn.execute(
+            "SELECT COUNT(*) AS n FROM issued_agent_keys"
+        ).fetchone()["n"]
+        before_active_issued_keys = conn.execute(
+            "SELECT COUNT(*) AS n FROM issued_agent_keys"
+            " WHERE revoked_at IS NULL").fetchone()["n"]
+
+    monkeypatch.setenv("OCTOPUS_MCP_EMERGENCY_STOP", "1")
+    redeem = hub.post("/connect/redeem", json={"code": redeem_code.json()["code"]})
+    assert redeem.status_code == 403, redeem.text
+    assert "agent_key" not in redeem.json()
+    assert hub.post("/connect-codes", headers=ADMIN,
+                    json={"agent_id": "stop-new-2"}).status_code == 403
+    assert hub.post("/oauth/register", json={
+        "client_name": "blocked", "redirect_uris": [REDIRECT],
+        "grant_types": ["authorization_code"],
+        "response_types": ["code"], "token_endpoint_auth_method": "none",
+        "scope": "octopus:read",
+    }).status_code == 403
+    assert _authorize(hub, client_id).status_code == 403
+    assert _token(hub, client_id, auth_code).status_code == 403
+
+    # The emergency stop blocks state-changing credential routes regardless
+    # of caller; reads remain available and agent REST writes stay denied.
+    agents = hub.get("/agents", headers=ADMIN)
+    assert agents.status_code == 200, agents.text
+    assert all(a["agent_id"] != "stop-new" for a in agents.json())
+    assert hub.get("/tasks", headers={"X-API-Key": "worker-key"}).status_code == 200
+    assert hub.post("/tasks", headers={"X-API-Key": "worker-key"},
+                    json={"agent_id": "worker-a", "title": "during stop"}
+                    ).status_code == 403
+
+    with storage.connect() as conn:
+        assert conn.execute(
+            "SELECT COUNT(*) AS n FROM oauth_clients").fetchone()["n"] == before_clients
+        assert conn.execute(
+            "SELECT COUNT(*) AS n FROM connect_codes").fetchone()["n"] == before_codes
+        assert conn.execute(
+            "SELECT COUNT(*) AS n FROM oauth_tokens").fetchone()["n"] == before_tokens
+        assert conn.execute(
+            "SELECT COUNT(*) AS n FROM oauth_authorization_codes"
+        ).fetchone()["n"] == before_auth_codes
+        assert conn.execute(
+            "SELECT COUNT(*) AS n FROM oauth_authorization_codes"
+            " WHERE used_at IS NOT NULL").fetchone()["n"] == before_used_auth_codes
+        after_agents = [tuple(row) for row in conn.execute(
+            "SELECT agent_id, status, product FROM agents"
+            " WHERE tenant_id='tenant-a' ORDER BY agent_id").fetchall()]
+        assert after_agents == before_agents
+        assert conn.execute(
+            "SELECT COUNT(*) AS n FROM issued_agent_keys"
+        ).fetchone()["n"] == before_issued_keys
+        assert conn.execute(
+            "SELECT COUNT(*) AS n FROM issued_agent_keys"
+            " WHERE revoked_at IS NULL").fetchone()["n"] == before_active_issued_keys
+        row = conn.execute(
+            "SELECT used_at, revoked_at FROM connect_codes"
+            " WHERE tenant_id='tenant-a' AND agent_id='stop-new'"
+        ).fetchone()
+        assert row["used_at"] is None and row["revoked_at"] is None
+
+
 def _mcp(client, method, params=None, token=None):
     headers = {"Authorization": f"Bearer {token}"} if token else {}
     return client.post(

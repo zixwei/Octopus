@@ -740,6 +740,7 @@ CREATE TABLE IF NOT EXISTS connect_codes (
     capabilities TEXT NOT NULL DEFAULT '[]',
     expires_at TEXT NOT NULL,
     used_at TEXT,
+    revoked_at TEXT,
     created_at TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS issued_agent_keys (
@@ -1259,6 +1260,12 @@ def connect():
 def init_db() -> None:
     with connect() as conn:
         conn.executescript(SCHEMA)
+        connect_code_cols = {
+            r[1] for r in conn.execute(
+                "PRAGMA table_info(connect_codes)").fetchall()
+        }
+        if "revoked_at" not in connect_code_cols:
+            conn.execute("ALTER TABLE connect_codes ADD COLUMN revoked_at TEXT")
         # Secret expiry columns for databases created before validity
         # tracking existed; existing rows keep NULL expiry (never
         # expires) until the owner sets a validity on the next write.
@@ -1788,6 +1795,16 @@ def set_agent_order(tenant_id, agent_ids):
     return [r["agent_id"] for r in list_agents(tenant_id=tenant_id)]
 
 
+def _revoke_unused_connect_codes(conn, tenant_id, agent_id, revoked_at):
+    """Revoke every unspent reconnect code inside the caller's transaction."""
+    cur = conn.execute(
+        "UPDATE connect_codes SET revoked_at=? WHERE tenant_id=? AND agent_id=?"
+        " AND used_at IS NULL AND revoked_at IS NULL",
+        (revoked_at, tenant_id, agent_id),
+    )
+    return cur.rowcount
+
+
 def set_agent_status(agent_id, status, tenant_id=None):
     """Set an agent's status, emitting agent.status.changed in the same
     transaction when it actually changes.
@@ -1822,6 +1839,12 @@ def set_agent_status(agent_id, status, tenant_id=None):
                 return False
             from_status = before_row["status"]
             if from_status == status:
+                if status == "Suspended":
+                    _revoke_unused_connect_codes(
+                        conn, tenant_id or before_row["tenant_id"], agent_id,
+                        now_iso(),
+                    )
+                    conn.commit()
                 return True
             if tenant_id is None:
                 cur = conn.execute(
@@ -1844,6 +1867,9 @@ def set_agent_status(agent_id, status, tenant_id=None):
             from app.messaging import build_envelope
 
             event_tenant_id = tenant_id or before_row["tenant_id"]
+            if status == "Suspended":
+                _revoke_unused_connect_codes(
+                    conn, event_tenant_id, agent_id, now_iso())
             agent_envelope = build_envelope(
                 tenant_id=event_tenant_id,
                 sender_agent_id="console",
@@ -2251,6 +2277,8 @@ def transition_subscription_status(tenant_id, agent_id, to_status, *,
                         continue
                     _write_agent_status_event(conn, tenant_id, agent_id,
                                               "Active", "Suspended")
+                    _revoke_unused_connect_codes(
+                        conn, tenant_id, agent_id, _now_iso())
                     agent_suspended = True
             updated = _subscription_row_by_id(conn, row["subscription_id"])
             conn.commit()
@@ -2290,6 +2318,7 @@ def suspend_agent_if_unrecorded(tenant_id, agent_id):
                 conn.rollback()
                 continue
             _write_agent_status_event(conn, tenant_id, agent_id, "Active", "Suspended")
+            _revoke_unused_connect_codes(conn, tenant_id, agent_id, _now_iso())
             conn.commit()
             return True
     return False
@@ -6159,8 +6188,9 @@ def disconnect_agent(tenant_id, agent_id, now_iso):
     credentials are refused too -- identity requires Active), clears
     last_seen (presence offline immediately), marks runners offline and
     stamps disconnected_at. Returns {previous_status, revoked_keys} or
-    None when the agent is not in this tenant. Reconnect is the normal
-    new-connect-code redeem, which reactivates and clears the stamp."""
+    None when the agent is not in this tenant. Outstanding unspent
+    connect codes are revoked in this transaction. Re-activation requires
+    the owner's normal approval path before a fresh code can reconnect."""
     with connect() as conn:
         row = conn.execute(
             "SELECT status FROM agents WHERE agent_id=? AND tenant_id=?",
@@ -6177,6 +6207,7 @@ def disconnect_agent(tenant_id, agent_id, now_iso):
             "UPDATE agents SET status='Suspended', last_seen_at=NULL,"
             " disconnected_at=? WHERE agent_id=? AND tenant_id=?",
             (now_iso, agent_id, tenant_id))
+        _revoke_unused_connect_codes(conn, tenant_id, agent_id, now_iso)
         conn.execute(
             "UPDATE agent_runners SET status='offline', is_active=0,"
             " updated_at=? WHERE tenant_id=? AND agent_id=?",
@@ -6203,6 +6234,7 @@ def revoke_issued_agent_keys(tenant_id, agent_id, revoked_at) -> int:
             " AND agent_id=? AND revoked_at IS NULL",
             (revoked_at, tenant_id, agent_id),
         )
+        _revoke_unused_connect_codes(conn, tenant_id, agent_id, revoked_at)
         conn.commit()
         return cur.rowcount
 
@@ -6212,19 +6244,24 @@ def redeem_connect_code(code_hash, agent_key_hash, now_iso, now_dt,
     """Atomically spend a connect code and issue the agent key.
 
     Returns (outcome, row): outcome is 'ok', 'invalid' (unknown, used or
-    expired -- deliberately indistinguishable), 'agent_conflict', or
-    'invalid_name' (unsafe or reserved self-reported name/product).
-    Neither conflict nor invalid_name spends the code: the holder may
-    retry before expiry with a different self-reported name. On 'ok'
-    the agent exists and is Active: the owner issuing the code is the
+    expired or revoked -- deliberately indistinguishable),
+    'agent_conflict', or 'invalid_name' (unsafe or reserved
+    self-reported name/product). Neither conflict nor invalid_name
+    spends the code: the holder may retry before expiry with a different
+    self-reported name. A non-Active owner-prefilled agent returns the
+    same invalid outcome and its remaining codes are revoked; reconnect
+    is not an implicit re-approval.
+
+    On 'ok' a new agent is Active: the owner issuing its code is the
     owner confirmation, so the card/subscription/approval admission
     chain is replaced by a clearly labelled self-owned subscription row
     when none is in force (docs/tunnel-connect.md).
 
     Reconnect semantics: only an owner-prefilled agent_id (the code row
-    carries one) may touch an existing same-tenant agent -- update its
-    name/product, revive it to Active, and revoke its previously issued
-    keys in the same transaction (key rotation). A self-derived id
+    carries one) may touch an existing same-tenant Active agent -- update
+    its name/product and revoke its previously issued keys in the same
+    transaction (key rotation). A non-Active existing agent must first
+    pass the normal owner approval path and then receive a fresh code. A self-derived id
     (owner left agent_id blank, id slugified from the self-reported
     name) that collides with ANY existing agent, same tenant or not,
     is rejected as 'agent_conflict' and never updates, revives, or
@@ -6239,7 +6276,8 @@ def redeem_connect_code(code_hash, agent_key_hash, now_iso, now_dt,
         row = conn.execute(
             "SELECT * FROM connect_codes WHERE code_hash=?", (code_hash,)
         ).fetchone()
-        if row is None or row["used_at"] is not None:
+        if (row is None or row["used_at"] is not None
+                or row["revoked_at"] is not None):
             conn.rollback()
             return "invalid", None
         expires = _sub_parse_ts(row["expires_at"])
@@ -6311,6 +6349,16 @@ def redeem_connect_code(code_hash, agent_key_hash, now_iso, now_dt,
             "SELECT tenant_id, status, name FROM agents WHERE agent_id=?",
             (agent_id,),
         ).fetchone()
+        if (existing is not None and not self_derived
+                and existing["tenant_id"] == tenant_id
+                and existing["status"] != "Active"):
+            # A connect code is not an owner re-approval. Consume its
+            # validity without revealing whether the prefilled member is
+            # Pending/Suspended; a fresh owner approval and a new code are
+            # required before an existing member can reconnect.
+            _revoke_unused_connect_codes(conn, tenant_id, agent_id, now_iso)
+            conn.commit()
+            return "invalid", None
         if existing is not None and (self_derived
                                      or existing["tenant_id"] != tenant_id):
             # Self-derived collision (any tenant, any status incl.

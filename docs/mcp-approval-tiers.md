@@ -10,7 +10,7 @@ gate by switching surface. Evaluation is fail-closed and in this order:
 | Tier | Meaning | Examples |
 | --- | --- | --- |
 | DENY | Blacklisted, never runs through MCP and cannot be approved | delete/remove/close/destroy account/tenant/user, cancel subscription (incl. `subscription_cancellation`), payment/checkout/charge/refund, password change/reset (either word order, plural/stem forms), credential/secret export, purge/wipe, chargeback/payout; filler-word (`reset_my_password`, `export_all_credentials`, `delete_the_account`, `cancel_my_subscription`), joined (`passwordresetrequest`, `deleteaccountnow`, `accountdeletion`), `pwd_reset`, fullwidth and homoglyph spellings match after NFKC + homoglyph normalization; `charge_calculator`/`repayment_report` stay ALLOW; unknown tools; agent `kind=rule` blackboard posts (owner-only) |
-| DENY (emergency stop) | Operator kill switch: any non-empty `OCTOPUS_MCP_EMERGENCY_STOP` value outside `{0,false,no,off}` blocks every non-read MCP tool and every agent-credential REST write; reads and tenant/operator credentials keep working | set on the Hub host only, read on every call, shown as `emergency_stop` in `GET /mcp` and as `deny` in `tools/list`; flipping it changes the Hub process environment, so it takes a restart/redeploy |
+| DENY (emergency stop) | Operator kill switch: any non-empty `OCTOPUS_MCP_EMERGENCY_STOP` value outside `{0,false,no,off}` blocks every non-read MCP tool, every agent-credential REST write, and credential-minting/authorization side effects regardless of caller (`POST /connect/redeem`, `/connect-codes`, `/oauth/register`, `/oauth/authorize`, `/oauth/token`); reads, credential revocation, and other tenant/operator recovery writes remain available | set on the Hub host only, read on every call, shown as `emergency_stop` in `GET /mcp` and as `deny` in `tools/list`; flipping it changes the Hub process environment, so it takes a restart/redeploy |
 | CONFIRM | High-risk variant; needs a granted, unused, single-use approval (30-minute TTL after the human decision) bound to operation + full SHA-256 hash of the exact effective payload + exact requester | `send_task` at effective `level=urgent` (explicit, or omitted where it resolves urgent for tenant/console callers), `update_task_status` to `cancelled`, `post_blackboard` pinned `kind=rule`; REST agent equivalents: urgent `POST /tasks` (single/batch/relay/fleet card), task cancel, urgent task message, explicit urgent group message |
 | CONFIRM (downgrade) | Mention-driven urgent dispatch: without a granted approval the post/message still lands, but mention dispatch and wake cap at `normal` (the same effect as an ALLOW normal dispatch) and the response carries `policy_downgraded_to: "normal"` plus the pending `approval_id` for the urgent variant | `post_blackboard` / `group_send` with explicit or in-text mentions (incl. `@all`/`@everyone`/`@全体`, detected with the same `app.mentions` parser the services expand with; code spans/URLs/emails never count), plain tenant/console group messages (urgent to every member by default), REST agent blackboard/group mentions |
 | ALLOW | Known tool, ordinary arguments | reads, normal dispatch, messages, heartbeat, handoffs |
@@ -21,9 +21,11 @@ Scope notes:
   (tenant, console, agent): an omitted `send_task` level that resolves
   to urgent is CONFIRM exactly like an explicit `level=urgent`.
 - REST gating applies to agent credentials. The tenant/operator key is
-  the human authority that grants approvals, so its REST writes are not
-  gated (except the emergency stop, which still leaves tenant writes
-  working for recovery). The local stdio facade (`fleet-kit/mcp_server.py`)
+  the human authority that grants approvals, so its ordinary REST writes
+  are not gated. During emergency stop, credential minting and OAuth
+  authorization/token issuance are blocked by side effect regardless of
+  caller, while reads, credential revocation, and other recovery writes
+  remain available. The local stdio facade (`fleet-kit/mcp_server.py`)
   rides the REST routes and passes `approval_id` through.
 - A tenant-requested approval is spendable only by that tenant caller,
   never by an agent in the tenant; there is no bearer fallback.

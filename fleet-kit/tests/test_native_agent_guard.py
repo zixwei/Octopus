@@ -143,6 +143,31 @@ def test_plain_api_model_member_still_works(hub, monkeypatch):
     assert run["status"] == "completed" and run["result"] == "api reply"
 
 
+def test_auto_wake_job_retry_reuses_completed_adapter_run(hub, monkeypatch):
+    """A queue retry with the same durable job id must not call a model twice."""
+    monkeypatch.setenv("OCTOPUS_AGENT_KEY_APIMODEL", "test-key")
+    api_adapter.put_adapter("tenant-a", "apimodel", {
+        "response_tier": "near_realtime", "provider": "example",
+        "model": "m1", "base_url": "https://api.example/v1",
+        "key_source": "env", "env_var": "OCTOPUS_AGENT_KEY_APIMODEL",
+    })
+    calls = []
+    monkeypatch.setattr(
+        api_adapter, "transport",
+        lambda *a, **k: calls.append(a) or {
+            "choices": [{"message": {"content": "once"}}],
+            "usage": {"prompt_tokens": 1, "completion_tokens": 1}})
+    payload = {"tenant_id": "tenant-a", "agent_id": "apimodel",
+               "prompt": "wake once", "_octopus_job_id": "job-stable-1"}
+
+    api_adapter._auto_wake_job(payload)
+    api_adapter._auto_wake_job(payload)
+
+    assert len(calls) == 1
+    runs = storage.list_adapter_runs("tenant-a", agent_id="apimodel")
+    assert len(runs) == 1 and runs[0]["status"] == "completed"
+
+
 def test_handshake_pending_until_evidence(hub):
     agents = {a["agent_id"]: a
               for a in hub.get("/agents", headers=ADMIN).json()}
@@ -178,10 +203,10 @@ def test_handshake_pending_until_evidence(hub):
     assert row["native_handshake"]["hub_can_wake"] is False
 
 
-def test_ui_owner_activation_flow_lands_product_pending(hub):
-    # Mirrors Agents page: create member, connect code prefilled
-    # with the native product, owner redeems in-app. Activation is
-    # not handshake: state stays pending until OAuth/runner binds.
+def test_ui_owner_activation_flow_requires_approval_before_reconnect(hub):
+    # A prefilled code cannot admit/reactivate a Pending member. The owner
+    # follows the normal subscription + approval path, then issues a fresh
+    # code; native handshake remains pending until OAuth/runner evidence.
     r = hub.post("/agents", headers=ADMIN,
                  json={"agent_id": "grok-live", "name": "Grok Bot",
                        "capabilities": ["execute"]})
@@ -193,9 +218,25 @@ def test_ui_owner_activation_flow_lands_product_pending(hub):
     redeem = hub.post("/connect/redeem", json={
         "code": code.json()["code"], "display_name": "Grok Bot",
         "product": "Grok Bot"})
-    assert redeem.status_code == 200, redeem.text
-    assert redeem.json()["status"] == "Active"
-    assert redeem.json()["product"] == "Grok Bot"
+    unknown = hub.post("/connect/redeem", json={"code": "not-a-real-code"})
+    assert redeem.status_code == unknown.status_code == 401
+    assert redeem.json()["detail"] == unknown.json()["detail"]
+    pending = {a["agent_id"]: a
+               for a in hub.get("/agents", headers=ADMIN).json()}["grok-live"]
+    assert pending["status"] == "Pending" and pending["product"] == ""
+
+    admit_agent(hub, "tkey-a", "grok-live", vendor="Grok Bot",
+                account_ref="grok-live-subscription")
+    fresh_code = hub.post("/connect-codes", headers=ADMIN, json={
+        "agent_id": "grok-live", "name": "Grok Bot",
+        "vendor": "Grok Bot"})
+    assert fresh_code.status_code == 200, fresh_code.text
+    connected = hub.post("/connect/redeem", json={
+        "code": fresh_code.json()["code"], "display_name": "Grok Bot",
+        "product": "Grok Bot"})
+    assert connected.status_code == 200, connected.text
+    assert connected.json()["status"] == "Active"
+    assert connected.json()["product"] == "Grok Bot"
     agents = {a["agent_id"]: a
               for a in hub.get("/agents", headers=ADMIN).json()}
     hs = agents["grok-live"]["native_handshake"]

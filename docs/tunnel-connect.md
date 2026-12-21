@@ -27,22 +27,28 @@ SHA-256 校验才进安装包 (`flutter-app/windows/build_hub_payload.ps1`)。
 - 租户钥匙不离开主人电脑: App 用它在本机向 Hub 申请连接码, 连接码
   里只有隧道地址 + 一次性令牌 (256-bit, 15 分钟, 用过即失效)。
 - 连接码与 agent 钥匙在 Hub 里只存 SHA-256 哈希, 不存明文。
-- 每个 agent 一把自己的钥匙; 重连 (重新生成连接码) 自动轮换旧钥匙;
-  设置里可撤销 (`POST /agents/{id}/connect/revoke`); 停用成员
-  (Suspended) 钥匙立即失效; 冒充他人心跳/发消息仍被拒。
-- 自报名不能接管已有成员: 只有主人发码时预填了 agent_id, 兑换才算
-  重连 (更新名字/产品, 恢复 Active, 轮换旧钥匙)。留空的码靠自报名
+- 每个 agent 一把自己的钥匙; 对 Active 成员重连 (重新生成连接码)
+  自动轮换旧钥匙; 设置里可撤销 (`POST /agents/{id}/connect/revoke`),
+  同时作废该成员未使用的重连码; suspend/disconnect 也会在同一事务
+  作废未使用码。停用成员 (Suspended) 钥匙立即失效; 冒充他人心跳/
+  发消息仍被拒。
+- 自报名不能接管已有成员: 只有主人发码时预填了 agent_id, 且该
+  成员仍为 Active, 兑换才可重连 (更新名字/产品并轮换旧钥匙)。
+  Pending/Suspended 成员不能靠连接码自动复活; 未知/已用/过期/已撤销
+  或对应非 Active 成员的码统一返回 `invalid_connect_code`。主人必须先走
+  正常批准流程，再为 Active 成员发新码。留空的码靠自报名
   派生 id, 与已有成员撞名 (含已停用成员, 含同名显示) 一律 409
   `agent_id_taken` 拒绝, 不触碰已有成员与它的钥匙, 也不花掉连接码,
   换个名字可在过期前重试; 要让已有 agent 重连, 主人预填它的
   agent_id 再发码。自报名字/产品含控制字符, 双向文本或零宽字符,
   或自报保留名 (console/orchestrator/worker) 一律 400 拒绝, 同样
   不花码。
-- 连接即 Active 的对齐说明: 主人亲手生成连接码 = 主人确认, 替代
-  卡片/订阅/批准四步准入; Hub 同时记一条标注清楚的自有订阅行
-  (plan_label「自有 agent (连接码)」, verified_by
-  `owner-connect-code`), 让订阅状态与派任务门禁口径一致, 不冒充
-  真实厂商订阅。
+- 连接即 Active 的对齐说明 (仅限全新 agent): 主人亲手生成连接码 =
+  主人确认, 替代卡片/订阅/批准四步准入; Hub 同时记一条标注清楚的
+  自有订阅行 (plan_label「自有 agent (连接码)」, verified_by
+  `owner-connect-code`), 让订阅状态与派任务门禁口径一致, 不冒充真实
+  厂商订阅。已有 Pending/Suspended agent 必须先走正常批准流程, 之后
+  才能用新码连接。
 
 ## 主人使用步骤 (大白话)
 

@@ -6,8 +6,8 @@ Endpoints (all except /health require X-API-Key; /ops/* take the operator key):
   POST /agents/{id}/approve approve an agent (Pending -> Active; requires card + valid subscription + owner confirmation agent.admit)
   POST /agents/{id}/suspend suspend an agent
   POST /agents/{id}/disconnect owner disconnects a connected agent
-                            (keys revoked, offline now, audited;
-                            reconnect with a new connect code)
+                            (keys revoked, offline now, audited; re-approval
+                            required before a fresh code can reconnect)
   POST /agents/{id}/subscription        attach/update a subscription declaration (tenant admin)
   POST /agents/{id}/subscription/verify verify a subscription declaration (tenant admin)
   POST /agents/{id}/subscription/revoke revoke a subscription; suspends the member if Active
@@ -412,24 +412,46 @@ class _HubGZipMiddleware(_GZipMiddleware):
 app.add_middleware(_HubGZipMiddleware, minimum_size=512)
 
 
+# These routes mint or authorize credentials. Emergency stop denies them
+# based on their side effect, regardless of whether the caller is anonymous,
+# tenant, operator, or agent. OAuth revocation remains available for response.
+_EMERGENCY_STOP_CREDENTIAL_MINTS = frozenset({
+    ("POST", "/connect-codes"),
+    ("POST", "/connect/redeem"),
+    ("POST", "/oauth/register"),
+    ("POST", "/oauth/authorize"),
+    ("POST", "/oauth/token"),
+})
+
+
 class _EmergencyStopMiddleware:
-    """Emergency stop on the REST surface: while
-    OCTOPUS_MCP_EMERGENCY_STOP is active (fail-closed parsing in
-    mcp_policy), agent-credential writes are denied; reads and the
-    tenant/operator (human) credentials keep working so the operator
-    can inspect and recover. /mcp is excluded: the MCP policy gate
-    already denies every non-read tool there for every caller.
-    Auth is resolved only while the stop is active, so the normal
-    path pays one environment check per write."""
+    """Emergency stop on REST and MCP surfaces.
+
+    It denies every non-read MCP tool and every agent-credential REST
+    write. Credential minting/authorization endpoints are denied by
+    side effect regardless of caller type; reads, credential revocation,
+    and other tenant/operator recovery actions remain available. /mcp is
+    excluded here because its policy gate handles every caller.
+    """
 
     def __init__(self, app):
         self.app = app
 
     async def __call__(self, scope, receive, send):
+        method = (scope.get("method") or "").upper()
+        path = (scope.get("path") or "/").rstrip("/") or "/"
         if (scope.get("type") == "http"
-                and scope.get("method") not in ("GET", "HEAD", "OPTIONS")
-                and scope.get("path") != "/mcp"
+                and method not in ("GET", "HEAD", "OPTIONS")
+                and path != "/mcp"
                 and mcp_policy.emergency_stop_active()):
+            if (method, path) in _EMERGENCY_STOP_CREDENTIAL_MINTS:
+                response = JSONResponse(
+                    {"detail": "emergency_stop",
+                     "error": "policy_denied", "tier": mcp_policy.DENY,
+                     "reason": "emergency_stop"},
+                    status_code=403)
+                await response(scope, receive, send)
+                return
             headers = {k.decode("latin-1").lower(): v.decode("latin-1")
                        for k, v in scope.get("headers") or []}
             key = headers.get("x-api-key")
@@ -1022,7 +1044,8 @@ def create_connect_code(body: ConnectCodeIn, auth=Depends(require_tenant_auth)):
 @app.post("/connect/redeem")
 def redeem_connect_code(body: ConnectRedeemIn):
     # No API key: the one-time code (256-bit, <=60 min, single use) is
-    # the credential. Unknown / used / expired are indistinguishable.
+    # the credential. Unknown / used / expired / revoked outcomes are
+    # intentionally indistinguishable so redemption does not leak code state.
     agent_key = "oct_" + secrets.token_urlsafe(32)
     now = datetime.now(timezone.utc)
     outcome, row = db.redeem_connect_code(
@@ -1055,8 +1078,9 @@ def disconnect_agent(agent_id: str, auth=Depends(require_tenant_auth)):
     """#jwwcpv: disconnect a connected agent (owner action, app confirms
     twice before calling). Immediately offline, agent_key/session
     invalid (issued keys revoked + member suspended so env keys are
-    refused too), audited with who/when/whom. A new connect code
-    reconnects the same agent_id."""
+    refused too), audited with who/when/whom. Re-approval through the
+    normal owner admission path is required before a fresh connect code
+    can reconnect the same agent_id."""
     tenant_id = auth["tenant_id"]
     now = datetime.now(timezone.utc).isoformat()
     outcome = db.disconnect_agent(tenant_id, agent_id, now)
