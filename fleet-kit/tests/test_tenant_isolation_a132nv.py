@@ -305,6 +305,63 @@ def test_route_registry_every_route_authenticated_or_allowlisted(client):
             assert required not in ti.ROUTES_WITHOUT_AUTH_DEPENDENCY
 
 
+def test_csp_report_public_with_cookie_other_writes_still_csrf(
+        client, monkeypatch):
+    # P1 (#szsi4m) x isolation registry, B-TEST discriminating pins:
+    # a REAL logged-in session (invalid cookie already 204'd before
+    # the exemption, so it cannot pin it). Deleting the exact
+    # exemption turns (a)/(b)/(c) red; widening it to a prefix
+    # turns the sibling pins red (403 -> 404).
+    from app.main import _csp_report_store, app
+
+    assert ("POST", "/csp-report") in ti.ROUTES_WITHOUT_AUTH_DEPENDENCY
+    monkeypatch.setenv("OCTOPUS_ALLOWED_HOSTS", "hub.example")
+    origin = {"Origin": "https://hub.example", "Host": "hub.example"}
+    login_client = TestClient(app, base_url="https://hub.example")
+    r = login_client.post("/auth/session", headers={
+        "X-API-Key": "key-a", "X-Octopus-CSRF": "bootstrap", **origin})
+    assert r.status_code == 200, r.text
+    token = r.headers["set-cookie"].split(";")[0].split("=", 1)[1]
+    cookie = {"Cookie": f"__Host-octopus_session={token}"}
+    bare = TestClient(app, base_url="https://hub.example")
+    legacy = {"csp-report": {
+        "document-uri": "https://hub.example/app",
+        "violated-directive": "script-src",
+        "disposition": "report", "status-code": 200}}
+    # (a) valid session, no CSRF headers: 204 + accepted increments.
+    before = _csp_report_store.accepted
+    r = bare.post("/csp-report", headers=cookie, json=legacy)
+    assert r.status_code == 204, r.text
+    assert _csp_report_store.accepted == before + 1
+    # Query string does not defeat the exact path match.
+    r = bare.post("/csp-report?x=1", headers=cookie, json=legacy)
+    assert r.status_code == 204, r.text
+    # (b) Reporting-API array shape, same valid session.
+    r = bare.post("/csp-report", headers=cookie, json=[{
+        "type": "csp-violation", "body": {
+            "document-uri": "https://hub.example/",
+            "effective-directive": "img-src",
+            "disposition": "enforce", "status-code": 200}}])
+    assert r.status_code == 204, r.text
+    # (c) duplicate session-cookie entries (ambiguous shape).
+    dup = {"Cookie": f"__Host-octopus_session={token}; "
+                     f"__Host-octopus_session={token}"}
+    r = bare.post("/csp-report", headers=dup, json=legacy)
+    assert r.status_code == 204, r.text
+    # Endpoint honors no credentials: valid session + API key 204.
+    r = bare.post("/csp-report", json=legacy,
+                  headers={**cookie, "X-API-Key": "key-a"})
+    assert r.status_code == 204, r.text
+    # Siblings / real writes: exact refusal, never via exemption.
+    for path, body in (("/csp-report2", legacy),
+                       ("/csp-report/extra", legacy),
+                       ("/tasks", {"title": "x",
+                                   "assignee": "agent-a"})):
+        r = bare.post(path, headers=cookie, json=body)
+        assert r.status_code == 403, (path, r.text)
+        assert r.json()["detail"] == "csrf_check_failed", (path, r.text)
+
+
 def test_table_registry_every_table_tenant_scoped_or_allowlisted(fresh_db):
     conn = sqlite3.connect(str(fresh_db))
     try:

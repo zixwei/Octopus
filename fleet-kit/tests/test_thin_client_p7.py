@@ -470,6 +470,44 @@ def test_secret_scan_case_permutation_baseline_passes(key):
         tc.validate_package(make_package(categories), tenant_id="default")
 
 
+def test_secret_scan_case_permutation_full_vocabulary():
+    # B-CASE-PERM generated matrix, not hand-picked: every
+    # credential phrase in the closed-set vocabulary, every
+    # separator spelling, every case permutation, refused.
+    # Direct predicate for the bulk matrix; the parametrized
+    # test above pins the same family through validate_package
+    # with a value. Reverting the separator tokenization to
+    # camel-split-before-casefold turns this red.
+    for name in tc._SECRET_KEY_VOCABULARY:
+        words = tuple(name.split())
+        for sep in ("_", "-", ".", " "):
+            for spelling in _case_permutations(sep.join(words)):
+                assert tc._is_forbidden_secret_key(spelling), \
+                    spelling
+
+
+def test_secret_scan_case_permutation_full_descriptor_baseline():
+    # Every descriptor word trailing every subject, and every
+    # descriptor phrase unit, under the same permutation
+    # family: zero false blocks.
+    baselines = []
+    for subject in ("token", "jwt", "password", "secret",
+                    "authorization"):
+        for word in sorted(tc._DESCRIPTOR_WORDS):
+            if word == "hash" and subject in ("password", "secret"):
+                continue  # hard-refused phrases, pinned elsewhere
+            baselines.append(f"{subject}_{word}")
+        for unit in tc._DESCRIPTOR_PHRASES:
+            baselines.append(subject + "_" + "_".join(unit))
+    baselines += ["secret_key_hash", "api_key_hash",
+                  "password_id_hash", "public_key", "reference",
+                  "username", "session_state", "access_key_id"]
+    for key in baselines:
+        for spelling in _case_permutations(key):
+            assert not tc._is_forbidden_secret_key(spelling), \
+                spelling
+
+
 @pytest.mark.parametrize("key", [
     # Camel direction regression pins for the dual tokenization.
     "passwordHash", "clientSecret", "apiKey", "accessToken",

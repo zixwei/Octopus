@@ -557,6 +557,12 @@ class _SessionCsrfMiddleware:
             resp = JSONResponse({"detail": detail}, status_code=403)
             await resp(scope, receive, send)
 
+        # P1 (#szsi4m): CSP reports are public observation only (see
+        # tenant_isolation allowlist); a session cookie riding along
+        # must not 403 the browser's report. Exact route only.
+        if (method, path) == ("POST", "/csp-report"):
+            await self.app(scope, receive, send)
+            return
         if ambiguous:
             await deny("ambiguous_credentials")
             return
@@ -682,6 +688,41 @@ app.add_middleware(_TenantIsolationMiddleware)
 # the cloud Hub: a sync write from a too-old client gets 426
 # before routing/auth (inside the oauth-headers layer only).
 app.add_middleware(thin_client_service.ThinClientGateMiddleware)
+
+
+# P1 #szsi4m: security headers are installed OUTERMOST at the end
+# of this module (install_security_headers wraps the whole built
+# middleware stack, outside ServerErrorMiddleware) so error
+# handlers, static files, API errors and unhandled-500 responses
+# all carry them without swallowing downstream exceptions.
+# CSP starts report-only; the only switch (OCTOPUS_CSP_MODE)
+# toggles CSP mode, core headers stay on.
+from app import security_headers as _security_headers
+
+_csp_report_store = _security_headers.CSPReportStore()
+
+
+@app.post("/csp-report", include_in_schema=False)
+async def _csp_report(request: Request):
+    # Stream with a hard cap; Content-Length is not trusted.
+    body = b""
+    async for chunk in request.stream():
+        body += chunk
+        if len(body) > _security_headers.CSP_REPORT_MAX_BYTES:
+            break
+    tenant_key = "anon"
+    origin = request.headers.get("origin") or ""
+    if origin:
+        from urllib.parse import urlsplit as _urlsplit
+
+        tenant_key = (_urlsplit(origin).hostname or "anon")[:128]
+    status, payload = _csp_report_store.ingest(
+        body,
+        client_ip=request.client.host if request.client else "unknown",
+        tenant_key=tenant_key)
+    return JSONResponse(payload, status_code=status)
+
+
 app.add_middleware(_OAuthHeadersMiddleware)
 from app.routers import adapters as _adapters_router
 from app.routers import costs as _costs_router
@@ -7184,3 +7225,7 @@ from app import blackboard as _blackboard_mod
 app.include_router(_blackboard_mod.router)
 from app import projects as _projects_mod
 app.include_router(_projects_mod.router)
+
+# P1 #szsi4m: install security headers outermost, after all routes
+# and middleware are registered (see app/security_headers.py).
+_security_headers.install_security_headers(app)
