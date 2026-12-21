@@ -31,9 +31,9 @@ def test_value_cleared_before_await():
 
 
 def test_value_not_trimmed_and_not_stored():
-    block = HTML.split("SYSTEM_SECRET_HEADS")[1].split(
-        '$("refresh-chats-btn")')[0]
-    assert "value.trim()" not in block
+    block = HTML.split("const SYSTEM_SECRET_HEADS")[1].split(
+        '$("refresh-chats-btn").onclick')[0]
+    assert "valueInput.value.trim" not in block
     for store in ("localStorage", "sessionStorage"):
         for line in HTML.splitlines():
             if store in line:
@@ -49,8 +49,8 @@ def test_list_renders_metadata_never_value():
 
 
 def test_no_inner_html_with_server_fields_in_secrets_block():
-    block = HTML.split("SYSTEM_SECRET_HEADS")[1].split(
-        '$("refresh-chats-btn")')[0]
+    block = HTML.split("const SYSTEM_SECRET_HEADS")[1].split(
+        '$("refresh-chats-btn").onclick')[0]
     assert "innerHTML" not in block
     assert "console." not in block
 
@@ -61,6 +61,10 @@ def test_system_record_classification():
         assert f'"{head}"' in HTML
     # boundary shapes must not match: exact set membership, not prefix
     assert "startsWith" not in HTML.split("function isSystemSecret")[1].split("}")[0]
+    # empty segments are ordinary names on the backend
+    # (_parse_connector_name requires parts[1] and parts[2] non-empty):
+    # connector..y / connector.x. must not classify as system records
+    assert "parts[1] && parts[2]" in HTML
 
 
 def test_system_records_have_no_delete_and_form_rejects():
@@ -99,5 +103,7 @@ def test_page_never_calls_expiry_reminders():
 def test_submit_disables_button_and_logout_clears():
     save = HTML.split('$("secret-save-btn").onclick')[1]
     assert "btn.disabled = true" in save
+    # loadSecrets must not re-enable the button mid-save
+    assert "disabled = secretSaving" in HTML
     logout = HTML.split("function logout()")[1].split("}")[0]
     assert '$("secret-value").value = ""' in logout

@@ -624,10 +624,11 @@
 
   const SYSTEM_SECRET_HEADS = new Set(["connector", "connector-tombstone", "connector-cleared"]);
   let secretsCache = null;
+  let secretSaving = false;
 
   function isSystemSecret(name) {
     const parts = String(name || "").split(".");
-    return parts.length === 3 && SYSTEM_SECRET_HEADS.has(parts[0]);
+    return parts.length === 3 && parts[1] && parts[2] && SYSTEM_SECRET_HEADS.has(parts[0]);
   }
 
   function secretMsg(text, isErr) {
@@ -701,7 +702,7 @@
     try {
       secretsCache = await api("/secrets");
       renderSecrets();
-      $("secret-save-btn").disabled = false;
+      $("secret-save-btn").disabled = secretSaving;
     } catch (e) {
       secretsCache = null;
       $("secret-save-btn").disabled = true;
@@ -728,6 +729,7 @@
     if (!name || !value) { secretMsg("名称和值都要填 (值已清空, 请重粘)", true); return; }
     if (isSystemSecret(name)) { secretMsg("系统记录名不许手工存: " + name, true); return; }
     const btn = $("secret-save-btn");
+    secretSaving = true;
     btn.disabled = true;
     try {
       await loadSecrets();
@@ -751,6 +753,7 @@
     } catch (e) {
       secretMsg("保存失败 (值已清空, 请重粘): " + (e.message || e), true);
     } finally {
+      secretSaving = false;
       btn.disabled = !secretsCache;
     }
   };
