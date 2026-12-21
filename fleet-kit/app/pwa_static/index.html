@@ -691,7 +691,7 @@
         del.className = "btn";
         del.style.marginTop = "8px";
         del.textContent = "删除";
-        del.onclick = () => deleteSecret(m.name);
+        del.onclick = () => armDelete(del, m.name);
         card.appendChild(del);
       }
       grid.appendChild(card);
@@ -710,13 +710,39 @@
     }
   }
 
-  async function deleteSecret(name) {
-    if (!confirm(`删除密钥 ${name}? 此操作不可恢复。`)) return;
+  // Two-step inline confirm: native dialog calls can be
+  // suppressed by the browser (automation, "prevent dialogs"),
+  // which made delete clicks silently do nothing.
+  function armDelete(btn, name) {
+    if (btn.dataset.armed === "1") {
+      btn.dataset.armed = "";
+      deleteSecret(btn, name);
+      return;
+    }
+    btn.dataset.armed = "1";
+    btn.textContent = "确认删除? 不可恢复";
+    btn.style.color = "var(--err)";
+    secretMsg(`再点一次确认删除 ${name}`);
+    setTimeout(() => {
+      if (btn.dataset.armed === "1") {
+        btn.dataset.armed = "";
+        btn.textContent = "删除";
+        btn.style.color = "";
+      }
+    }, 5000);
+  }
+
+  async function deleteSecret(btn, name) {
+    btn.disabled = true;
+    btn.textContent = "删除中...";
     try {
       await api(`/secrets/${encodeURIComponent(name)}`, { method: "DELETE" });
       secretMsg(`已删除 ${name}`);
       await loadSecrets();
     } catch (e) {
+      btn.disabled = false;
+      btn.textContent = "删除";
+      btn.style.color = "";
       secretMsg("删除失败: " + (e.message || e), true);
     }
   }

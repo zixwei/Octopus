@@ -90,10 +90,20 @@ def test_grants_fail_closed():
     assert "octopus-wake-smtp" in HTML and "仅 Hub 内部使用" in HTML
 
 
-def test_delete_confirm_and_encoded():
-    assert "confirm(" in HTML
-    assert "encodeURIComponent(name)" in HTML
-    assert 'method: "DELETE"' in HTML
+def test_delete_two_step_inline_confirm_and_encoded():
+    # native confirm() can be suppressed by the browser, which made
+    # delete clicks silently do nothing; confirmation is inline
+    block = HTML.split("const SYSTEM_SECRET_HEADS")[1].split(
+        '$("refresh-chats-btn").onclick')[0]
+    assert "confirm(" not in block
+    assert "armDelete(del, m.name)" in block
+    assert 'btn.dataset.armed === "1"' in block
+    assert "确认删除? 不可恢复" in block
+    assert "encodeURIComponent(name)" in block
+    assert 'method: "DELETE"' in block
+    # in-flight delete disables the button, failure re-enables it
+    assert "btn.disabled = true" in block.split("async function deleteSecret")[1]
+    assert "btn.disabled = false" in block.split("async function deleteSecret")[1]
 
 
 def test_page_never_calls_expiry_reminders():
