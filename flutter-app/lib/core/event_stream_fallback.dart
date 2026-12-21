@@ -55,6 +55,8 @@ class EventStreamFallback with WidgetsBindingObserver {
       _visible = state == null || state == AppLifecycleState.resumed;
       binding.addObserver(this);
       _observerRegistered = true;
+      // M5: desktop focus signal wired, not just defined.
+      FocusManager.instance.addListener(_onFocusManagerChanged);
     } catch (_) {
       // Binding not initialized (plain test/headless): manual
       // onVisibilityChanged still works.
@@ -100,6 +102,10 @@ class EventStreamFallback with WidgetsBindingObserver {
 
   /// M5: 窗口焦点信号 (桌面): 获得焦点视为可见并立即刷新 (断开时),
   /// 失去焦点不改可见性 (窗口仍可能可见, 轮询间隔不变)。
+  void _onFocusManagerChanged() {
+    onFocusChanged(FocusManager.instance.primaryFocus != null);
+  }
+
   void onFocusChanged(bool focused) {
     if (focused) onVisibilityChanged(true);
   }
@@ -171,6 +177,7 @@ class EventStreamFallback with WidgetsBindingObserver {
     _disposed = true;
     if (_observerRegistered) {
       try {
+        FocusManager.instance.removeListener(_onFocusManagerChanged);
         WidgetsBinding.instance.removeObserver(this);
       } catch (_) {
         // binding 已消失, 无需注销。

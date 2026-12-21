@@ -1116,7 +1116,7 @@ def _decode_entry_cursor(cursor):
             created_at, order, tie = json.loads(raw)
             if not isinstance(created_at, str) or order not in (0, 1, 2) \
                     or not isinstance(tie, list) or len(tie) != 2 \
-                    or not all(isinstance(x, int) for x in tie):
+                    or not all(isinstance(x, int) and -(2**63) <= x < 2**63 for x in tie):
                 raise ValueError
             return (created_at, order, tie)
         except Exception:
@@ -1182,7 +1182,7 @@ def _timeline_entries(chat, tail_limit=None, before_entry_id=None):
         assignee = task["agent_id"]
         removed = members.get(assignee, {}).get("status") == "removed"
         targets = sorted(delivered.get(task["task_id"], []))
-        for msg in replies_by_task.get(task["task_id"], []):
+        for reply_idx, msg in enumerate(replies_by_task.get(task["task_id"], [])):
             in_reply_to = None
             for created_at, gm_id in targets:
                 if created_at <= msg["created_at"]:
@@ -1197,7 +1197,7 @@ def _timeline_entries(chat, tail_limit=None, before_entry_id=None):
                 else:
                     replied.add((in_reply_to, task["task_id"]))
             entries.append({
-                "_tie": [map_idx, 0],
+                "_tie": [map_idx, reply_idx],
                 "kind": "reply",
                 "is_ack": msg_is_ack,
                 "entry_id": msg["message_id"],
@@ -1214,7 +1214,7 @@ def _timeline_entries(chat, tail_limit=None, before_entry_id=None):
             })
         if task["status"] in SYSTEM_ROW_STATUSES:
             entries.append({
-                "_tie": [map_idx, 0],
+                "_tie": [map_idx, len(replies_by_task.get(task["task_id"], []))],
                 "kind": "system",
                 "is_ack": False,
                 "entry_id": f"{task['task_id']}:{task['status']}",

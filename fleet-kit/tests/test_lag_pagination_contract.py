@@ -309,12 +309,12 @@ def test_task_timeline_before_seq_pages(client):
     body = client.get("/tasks/task-0/timeline", params={"limit": 2}).json()
     assert body["has_more"] is True and len(body["entries"]) == 2
     cursor = body["next_cursor"]
-    assert cursor == body["entries"][0]["seq"]
+    assert isinstance(cursor, str) and cursor.startswith("v1.")
     r2 = client.get("/tasks/task-0/timeline", params={
         "limit": 2, "before_seq": cursor})
     assert r2.status_code == 200
     seqs2 = [e["seq"] for e in r2.json()["entries"]]
-    assert seqs2 and max(seqs2) < cursor
+    assert seqs2 and max(seqs2) < body["entries"][0]["seq"]
     assert r2.json()["total"] == body["total"]
     assert client.get("/tasks/task-0/timeline", params={
         "before_seq": 10 ** 9}).status_code == 422
@@ -342,3 +342,115 @@ def test_messages_since_seq_order_and_cursor_no_regress(client):
 def test_health_commit_garbage_env(client, monkeypatch):
     monkeypatch.setenv("OCTOPUS_COMMIT", "not-a-sha; rm -rf")
     assert client.get("/health").json()["commit"] == "unknown"
+
+
+def test_group_same_mapping_same_instant_replies_walk(client):
+    # B3': same mapping, same created_at, 3 replies + anchor message.
+    with storage.connect() as conn:
+        conn.execute(
+            "INSERT INTO group_chats (chat_id, tenant_id, name,"
+            " client_idempotency_key, created_at, updated_at)"
+            " VALUES ('gc1','t-lag','g','k1','2026-01-01','2026-01-01')")
+        conn.execute(
+            "INSERT INTO tasks (task_id, tenant_id, agent_id, title, status,"
+            " created_at, updated_at) VALUES ('gt','t-lag','agent-a','t',"
+            "'working','2026-01-01','2026-01-01')")
+        conn.execute(
+            "INSERT INTO group_chat_tasks (chat_id, task_id, agent_id, kind,"
+            " created_at) VALUES ('gc1','gt','agent-a','dispatch','2026-01-01')")
+        conn.execute(
+            "INSERT INTO group_messages (group_message_id, chat_id, tenant_id,"
+            " sender_agent_id, text, mentions, deliveries,"
+            " client_idempotency_key, created_at)"
+            " VALUES ('anchor','gc1','t-lag',NULL,'go','[]','[]','ck0',"
+            "'2026-01-01T00:00:00Z')")
+        for i in range(3):
+            conn.execute(
+                "INSERT INTO messages (idempotency_key, message_id, event_id,"
+                " task_id, tenant_id, sender_agent_id, recipient_agent_id,"
+                " event_type, payload, created_at) VALUES (?,?,?,?,?,?,?,?,?,?)",
+                (f"rk{i}", f"r{i}", f"re{i}", "gt", "t-lag", "agent-a",
+                 "console", "task.message", '{"text":"hi"}',
+                 "2026-01-02T00:00:00Z"))
+        conn.commit()
+    seen, cursor = [], None
+    for _ in range(6):
+        params = {"limit": 1}
+        if cursor:
+            params["before_entry_id"] = cursor
+        body = client.get("/group-chats/gc1/timeline", params=params).json()
+        seen += [e["entry_id"] for e in body["entries"]]
+        cursor = body["next_cursor"]
+        if cursor is None:
+            break
+    assert seen == ["r2", "r1", "r0", "anchor"]  # each exactly once
+
+
+def test_task_timeline_heartbeat_mixed_walk(client):
+    # B5': ledger + heartbeat mixed, heartbeat page head cursor usable.
+    _seed_tasks(1)
+    with storage.connect() as conn:
+        conn.execute(
+            "INSERT INTO task_ledger (tenant_id, task_id, event_type,"
+            " created_at) VALUES ('t-lag','task-0','note',"
+            "'2026-01-01T00:00:00Z')")
+        for i, day in enumerate((2, 3)):
+            conn.execute(
+                "INSERT INTO fleet_heartbeat_history (tenant_id, role,"
+                " status, task_id, at) VALUES ('t-lag','agent-a','working',"
+                "'task-0',?)", (f"2026-01-0{day}T00:00:00Z",))
+        conn.commit()
+    seen, cursor = [], None
+    for _ in range(5):
+        params = {"limit": 1}
+        if cursor:
+            params["before_seq"] = cursor
+        r = client.get("/tasks/task-0/timeline", params=params)
+        assert r.status_code == 200
+        body = r.json()
+        seen += [(e["category"], e["at"]) for e in body["entries"]]
+        cursor = body["next_cursor"]
+        if body["has_more"]:
+            assert cursor  # never dead null cursor
+        if cursor is None:
+            break
+    assert len(seen) == 3 and len(set(seen)) == 3
+    # Deleted cursor entry still pages (position cursor).
+    body = client.get("/tasks/task-0/timeline", params={"limit": 1}).json()
+    with storage.connect() as conn:
+        conn.execute("DELETE FROM fleet_heartbeat_history WHERE at LIKE '2026-01-03%'")
+        conn.commit()
+    r = client.get("/tasks/task-0/timeline", params={
+        "limit": 1, "before_seq": body["next_cursor"]})
+    assert r.status_code == 200 and len(r.json()["entries"]) == 1
+    assert client.get("/tasks/task-0/timeline", params={
+        "before_seq": "v1.garbage!!"}).status_code == 422
+
+
+def test_cursor_int64_overflow_422_never_500(client):
+    # B4': 2^63 / 10^30 / -(2^63)-1 on every cursor endpoint.
+    import base64
+    import json as _json
+    _seed_tasks(1)
+    for bad in (2**63, 10**30):
+        assert client.get("/deliveries/mine", params={
+            "before_cursor": bad}).status_code == 422
+        assert client.get("/tasks/task-0/messages", params={
+            "since": bad}).status_code == 422
+        assert client.get("/deliveries/watch", params={
+            "since": bad, "wait": 0}).status_code == 422
+        cur = "v1." + base64.urlsafe_b64encode(_json.dumps(
+            ["2026-01-01T00:00:00Z", bad]).encode()).decode().rstrip("=")
+        assert client.get("/tasks", params={
+            "before_task_id": cur}).status_code == 422
+        gcur = "v1." + base64.urlsafe_b64encode(_json.dumps(
+            ["2026-01-01T00:00:00Z", 1, [0, bad]]).encode()
+            ).decode().rstrip("=")
+        assert client.get("/group-chats/gc1/timeline", params={
+            "before_entry_id": gcur}).status_code in (404, 422)
+    neg = "v1." + base64.urlsafe_b64encode(_json.dumps(
+        ["2026-01-01T00:00:00Z", -(2**63) - 1]).encode()).decode().rstrip("=")
+    assert client.get("/tasks", params={
+        "before_task_id": neg}).status_code == 422
+    assert client.get("/tasks/task-0/timeline", params={
+        "before_seq": str(2**63)}).status_code == 422

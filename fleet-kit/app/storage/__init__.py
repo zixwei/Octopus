@@ -3684,7 +3684,8 @@ def _resolve_task_cursor(conn, tenant_id, cursor):
         try:
             raw = base64.urlsafe_b64decode(cursor[3:] + "=" * (-len(cursor[3:]) % 4))
             created_at, rowid = json.loads(raw)
-            if not isinstance(created_at, str) or not isinstance(rowid, int):
+            if not isinstance(created_at, str) or not isinstance(rowid, int) \
+                    or not -(2**63) <= rowid < 2**63:
                 raise ValueError
             return created_at, rowid
         except Exception:
@@ -4801,6 +4802,18 @@ def get_delivery(tenant_id, delivery_id):
     return dict(row) if row else None
 
 
+_INT64_MIN, _INT64_MAX = -(2**63), 2**63 - 1
+
+
+def _int64_cursor(value):
+    """Cursor integers outside sqlite int64 raise ValueError (422),
+    never OverflowError 500 (B4')."""
+    value = int(value)
+    if not _INT64_MIN <= value <= _INT64_MAX:
+        raise ValueError("invalid cursor")
+    return value
+
+
 def list_deliveries(tenant_id, recipient_agent_id=None, status=None,
                     task_id=None, limit=200, before_cursor=None):
     """Newest first (2026-12-19: oldest-first hid new deliveries
@@ -4819,7 +4832,7 @@ def list_deliveries(tenant_id, recipient_agent_id=None, status=None,
         params.append(status)
     if before_cursor is not None:
         sql += " AND rowid < ?"
-        params.append(int(before_cursor))
+        params.append(_int64_cursor(before_cursor))
     sql += " ORDER BY rowid DESC LIMIT ?"
     params.append(max(1, min(int(limit), 500)))
     with connect() as conn:
@@ -4836,7 +4849,7 @@ def count_deliveries_filtered(tenant_id, recipient_agent_id=None,
     if status:
         sql += " AND status = ?"; params.append(status)
     if before_cursor is not None:
-        sql += " AND rowid < ?"; params.append(int(before_cursor))
+        sql += " AND rowid < ?"; params.append(_int64_cursor(before_cursor))
     with connect() as conn:
         return int(conn.execute(sql, params).fetchone()["n"])
 

@@ -1,3 +1,4 @@
+import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:octopus/core/config.dart';
 import 'package:octopus/core/event_stream.dart';
@@ -252,6 +253,27 @@ void main() {
       expect(polls, 2);
       fb.dispose();
       fb.dispose();
+    });
+    testWidgets('M5 FocusManager wiring refreshes on focus gain',
+        (WidgetTester tester) async {
+      int polls = 0;
+      final EventStreamFallback fb = EventStreamFallback(
+        onPoll: () => polls++,
+        fallbackAfter: const Duration(milliseconds: 500),
+        pollInterval: const Duration(milliseconds: 300),
+        visiblePollInterval: const Duration(milliseconds: 40),
+      );
+      final FocusNode node = FocusNode();
+      await tester.pumpWidget(MaterialApp(
+        home: Focus(focusNode: node, child: const SizedBox()),
+      ));
+      fb.onVisibilityChanged(false);
+      fb.onStatus(EventStreamStatus.disconnected);
+      node.requestFocus();
+      await tester.pump();
+      expect(polls, greaterThanOrEqualTo(1));
+      fb.dispose();
+      node.dispose();
     });
 
   });
