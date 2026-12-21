@@ -197,6 +197,12 @@ class _FakeAgentsApiClient extends ApiClient {
   /// _taskBecameShared 复核拉取。
   Completer<void>? echoGate;
 
+  /// 下一次 listTaskMessages 在 gate 放行后抛此错 (只抛一次)。
+  Object? nextMessageError;
+
+  /// 发送成功后才武装的抛错: 卡住回声拉取时抛 (同 echoGate 口径)。
+  Object? echoError;
+
   @override
   Future<BootstrapSnapshot> fetchBootstrap() async => const BootstrapSnapshot();
 
@@ -269,7 +275,10 @@ class _FakeAgentsApiClient extends ApiClient {
         List<TaskMessage>.of(messagesByTask[taskId] ?? const <TaskMessage>[]);
     final Completer<void>? gate = nextMessageGate;
     nextMessageGate = null;
+    final Object? error = nextMessageError;
+    nextMessageError = null;
     if (gate != null) await gate.future;
+    if (error != null) throw error;
     return snapshot;
   }
 
@@ -295,6 +304,10 @@ class _FakeAgentsApiClient extends ApiClient {
     if (echoGate != null) {
       nextMessageGate = echoGate;
       echoGate = null;
+    }
+    if (echoError != null) {
+      nextMessageError = echoError;
+      echoError = null;
     }
     return msg;
   }
@@ -682,5 +695,117 @@ void main() {
     expect(ctrl.offset, closeTo(ctrl.position.maxScrollExtent, 1.0));
     expect(find.text('交还滚底一条'), findsOneWidget);
     expect(find.textContaining('发送中'), findsNothing);
+  });
+
+  // B-TEST-R2 单聊 catch 守卫承重钉: 首拉 (forceScroll) 在途被
+  // SSE 刷新标 dirty, 首轮抛错, 补跑 gate 卡住的中间帧错误
+  // banner 不得落屏 (空列表下 banner 本会整屏显示)。删 catch
+  // 守卫块则 _error 被 setState, 中间帧 banner 上屏变红; 补跑
+  // 成功后清错落屏。
+  testWidgets('单聊守卫: 旧请求抛错不闪错误 banner, 补跑成功清错', (WidgetTester tester) async {
+    tester.view.physicalSize = const Size(1100, 520);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    final _FakeEventStream stream = _FakeEventStream();
+    addTearDown(stream.dispose);
+    final _FakeAgentsApiClient api = _FakeAgentsApiClient();
+    api.tasks.add(_task('task-1', '空会话', 7));
+    api.messagesByTask['task-1'] = <TaskMessage>[];
+    final Completer<void> gate1 = Completer<void>();
+    api.nextMessageGate = gate1;
+    api.nextMessageError = StateError('旧请求失败');
+
+    await tester.pumpWidget(_agentsPage(api, stream));
+    await _frames(tester);
+    await tester.tap(find.text('Alice Agent').first);
+    await _frames(tester);
+    expect(api.messageCalls, <String>['task-1'], reason: '首拉在途被卡住');
+
+    // 在途期间补跑数据就绪, SSE 刷新只标 dirty, 补跑 gate 卡住。
+    api.messagesByTask['task-1'] = _msgs('task-1', '补跑消息', 3);
+    final Completer<void> gate2 = Completer<void>();
+    api.nextMessageGate = gate2;
+    stream.emitRefresh();
+    await tester.pump(const Duration(milliseconds: 400));
+    await _frames(tester);
+    expect(api.messageCalls, <String>['task-1'], reason: '二次触发只标 dirty');
+
+    gate1.complete();
+    await _frames(tester);
+    expect(api.messageCalls, <String>['task-1', 'task-1'],
+        reason: '旧请求抛错后仍补跑一次');
+    // 承重断言: 补跑在途, 旧错误不得闪 banner (删 catch 守卫
+    // 此处变红)。
+    expect(find.text('加载消息失败, 请重试'), findsNothing);
+    expect(find.textContaining('补跑消息'), findsNothing);
+
+    gate2.complete();
+    await _frames(tester);
+    expect(find.textContaining('补跑消息'), findsWidgets);
+    expect(find.text('加载消息失败, 请重试'), findsNothing);
+  });
+
+  // B-TEST-R2 单聊 catch 交还承重钉: 发送回声拉取
+  // (forceScroll: true) 在途被 SSE 刷新标 dirty, 首轮抛错被
+  // catch 丢弃, 滚底意图必须交还补跑。隔离掩盖同成功支交还
+  // 例: 初始滚底已完成, 用户在顶部 (wasNearBottom 假), 补跑
+  // 唯一滚底理由是 catch 交还的 forceScroll。删 catch 交还行
+  // (或整块守卫) 则补跑不滚底, offset 停在 0 变红。
+  testWidgets('单聊交还: 首轮抛错丢弃后补跑仍滚底 (catch 交还)', (WidgetTester tester) async {
+    tester.view.physicalSize = const Size(1100, 520);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    final _FakeEventStream stream = _FakeEventStream();
+    addTearDown(stream.dispose);
+    final _FakeAgentsApiClient api = _FakeAgentsApiClient();
+    api.tasks.add(_task('task-1', '长会话', 7));
+    api.messagesByTask['task-1'] = _msgs('task-1', '历史消息', 100);
+
+    await tester.pumpWidget(_agentsPage(api, stream));
+    await _frames(tester);
+    await tester.tap(find.text('Alice Agent').first);
+    await _frames(tester);
+    final ScrollController ctrl = _conversationScroll(tester);
+    expect(ctrl.position.maxScrollExtent, greaterThan(1000));
+    expect(ctrl.offset, closeTo(ctrl.position.maxScrollExtent, 1.0),
+        reason: '初始滚底已完成');
+
+    ctrl.jumpTo(0.0);
+    await tester.pump();
+    final Completer<void> gateA = Completer<void>();
+    api.echoGate = gateA;
+    api.echoError = StateError('回声拉取失败');
+    await tester.enterText(find.byType(TextField).last, '抛错交还一条');
+    await tester.tap(find.text('发送'));
+    await _frames(tester);
+    expect(api.sendCalls, 1);
+    expect(api.messageCalls, <String>['task-1', 'task-1', 'task-1']);
+
+    ctrl.jumpTo(0.0);
+    await tester.pump();
+    expect(ctrl.offset, 0.0);
+    final Completer<void> gateB = Completer<void>();
+    api.nextMessageGate = gateB;
+    stream.emitRefresh();
+    await tester.pump(const Duration(milliseconds: 400));
+    await _frames(tester);
+    expect(api.messageCalls, hasLength(3), reason: '二次触发只标 dirty');
+
+    gateA.complete();
+    await _frames(tester);
+    expect(api.messageCalls, hasLength(4), reason: '首轮抛错丢弃后补跑一次');
+    expect(ctrl.offset, 0.0, reason: '被丢弃的首轮不滚底');
+    expect(find.text('加载消息失败, 请重试'), findsNothing);
+
+    gateB.complete();
+    await _frames(tester);
+    // 承重断言: 补跑靠 catch 交还的 forceScroll 滚到底 (删
+    // catch 交还行此处变红: offset 停在 0)。
+    expect(ctrl.offset, closeTo(ctrl.position.maxScrollExtent, 1.0));
+    expect(find.text('抛错交还一条'), findsOneWidget);
+    expect(find.textContaining('发送中'), findsNothing);
+    expect(find.text('加载消息失败, 请重试'), findsNothing);
   });
 }
