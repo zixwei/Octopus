@@ -25,6 +25,7 @@ class AppColors {
   static const Color glassFillDark = Color(0x147C6CFF);
   static const Color glassBorderDark = Color(0x2E9D8CFF);
   static const Color statusGreen = Color(0xFF22C55E);
+  static const Color statusYellow = Color(0xFFFACC15);
   static const Color statusAmber = Color(0xFFF59E0B);
   static const Color statusRed = Color(0xFFEF4444);
   static const double glassBlurSigma = 18;

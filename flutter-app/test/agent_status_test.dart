@@ -1,6 +1,7 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:octopus/core/models.dart';
 import 'package:octopus/pages/agents_page.dart';
+import 'package:octopus/theme/app_theme.dart';
 
 Agent agent(String presence) => Agent(
       agentId: 'wuse',
@@ -288,5 +289,13 @@ void main() {
     });
     expect(parsed.runtimeLocation, 'cloud');
     expect(parsed.modelName, 'Muse Spark');
+  });
+
+  test('status light colors: idle green, running yellow, offline red', () {
+    expect(agentStateColor(AgentState.idle), AppColors.statusGreen);
+    expect(agentStateColor(AgentState.running), AppColors.statusYellow);
+    expect(agentStateColor(AgentState.offline), AppColors.statusRed);
+    expect(agentStateColor(AgentState.waiting), AppColors.statusAmber);
+    expect(AppColors.statusYellow, isNot(AppColors.statusAmber));
   });
 }

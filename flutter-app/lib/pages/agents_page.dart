@@ -35,12 +35,14 @@ import '../core/l10n.dart';
 
 export '../core/agent_state.dart';
 
+/// 状态灯 (主人 2026-12-21 定): 空闲绿, 运行中黄, 离线红;
+/// 等批准保持橙, 与运行中黄区分。
 Color agentStateColor(AgentState s) {
   switch (s) {
     case AgentState.running:
-      return AppColors.accent;
+      return AppColors.statusYellow;
     case AgentState.idle:
-      return const Color(0xFF94A3B8);
+      return AppColors.statusGreen;
     case AgentState.waiting:
       return AppColors.statusAmber;
     case AgentState.offline:
