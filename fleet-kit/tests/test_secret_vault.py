@@ -19,6 +19,9 @@ from fastapi.testclient import TestClient
 from app.identity.keyhash import hash_key_map
 
 TENANT = {"X-API-Key": "key-a"}
+# Current thin-client shape for gated sync writes (#x892lb P7).
+CURRENT = {**TENANT, "X-Octopus-Client-Version": "0.1.90",
+           "X-Octopus-Sync-Protocol": "2"}
 TENANT_B = {"X-API-Key": "key-b"}
 XUSE = {"X-API-Key": "key-xuse"}
 MUSE = {"X-API-Key": "key-muse"}
@@ -241,7 +244,7 @@ def test_master_key_rotation(client, monkeypatch):
     # Still readable via the old key before rotation.
     assert client.get("/agent/secrets/demo-api-key",
                       headers=XUSE).json()["value"] == FAKE
-    r = client.post("/secrets/rotate", headers=TENANT)
+    r = client.post("/secrets/rotate", headers=CURRENT)
     assert r.status_code == 200 and r.json() == {"rotated": 1, "failed": []}
     # After rotation the old key is no longer needed.
     monkeypatch.delenv("AI_FLEET_SECRET_MASTER_KEYS_OLD")
@@ -379,7 +382,7 @@ def test_detail_echoes_connector_sync_metadata_never_key(client):
         "base_url": "https://api.github.com",
         "version": 1766000000000, "fingerprint": "abc123",
     })
-    r = client.post("/secrets", headers=TENANT, json={
+    r = client.post("/secrets", headers=CURRENT, json={
         "name": "connector.github.a1", "value": value})
     assert r.status_code == 200, r.text
     r = client.get("/secrets/connector.github.a1", headers=TENANT)

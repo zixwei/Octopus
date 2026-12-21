@@ -284,7 +284,9 @@ _HOLD_OVERFLOW_ROUTE = "(other)"
 
 
 def _record_hold(route, held_ms):
-    route = (route or "")[:200]
+    # Background borrows and gate short-circuits carry no route label;
+    # they record under one fixed key, never "" (B-CI-LABEL #379).
+    route = ((route or "").strip() or "(background)")[:200]
     with _hold_lock:
         if route not in _hold_stats \
                 and len(_hold_stats) >= _HOLD_STATS_MAX_KEYS:

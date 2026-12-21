@@ -461,6 +461,7 @@ COOKIE_WRITE_MATRIX = frozenset({
     ("POST", "/files"),
     ("POST", "/files/url"),
     ("DELETE", "/files/{file_id}"),
+    ("POST", "/import"),
     ("POST", "/fleet/action-cards"),
     ("POST", "/fleet/action-cards/{card_id}/execute"),
     ("POST", "/fleet/attempts/{attempt_id}/deliver"),
