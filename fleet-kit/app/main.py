@@ -3272,7 +3272,7 @@ def list_tasks(
             auth["tenant_id"], group_id=group_id,
             participant_agent_id=auth.get("agent_id"),
             project_id=clean_pid, limit=limit,
-            before_task_id=before_task_id,
+            before_task_id=before_task_id, with_cursor=True,
         )
         total = orchestration.count_tasks_filtered(
             auth["tenant_id"], group_id=group_id,

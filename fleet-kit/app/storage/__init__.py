@@ -3722,7 +3722,7 @@ def _task_filter(tenant_id, group_id, participant_agent_id, project_id,
     return where, params
 
 
-def list_tasks(tenant_id=None, group_id=None, participant_agent_id=None, project_id=None, limit=200, before_task_id=None):
+def list_tasks(tenant_id=None, group_id=None, participant_agent_id=None, project_id=None, limit=200, before_task_id=None, with_cursor=False):
     with connect() as conn:
         where, params = _task_filter(tenant_id, group_id, participant_agent_id,
                                      project_id, before_task_id, conn)
@@ -3741,7 +3741,8 @@ def list_tasks(tenant_id=None, group_id=None, participant_agent_id=None, project
     for r in rows:
         d = dict(r)
         rowid = d.pop("_rowid", None)
-        d["_cursor"] = _encode_task_cursor(d.get("created_at"), rowid)
+        if with_cursor:
+            d["_cursor"] = _encode_task_cursor(d.get("created_at"), rowid)
         out.append(clean_surrogates_deep(d))
     return out
 

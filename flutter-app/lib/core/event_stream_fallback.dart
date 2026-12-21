@@ -55,7 +55,9 @@ class EventStreamFallback with WidgetsBindingObserver {
       _visible = state == null || state == AppLifecycleState.resumed;
       binding.addObserver(this);
       _observerRegistered = true;
-    } on StateError {
+    } catch (_) {
+      // Binding not initialized (plain test/headless): manual
+      // onVisibilityChanged still works.
       _observerRegistered = false;
     }
   }
@@ -170,7 +172,7 @@ class EventStreamFallback with WidgetsBindingObserver {
     if (_observerRegistered) {
       try {
         WidgetsBinding.instance.removeObserver(this);
-      } on StateError {
+      } catch (_) {
         // binding 已消失, 无需注销。
       }
       _observerRegistered = false;

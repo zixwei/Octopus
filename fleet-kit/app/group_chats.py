@@ -1095,7 +1095,10 @@ _ORDER = {"message": 0, "reply": 1, "system": 2}
 
 
 def _entry_key(e):
-    return (e["created_at"], _ORDER[e["kind"]], str(e["entry_id"]))
+    # Tie-break by build order (mapping/message index), preserving the
+    # pinned last-mapping-wins preview semantics; entry_id tie-break
+    # broke it. Cursor carries the tie, deletion cannot truncate.
+    return (e["created_at"], _ORDER[e["kind"]], e.get("_tie") or [0, 0])
 
 
 def _encode_entry_cursor(e):
@@ -1110,11 +1113,12 @@ def _decode_entry_cursor(cursor):
     if isinstance(cursor, str) and cursor.startswith("v1."):
         try:
             raw = base64.urlsafe_b64decode(cursor[3:] + "=" * (-len(cursor[3:]) % 4))
-            created_at, order, entry_id = json.loads(raw)
+            created_at, order, tie = json.loads(raw)
             if not isinstance(created_at, str) or order not in (0, 1, 2) \
-                    or not isinstance(entry_id, str):
+                    or not isinstance(tie, list) or len(tie) != 2 \
+                    or not all(isinstance(x, int) for x in tie):
                 raise ValueError
-            return (created_at, order, entry_id)
+            return (created_at, order, tie)
         except Exception:
             raise GroupChatInvalidCursor("invalid cursor") from None
     return None
@@ -1171,7 +1175,7 @@ def _timeline_entries(chat, tail_limit=None, before_entry_id=None):
     entries = []
     replied = set()
     acked = set()
-    for mapping in mappings:
+    for map_idx, mapping in enumerate(mappings):
         task = tasks.get(mapping["task_id"])
         if not task:
             continue
@@ -1193,6 +1197,7 @@ def _timeline_entries(chat, tail_limit=None, before_entry_id=None):
                 else:
                     replied.add((in_reply_to, task["task_id"]))
             entries.append({
+                "_tie": [map_idx, 0],
                 "kind": "reply",
                 "is_ack": msg_is_ack,
                 "entry_id": msg["message_id"],
@@ -1209,6 +1214,7 @@ def _timeline_entries(chat, tail_limit=None, before_entry_id=None):
             })
         if task["status"] in SYSTEM_ROW_STATUSES:
             entries.append({
+                "_tie": [map_idx, 0],
                 "kind": "system",
                 "is_ack": False,
                 "entry_id": f"{task['task_id']}:{task['status']}",
@@ -1222,7 +1228,7 @@ def _timeline_entries(chat, tail_limit=None, before_entry_id=None):
                 "failure_reason": task.get("failure_reason"),
                 "in_reply_to": targets[-1][1] if targets else None,
             })
-    for gm in group_messages:
+    for gm_idx, gm in enumerate(group_messages):
         gm_is_ack = is_ack_text(gm["text"])
         awaiting = []
         acked_ids = []
@@ -1244,6 +1250,7 @@ def _timeline_entries(chat, tail_limit=None, before_entry_id=None):
                     awaiting.append(d["agent_id"])
         sender_agent_id = gm.get("sender_agent_id")
         entries.append({
+            "_tie": [gm_idx, 0],
             "kind": "message",
             "is_ack": gm_is_ack,
             "entry_id": gm["group_message_id"],
@@ -1295,14 +1302,17 @@ def timeline(tenant_id, chat_id, limit=TIMELINE_DEFAULT_LIMIT, agent_id=None,
     entries, total, remaining = _timeline_entries(
         chat, tail_limit=limit, before_entry_id=before_entry_id)
     has_more = remaining > len(entries)
+    next_cursor = _encode_entry_cursor(entries[0]) \
+        if has_more and entries else None
+    for e in entries:
+        e.pop("_tie", None)
     return {
         "chat_id": chat_id,
         "entries": entries,
         "total": total,
         "total_count": total,
         "has_more": has_more,
-        "next_cursor": _encode_entry_cursor(entries[0])
-        if has_more and entries else None,
+        "next_cursor": next_cursor,
     }
 
 def files(tenant_id, chat_id):
