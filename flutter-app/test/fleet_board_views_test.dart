@@ -503,6 +503,66 @@ void main() {
       expect(recovered.staleFields, isEmpty);
     });
 
+    test('B-1 claimable 重复 id 去重保首见序, 守恒不破', () {
+      final FleetBoard board = FleetBoard.fromJson(boardJson(
+        tasks: <Map<String, dynamic>>[
+          taskJson('T-1', 'open'),
+          taskJson('T-2', 'open'),
+        ],
+        claimable: <String>['T-2', 'T-1', 'T-2', 'T-1', 'T-2'],
+      ));
+      expect(board.claimable, <String>['T-2', 'T-1']);
+      final FleetBoardViews v = FleetBoardViews.of(board);
+      expect(v.claimableTasks.length, 2);
+      expect(v.claimableBadge, 2);
+      expect(v.accountedCards, 2);
+      // 直构绕过解析层同样只出一张卡。
+      final FleetBoard direct = FleetBoard(
+        tasks: board.tasks,
+        claimable: const <String>['T-1', 'T-1'],
+      );
+      final FleetBoardViews dv = FleetBoardViews.of(direct);
+      expect(dv.claimableTasks.length, 1);
+      expect(dv.accountedCards, 2);
+    });
+
+    test('B-2 named_acks 数值范围变体矩阵', () {
+      FleetBoard parse(Object? open, Object? oldest) {
+        final Map<String, dynamic> json = boardJson();
+        json['named_acks_open'] = open;
+        json['named_acks_oldest_open_seconds'] = oldest;
+        return FleetBoard.fromJson(json);
+      }
+
+      // 合法: 0/null, 正整数, 整数值 double, 上界 2^53-1。
+      expect(parse(0, null).fieldState('named_acks'), FleetFieldState.ok);
+      expect(parse(3, 90).namedAcksOpen, 3);
+      expect(parse(3, 90).namedAcksOldestSeconds, 90);
+      expect(parse(2.0, 5.0).namedAcksOpen, 2);
+      expect(parse(9007199254740991, 0).fieldState('named_acks'),
+          FleetFieldState.ok);
+      // 坏: 负数, 小数, 超大, NaN, Infinity, oldest 负/小数/超大。
+      for (final (Object?, Object?) c in <(Object?, Object?)>[
+        (-5, null),
+        (1.9, null),
+        (1e30, null),
+        (double.nan, null),
+        (double.infinity, null),
+        ('2', null),
+        (true, null),
+        (2, -1),
+        (2, 0.5),
+        (2, 1e30),
+        (2, double.nan),
+      ]) {
+        final FleetBoard b = parse(c.$1, c.$2);
+        expect(b.fieldState('named_acks'), FleetFieldState.bad,
+            reason: 'open=${c.$1} oldest=${c.$2}');
+        expect(b.namedAcksOpen, isNull);
+        expect(b.namedAcksOldestSeconds, isNull);
+      }
+    });
+
     testWidgets('坏形状无上次好数据显数据异常不显 0', (tester) async {
       final Map<String, dynamic> json = boardJson();
       json['questions'] = 42;

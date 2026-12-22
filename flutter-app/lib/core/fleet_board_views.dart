@@ -116,7 +116,10 @@ class FleetBoardViews {
     // 上段严格按 claimable 原序; id 不在 tasks 集或非 open 的
     // claimable 条目不渲染成卡 (后端一致性问题不编造卡), 但
     // open 卡只要 id 在 claimable 集就不进下段 (以 claimable 为准)。
+    final Set<String> seenClaimable = <String>{};
     for (final String id in board.claimable) {
+      // B-1: 重复 id 只出一张卡 (规范化层已去重, 此处防直构)。
+      if (!seenClaimable.add(id)) continue;
       final FleetTask? t = byId[id];
       if (t != null && t.status == 'open') claimableTasks.add(t);
     }

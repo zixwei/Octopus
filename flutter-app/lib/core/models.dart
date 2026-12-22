@@ -3092,7 +3092,13 @@ class FleetBoard {
       states['claimable'] = FleetFieldState.missing;
     } else if (json['claimable'] is List &&
         (json['claimable'] as List).every((Object? e) => e is String)) {
-      claimable = (json['claimable'] as List).cast<String>().toList();
+      // B-1 规范化层去重保首见序: 重复 id 会让待领徽标大于
+      // open 总数, 破 B1 守恒。
+      final Set<String> seen = <String>{};
+      claimable = <String>[
+        for (final String id in (json['claimable'] as List).cast<String>())
+          if (seen.add(id)) id,
+      ];
     } else {
       states['claimable'] = FleetFieldState.bad;
     }
@@ -3111,14 +3117,22 @@ class FleetBoard {
     }
 
     // named_acks_open/oldest: 两字段同组。open 缺失 missing;
-    // open 非数字 bad; oldest 可为 null (无未回), 非数字非 null bad。
+    // B-2 规范化层数值范围校验: 必须是非负整数 (有限, 无小数,
+    // 不超 2^53-1 精确整数界), 负数/小数/超大/NaN/Infinity
+    // 一律 bad, 不截断不渲染。oldest 可为 null (无未回)。
+    bool nonNegInt(Object? v) =>
+        v is num &&
+        v.isFinite &&
+        v >= 0 &&
+        v <= 9007199254740991 &&
+        v == v.truncate();
     int? namedOpen;
     int? namedOldest;
     if (!json.containsKey('named_acks_open')) {
       states['named_acks'] = FleetFieldState.missing;
-    } else if (json['named_acks_open'] is num &&
+    } else if (nonNegInt(json['named_acks_open']) &&
         (json['named_acks_oldest_open_seconds'] == null ||
-            json['named_acks_oldest_open_seconds'] is num)) {
+            nonNegInt(json['named_acks_oldest_open_seconds']))) {
       namedOpen = (json['named_acks_open'] as num).toInt();
       final Object? oldest = json['named_acks_oldest_open_seconds'];
       namedOldest = oldest is num ? oldest.toInt() : null;
