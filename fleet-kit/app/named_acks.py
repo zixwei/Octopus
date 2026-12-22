@@ -35,6 +35,9 @@ ESCALATE_AFTER = timedelta(minutes=60)
 EXPIRE_AFTER = timedelta(days=7)
 PRESENCE_LOST_AFTER = timedelta(minutes=30)
 PRESENCE_MERGE_WINDOW = timedelta(seconds=10)
+# Client clock skew allowance; a presence `at` further in the future
+# is rejected, else the row would never read lost [review B-3].
+PRESENCE_MAX_FUTURE_SKEW = timedelta(minutes=5)
 CHANNELS = frozenset({"hub", "crosswalk_mirror"})
 
 _DDL = """
@@ -152,6 +155,24 @@ def _ledger(conn, tenant_id, event_type, actor, detail, key):
 
 # ---------- booking ----------
 
+def _validate_channel(channel):
+    """[B9/review B-1] channel must be a known string; dict/list/int
+    are 422 here, never a 500 from set membership or SQL binding."""
+    if not isinstance(channel, str) or channel not in CHANNELS:
+        raise NamedAckError(422, "channel must be one of hub/crosswalk_mirror")
+    return channel
+
+
+def _validate_str(value, field, *, required=True):
+    """[B9/review B-2] single-string fields (named_for, message_ref,
+    reason, ...): dict/list/int/bool are 422, never bound into SQL."""
+    if value is None and not required:
+        return ""
+    if not isinstance(value, str) or (required and not value):
+        raise NamedAckError(422, f"{field} must be a non-empty string")
+    return value
+
+
 def _validate_mentions_shape(mentions):
     """[B9] mentions must be a list of strings when present."""
     if mentions is None:
@@ -166,10 +187,9 @@ def record_named(tenant_id, *, channel, message_ref, sender, named_for,
                  created_at=None, wake=True, now=None):
     """Book precise mentions. Idempotent on the unique key [B3];
     sender and duplicates never book. Returns booked agent_ids."""
-    if channel not in CHANNELS:
-        raise NamedAckError(422, f"unknown channel {channel!r}")
-    if not isinstance(message_ref, str) or not message_ref:
-        raise NamedAckError(422, "message_ref must be a non-empty string")
+    channel = _validate_channel(channel)
+    message_ref = _validate_str(message_ref, "message_ref")
+    sender = _validate_str(sender, "sender", required=False)
     named_for = _validate_mentions_shape(named_for)
     created = _parse_ts(created_at, "created_at") if created_at else _now(now)
     booked = []
@@ -241,6 +261,9 @@ def ack(tenant_id, *, auth_agent_id, channel, message_ref,
             raise NamedAckError(403, "ack only as yourself (agent key identity)")
     if not auth_agent_id:
         raise NamedAckError(403, "agent credential required")
+    channel = _validate_channel(channel)
+    message_ref = _validate_str(message_ref, "message_ref")
+    kind = _validate_str(kind, "kind")
     at = _iso(_now(now))
     with db.connect() as conn:
         ensure_tables(conn)
@@ -280,6 +303,10 @@ def void_message(tenant_id, *, channel, message_ref, reason="", actor="",
                  now=None):
     """Post deleted/withdrawn: open rows void; acked rows stay acked
     [B6]; expired stay expired. Returns rows voided."""
+    channel = _validate_channel(channel)
+    message_ref = _validate_str(message_ref, "message_ref")
+    reason = _validate_str(reason, "reason", required=False)
+    actor = _validate_str(actor, "actor", required=False)
     with db.connect() as conn:
         ensure_tables(conn)
         cur = conn.execute(
@@ -299,6 +326,11 @@ def void_one(tenant_id, *, channel, message_ref, named_for, reason="",
              actor="", now=None):
     """Lead void of a single row (the only lead override; lead may not
     ack for someone else [B4])."""
+    channel = _validate_channel(channel)
+    message_ref = _validate_str(message_ref, "message_ref")
+    named_for = _validate_str(named_for, "named_for")
+    reason = _validate_str(reason, "reason", required=False)
+    actor = _validate_str(actor, "actor", required=False)
     with db.connect() as conn:
         ensure_tables(conn)
         cur = conn.execute(
@@ -318,6 +350,8 @@ def edit_message(tenant_id, *, channel, message_ref, sender, new_named,
                  edited_at=None, now=None):
     """[B6] Edit transitions: newly named book from edit time; removed
     names void while open; acked never rolls back."""
+    channel = _validate_channel(channel)
+    message_ref = _validate_str(message_ref, "message_ref")
     new_named = _validate_mentions_shape(new_named)
     at = _parse_ts(edited_at, "edited_at") if edited_at else _now(now)
     with db.connect() as conn:
@@ -428,6 +462,8 @@ def report_presence(tenant_id, *, auth_agent_id, payload, now=None):
     if not isinstance(source, str) or not source:
         raise NamedAckError(422, "source is required")
     at = _parse_ts(payload["at"], "at") if payload.get("at") else _now(now)
+    if at > _now(now) + PRESENCE_MAX_FUTURE_SKEW:
+        raise NamedAckError(422, "at must not be in the future")
     with db.connect() as conn:
         ensure_tables(conn)
         prev = conn.execute(
@@ -582,6 +618,10 @@ def sweep(tenant_id, *, lead=None, roster=(), now=None):
 def list_named(tenant_id, *, state=None, named_for=None, requester=None,
                lead=None, is_tenant=False):
     """本人 or lead (or tenant key) may read; others 403."""
+    if state is not None:
+        state = _validate_str(state, "state")
+    if named_for is not None:
+        named_for = _validate_str(named_for, "named_for")
     if not is_tenant and requester != lead and named_for != requester:
         raise NamedAckError(403, "only the named agent or the lead may read this")
     q = "SELECT * FROM named_acks WHERE tenant_id=?"
