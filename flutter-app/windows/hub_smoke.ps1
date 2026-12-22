@@ -152,10 +152,24 @@ try {
       '{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}',
       '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"list_agents","arguments":{}}}'
     )
+    # Keep stdin open until the tools/call response arrives: closing it
+    # right away lets the stdio server exit on EOF before the async
+    # tool call (an HTTP round-trip to the Hub) completes.
+    $mcp.StandardInput.AutoFlush = $true
     foreach ($r in $reqs) { $mcp.StandardInput.WriteLine($r) }
+    $outLines = @()
+    $deadline = (Get-Date).AddSeconds(30)
+    while ((Get-Date) -lt $deadline) {
+      $readTask = $mcp.StandardOutput.ReadLineAsync()
+      if (-not $readTask.Wait(30000)) { throw 'embedded MCP facade did not respond within 30 s' }
+      $line = $readTask.Result
+      if ($null -eq $line) { break }
+      if ($line.Trim()) { $outLines += $line }
+      if (@($outLines | Where-Object { $_ -match '"id":3' }).Count -gt 0) { break }
+    }
     $mcp.StandardInput.Close()
-    $out = $mcp.StandardOutput.ReadToEnd()
     if (-not $mcp.WaitForExit(30000)) { throw 'embedded MCP facade did not exit within 30 s' }
+    $out = $outLines -join "`n"
     $byId = @{}
     foreach ($line in ($out -split "`n")) {
       if ($line.Trim()) { $msg = $line | ConvertFrom-Json; if ($msg.id) { $byId[[int]$msg.id] = $msg } }
