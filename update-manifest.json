@@ -1,7 +1,7 @@
 {
-  "notes": "0.1.90: own avatar right-aligned (#361), muse product-name suffix (#362), high-latency optimization fewer requests/local-first (#363), group rename entry (#365), auto-ack folded into one status marker (#367), chat send no longer waits on timeline (#364), taskflow step1 (#368), secrets vault page (#369) and delete confirm (#370), agent status lights (#371), Arena security hardening (#372), secret-delete press-identity confirm (#375). In-program upgrade available.",
-  "version": "0.1.90",
-  "windows_sha256": "1d6bbd26217c23fb9a5e33252da3fb330099ba75e6efb883ec25da105df5dee3",
-  "windows_size_mb": 44.0,
-  "windows_url": "https://github.com/zixwei/Octopus/releases/download/v0.1.90/octopus-setup-0.1.90.exe"
+  "notes": "0.1.91: lag pagination contract client (#384) + pool defaults 32/64/5 (#385). In-program upgrade available.",
+  "version": "0.1.91",
+  "windows_sha256": "d3bae46cbba65452d55024f65b67ce9263d97b71a142c957115a29a1a6a62af0",
+  "windows_size_mb": 44.1,
+  "windows_url": "https://github.com/zixwei/Octopus/releases/download/v0.1.91/octopus-setup-0.1.91.exe"
 }
