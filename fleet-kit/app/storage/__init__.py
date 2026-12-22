@@ -1013,10 +1013,29 @@ CREATE TABLE IF NOT EXISTS agent_runners (
     last_seen_at TEXT NOT NULL,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL,
+    account_id TEXT NOT NULL DEFAULT '',
+    first_seen_at TEXT,
+    confirmed_at TEXT,
+    device_status TEXT NOT NULL DEFAULT 'active',
+    device_token_hash TEXT NOT NULL DEFAULT '',
     PRIMARY KEY (tenant_id, runner_id)
 );
 CREATE INDEX IF NOT EXISTS idx_agent_runners_tenant_agent
     ON agent_runners(tenant_id, agent_id, is_active, last_seen_at);
+
+-- Anti-crack 4a audit trail: every device decision, unbind, suspend,
+-- unfreeze (app/device_limit.py).
+CREATE TABLE IF NOT EXISTS device_events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    tenant_id TEXT NOT NULL,
+    agent_id TEXT NOT NULL,
+    runner_id TEXT NOT NULL,
+    event TEXT NOT NULL,
+    reason_code TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_device_events_tenant_agent
+    ON device_events(tenant_id, agent_id, id);
 
 -- Structured task handoff snapshots so switching devices preserves code & task context.
 CREATE TABLE IF NOT EXISTS task_handoffs (
@@ -1365,6 +1384,40 @@ def init_db() -> None:
                     ON agent_runners(tenant_id, agent_id, is_active, last_seen_at);
                 """
             )
+        # Anti-crack 4a columns on pre-existing agent_runners.
+        _runner_cols = {
+            r[1] for r in conn.execute(
+                "PRAGMA table_info(agent_runners)").fetchall()
+        }
+        for _col, _ddl in (
+            ("account_id",
+             "ALTER TABLE agent_runners ADD COLUMN account_id "
+             "TEXT NOT NULL DEFAULT ''"),
+            ("first_seen_at",
+             "ALTER TABLE agent_runners ADD COLUMN first_seen_at TEXT"),
+            ("confirmed_at",
+             "ALTER TABLE agent_runners ADD COLUMN confirmed_at TEXT"),
+            ("device_status",
+             "ALTER TABLE agent_runners ADD COLUMN device_status "
+             "TEXT NOT NULL DEFAULT 'active'"),
+            ("device_token_hash",
+             "ALTER TABLE agent_runners ADD COLUMN device_token_hash "
+             "TEXT NOT NULL DEFAULT ''"),
+        ):
+            if _col not in _runner_cols:
+                conn.execute(_ddl)
+        # Legacy grandfathering: pre-4a runners count as confirmed
+        # from creation and are never kicked (migration exemption).
+        conn.execute(
+            "UPDATE agent_runners SET first_seen_at=created_at "
+            "WHERE first_seen_at IS NULL")
+        conn.execute(
+            "UPDATE agent_runners SET confirmed_at=created_at, "
+            "account_id=tenant_id WHERE confirmed_at IS NULL AND "
+            "device_status='active' AND device_token_hash='' AND "
+            "created_at < ?",
+            (__import__("datetime").datetime.now(
+                __import__("datetime").timezone.utc).isoformat(),))
         # Migrate older 6-column agents tables (no tenant_id).
         cols = {
             r[1] for r in conn.execute("PRAGMA table_info(agents)").fetchall()
