@@ -132,13 +132,13 @@ jobs:
           python-version: "3.12"
       - name: Build embedded Hub payload
         # 内置 Hub: CPython 3.12.10 embeddable (SHA-256 固定) + requirements.txt
-        # 的 wheel (不含 pytest / mcp) + fleet-kit 代码 + octopus/, 放进
+        # 的 wheel (不含 pytest; 含 mcp, 内嵌 MCP 门面用) + fleet-kit 代码 + octopus/, 放进
         # Release\hub, 下面的 windows-client 产物和安装器都带上它。
         shell: pwsh
         run: ./flutter-app/windows/build_hub_payload.ps1 -OutDir flutter-app/build/windows/x64/runner/Release/hub
       - name: Smoke test embedded Hub
         # 只用载荷 (PATH 里没有 Python): 预置 3 个 agent、密钥文件权限、
-        # 8000 被占时换端口、不重复启动、带密钥列 agent、建任务。
+        # 8000 被占时换端口、不重复启动、带密钥列 agent、建任务、内嵌 MCP 门面握手。
         shell: pwsh
         run: ./flutter-app/windows/hub_smoke.ps1 -HubDir flutter-app/build/windows/x64/runner/Release/hub
       - name: Upload Windows build

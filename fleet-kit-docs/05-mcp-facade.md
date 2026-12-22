@@ -3,7 +3,7 @@
 ## 为什么要 MCP
 
 MCP 是「Agent → 工具」的垂直插座。各家宿主（Cursor、Claude Code、Codex…）已经会连 MCP Server。  
-Fleet Kit 不发明新宿主协议，只把 Hub 的 HTTP 收成七个工具，让「会 MCP 的程序」变成协作参与方。
+Fleet Kit 不发明新宿主协议，只把 Hub 的 HTTP 收成一组工具，让「会 MCP 的程序」变成协作参与方。
 
 ## 进程模型
 
@@ -17,6 +17,8 @@ Fleet Kit 不发明新宿主协议，只把 Hub 的 HTTP 收成七个工具，�
 
 编排方与执行方应使用 **两份** MCP 配置（两套 Agent Key），见 `fleet-kit/mcp-host.example.json`。**不要**把租户管理员 Key（`FLEET_API_KEY`）放进宿主配置；注册/审批/挂起 Agent 故意不做成工具。
 
+Windows 安装包内嵌同一份门面：command 填 `<安装目录>\hub\python\python.exe`、args 填 `<安装目录>\hub\fleet-kit\mcp_server.py` 即可，不需要仓库 checkout 与本机 Python（载荷构建见 `flutter-app/windows/build_hub_payload.ps1`，CI smoke 做 initialize/tools/list/tools/call 握手）。黑板、交接快照、教室简报、runner 注册、profile 只在 Hub 远程 `/mcp` 面上，本地门面没有对应 agent-key HTTP 路由。
+
 ## 工具 ↔ HTTP
 
 | MCP 工具 | Hub |
@@ -28,12 +30,18 @@ Fleet Kit 不发明新宿主协议，只把 Hub 的 HTTP 收成七个工具，�
 | `receipt(task_id, message_id)` | `POST .../receipt`（必须 Agent Key） |
 | `set_status(task_id, status)` | `POST /tasks/{id}/status`（执行方推进；创建方只能取消；`409` = 被别人抢先改了） |
 | `get_events(since, tasks, limit)` | `GET /events?since=&tasks=&limit=` 单次补查（默认 100、上限 500）；返回 `{events, latest_seq, has_more, resync}`，调用方自存 `latest_seq` 作下次 `since`。工具内不循环、不等待、不订阅 |
+| `search_skills` / `get_skill` / `list_installed_skills` | Skillpedia 只读搜/取/已装列表 |
+| `heartbeat` | `POST /agents/{id}/heartbeat` 单次心跳 + 待投递 |
+| `list_group_chats` / `group_send` / `group_read` | 群聊列表/发（@mention）/读时间线 |
+| `list_agents` | `GET /agents`：派单前查真实 agent_id 与状态 |
+| `list_deliveries(status, limit)` | `GET /deliveries/mine`：自己的收件投递 |
+| `list_approvals(status, limit)` | `GET /approvals`：只读查 CONFIRM 审批状态，批准本身不做成工具 |
 
 返回值是 JSON 字符串：`{ok, status, data|error}`，便于宿主展示。
 
 ## Resource 与 Prompt
 
-除 7 个工具外，MCP facade 还提供 1 个 Resource 与 1 个 Prompt。它们都是只读辅助，不是工具；注册、审批、暂停 agent 仍有意不暴露。
+除工具外，MCP facade 还提供 1 个 Resource 与 1 个 Prompt。它们都是只读辅助，不是工具；注册、审批、暂停 agent 仍有意不暴露。
 
 ### Resource：`task://{task_id}`
 
