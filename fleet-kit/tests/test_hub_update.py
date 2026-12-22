@@ -24,6 +24,8 @@ SCRIPT = FLEET_KIT / "scripts" / "hub_update.sh"
 COMPOSE = FLEET_KIT / "docker-compose.yml"
 FAKE_SECRET = "fake-gate-secret-value-0123456789"
 GATE_KEY = "fake-gate-api-key-0123456789"
+FAKE_HEAD = "0123456789abcdef0123456789abcdef01234567"
+OTHER_HEAD = "fedcba9876543210fedcba9876543210fedcba98"
 
 GIT_STUB = """#!/usr/bin/env python3
 import os, sys
@@ -37,7 +39,12 @@ elif "status" in args:
     if os.environ.get("STUB_UNTRACKED"):
         print("?? untracked.txt")
 elif "rev-parse" in args:
-    print("abc1234")
+    if "--short" in args:
+        print("abc1234")
+    else:
+        print(os.environ.get(
+            "STUB_HEAD",
+            "0123456789abcdef0123456789abcdef01234567"))
 elif "pull" in args and os.environ.get("STUB_PULL_FAIL"):
     sys.exit(1)
 """
@@ -46,7 +53,9 @@ DOCKER_STUB = """#!/usr/bin/env python3
 import io, os, sys, tarfile
 args = sys.argv[1:]
 with open(os.environ["STUB_LOG"], "a") as f:
-    f.write("docker " + " ".join(args) + "\\n")
+    f.write("docker " + " ".join(args)
+            + " OCTOPUS_COMMIT="
+            + os.environ.get("OCTOPUS_COMMIT", "<unset>") + "\\n")
 joined = " ".join(args)
 if "compose version" in joined:
     print("Docker Compose version v2.0.0")
@@ -86,7 +95,12 @@ with open(os.environ["STUB_LOG"], "a") as f:
     f.write("curl " + " ".join(args) + "\\n")
 url = args[-1]
 if url.endswith("/health"):
-    sys.exit(22 if os.environ.get("STUB_HEALTH_FAIL") else 0)
+    if os.environ.get("STUB_HEALTH_FAIL"):
+        sys.exit(22)
+    commit = os.environ.get(
+        "STUB_HEALTH_COMMIT",
+        "0123456789abcdef0123456789abcdef01234567")
+    print('{"status": "ok", "commit": "' + commit + '"}')
 if url.endswith("/agents"):
     has_key = "-K" in args and "X-API-Key" in sys.stdin.read()
     if os.environ.get("STUB_AUTH_OPEN"):
@@ -238,6 +252,8 @@ def test_dry_run_changes_nothing(harness):
     assert "local-diff-" in proc.stdout
     assert "hub-data-" in proc.stdout
     assert "门禁" in proc.stdout
+    assert "OCTOPUS_COMMIT" in proc.stdout
+    assert "rev-parse HEAD" in proc.stdout
 
 
 def test_compose_env_passthrough_defaults_empty():
@@ -246,7 +262,8 @@ def test_compose_env_passthrough_defaults_empty():
                 "AI_FLEET_SECRET_MASTER_KEY_FILE",
                 "AI_FLEET_SECRET_MASTER_KEYS_OLD",
                 "AI_FLEET_SECRET_MASTER_KEY_OLD",
-                "AI_FLEET_FILES_DIR"):
+                "AI_FLEET_FILES_DIR",
+                "OCTOPUS_COMMIT"):
         assert f'{var}: "${{{var}:-}}"' in text, var
     # Volume name must not be pinned: renaming the project/dir mounts
     # a new empty volume, and the warning has to stay next to it.
@@ -691,3 +708,56 @@ def _link_member(name):
     info.type = tarfile.SYMTYPE
     info.linkname = "/elsewhere/secret-master.key"
     return info
+
+
+def test_happy_path_injects_commit_before_up(harness):
+    """OCTOPUS_COMMIT=HEAD exported after pull, before build/up,
+    and /health reporting that commit passes the gate."""
+    run, _ = harness
+    proc, log = run()
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    lines = log.splitlines()
+    def idx(needle):
+        return next(i for i, line in enumerate(lines) if needle in line)
+    assert idx("git pull") < idx("rev-parse HEAD")
+    assert idx("rev-parse HEAD") < idx("compose build")
+    assert idx("compose build") < idx("compose up")
+    up_lines = [l for l in lines if "compose up" in l]
+    assert up_lines and all(
+        f"OCTOPUS_COMMIT={FAKE_HEAD}" in l for l in up_lines)
+    assert FAKE_HEAD in proc.stdout
+
+
+def test_health_commit_mismatch_rolls_back(harness):
+    """/health answering with a different commit never proves the
+    new HEAD: gate retries, then rolls back to the old image."""
+    run, _ = harness
+    proc, log = run(STUB_HEALTH_COMMIT=OTHER_HEAD)
+    assert proc.returncode != 0
+    assert "commit 不匹配" in proc.stderr
+    assert "docker tag" in log
+    assert sum("compose up" in l for l in log.splitlines()) >= 2
+
+
+def test_rollback_clears_commit_injection(harness):
+    """Rollback up must not carry the new HEAD: old image /health
+    reports unknown instead of impersonating the new version."""
+    run, _ = harness
+    proc, log = run(STUB_GATE_FAIL="1")
+    assert proc.returncode != 0
+    up_lines = [l for l in log.splitlines() if "compose up" in l]
+    assert len(up_lines) >= 2
+    assert f"OCTOPUS_COMMIT={FAKE_HEAD}" in up_lines[0]
+    assert up_lines[-1].endswith("OCTOPUS_COMMIT=")
+    assert FAKE_HEAD not in up_lines[-1]
+
+
+def test_invalid_head_aborts_before_build_up(harness):
+    """rev-parse HEAD not 40-char hex aborts before build/up,
+    old container untouched."""
+    run, _ = harness
+    proc, log = run(STUB_HEAD="abc1234")
+    assert proc.returncode != 0
+    assert "OCTOPUS_COMMIT" in proc.stderr
+    assert "compose build" not in log
+    assert "compose up" not in log

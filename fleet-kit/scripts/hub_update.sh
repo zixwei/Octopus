@@ -87,13 +87,49 @@ run() {
 
 wait_healthy() {
   local tries="${1:-30}"
+  # Optional expected commit: when set, /health must report exactly
+  # that commit, otherwise the new container is not proven to be the
+  # deployed HEAD (old container still answering, stale image, ...)
+  # and we keep retrying until the caller rolls back.
+  local expected_commit="${2:-}"
+  local body
   for _ in $(seq 1 "$tries"); do
-    if curl -fsS -m 3 "$HEALTH_URL" >/dev/null 2>&1; then
-      echo "hub_update: health OK ($HEALTH_URL)"; return 0
+    if body="$(curl -fsS -m 3 "$HEALTH_URL" 2>/dev/null)"; then
+      if [ -z "$expected_commit" ]; then
+        echo "hub_update: health OK ($HEALTH_URL)"; return 0
+      fi
+      case "$body" in
+        *"$expected_commit"*)
+          echo "hub_update: health OK ($HEALTH_URL) commit=$expected_commit"
+          return 0 ;;
+        *)
+          echo "hub_update: health commit 不匹配 (期望 $expected_commit), 继续重试" >&2 ;;
+      esac
     fi
     sleep 2
   done
   echo "hub_update: health $tries 次重试未恢复" >&2; return 1
+}
+
+# /health commit 注入: pull 后、build/up 前把部署 HEAD 导出给
+# compose 透传 (docker-compose.yml OCTOPUS_COMMIT)。不是 40 位
+# hex 就中止, 此时旧容器未动。dry-run 只打印这一步。
+EXPECTED_COMMIT=""
+inject_commit() {
+  if [ "$DRY_RUN" = 1 ]; then
+    echo "+ export OCTOPUS_COMMIT=\$(git -C \"$REPO\" rev-parse HEAD)  # /health commit 版本证明, 校验 40 位 hex, 不合规中止"
+    return 0
+  fi
+  local head
+  if ! head="$(git -C "$REPO" rev-parse HEAD 2>/dev/null)" \
+      || ! [[ "$head" =~ ^[0-9a-f]{40}$ ]]; then
+    echo "hub_update: OCTOPUS_COMMIT 注入失败: git rev-parse HEAD 不是 40 位 hex, 中止升级, 旧容器未动" >&2
+    return 1
+  fi
+  export OCTOPUS_COMMIT="$head"
+  EXPECTED_COMMIT="$head"
+  echo "hub_update: OCTOPUS_COMMIT=$head (/health commit 版本证明)"
+  return 0
 }
 
 # 备份目录: 含主密钥, 权限收紧到 0700, 产物 0600。目录在仓库外,
@@ -562,6 +598,9 @@ rollback() {
     return 1
   fi
   echo "hub_update: 回滚到旧镜像 $OLD_IMAGE (tag $IMAGE_NAME)" >&2
+  # 回滚 up 前清空注入: 旧镜像 /health 报 unknown, 不冒充新版。
+  export OCTOPUS_COMMIT=""
+  EXPECTED_COMMIT=""
   if ! docker tag "$OLD_IMAGE" "$IMAGE_NAME"; then
     echo "hub_update: 回滚失败: docker tag $OLD_IMAGE $IMAGE_NAME 失败, Hub 可能处于 down 状态, 需人工处理" >&2
     return 1
@@ -603,6 +642,11 @@ fi
 cd fleet-kit
 apply_loopback_sed
 
+# pull 后、build/up 前注入部署 HEAD 供 /health commit 证明。
+if ! inject_commit; then
+  exit 1
+fi
+
 # 先 build: 这一步旧容器还在服务, 全队无感。build 失败旧容器安全。
 run "${COMPOSE[@]}" build api
 # F1: build 成功后、up 之前备份 /data。备份失败中止, 旧容器未动。
@@ -618,13 +662,13 @@ if ! run "${COMPOSE[@]}" up -d api; then
 fi
 
 if [ "$DRY_RUN" = 1 ]; then
-  echo "+ curl $HEALTH_URL (health 门禁)"
+  echo "+ curl $HEALTH_URL (health 门禁, 含 commit 与部署 HEAD 核对)"
   echo "+ docker compose exec -T api python3 - (门禁: DB 可读 + 密钥库解密抽查)"
   echo "+ curl ${HEALTH_URL%/health}/agents (门禁: 鉴权抽查, 无 key 应 401/403)"
   echo "hub_update: dry-run 结束, 未执行任何变更"; exit 0
 fi
 
-if ! wait_healthy 30; then
+if ! wait_healthy 30 "$EXPECTED_COMMIT"; then
   echo "hub_update: 健康门禁未过, 执行回滚" >&2
   rollback || true
   exit 1

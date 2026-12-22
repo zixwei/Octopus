@@ -48,6 +48,11 @@ services:
       AI_FLEET_DB_POOL_SIZE: "${AI_FLEET_DB_POOL_SIZE:-32}"
       AI_FLEET_DB_POOL_QUEUE_MAX: "${AI_FLEET_DB_POOL_QUEUE_MAX:-64}"
       AI_FLEET_DB_POOL_WAIT_SECONDS: "${AI_FLEET_DB_POOL_WAIT_SECONDS:-5}"
+      # Deploy identity for /health version proof: hub_update.sh
+      # exports the deployed HEAD (40-char hex) before compose up;
+      # empty (local dev / rollback to old image) reports "unknown"
+      # in /health instead of impersonating the new version.
+      OCTOPUS_COMMIT: "${OCTOPUS_COMMIT:-}"
     volumes:
       - fleet-data:/data
     healthcheck:
