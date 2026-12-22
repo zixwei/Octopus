@@ -542,6 +542,7 @@ COOKIE_WRITE_MATRIX = frozenset({
     ("POST", "/runners/{runner_id}/unbind"),
     ("POST", "/runners/{runner_id}/suspend"),
     ("POST", "/runners/{runner_id}/unfreeze"),
+    ("POST", "/runners/{runner_id}/unfreeze-request"),
     ("POST", "/secrets"),
     ("POST", "/secrets/rotate"),
     ("DELETE", "/secrets/{name}"),

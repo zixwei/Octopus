@@ -435,6 +435,13 @@ def unfreeze_runner(runner_id: str, body: DeviceActionIn,
                      "account_confirmed")}))
 
 
+@router.post("/runners/{runner_id}/unfreeze-request")
+def unfreeze_request_runner(runner_id: str, body: DeviceActionIn,
+                            auth=Depends(require_api_or_bearer)):
+    return _device_action(auth, runner_id, body,
+                          device_limit.request_unfreeze)
+
+
 @router.get("/runners/devices/status")
 def devices_status(agent_id: str | None = Query(default=None),
                    auth=Depends(require_api_or_bearer)):

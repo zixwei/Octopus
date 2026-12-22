@@ -1406,18 +1406,23 @@ def init_db() -> None:
         ):
             if _col not in _runner_cols:
                 conn.execute(_ddl)
-        # Legacy grandfathering: pre-4a runners count as confirmed
-        # from creation and are never kicked (migration exemption).
+        # Legacy exemption (muse定版): explicit runner list only,
+        # expiring DEVICE_LEGACY_EXEMPT_UNTIL (default 2027-01-21);
+        # unlisted or expired legacy runners are not grandfathered.
         conn.execute(
             "UPDATE agent_runners SET first_seen_at=created_at "
             "WHERE first_seen_at IS NULL")
-        conn.execute(
-            "UPDATE agent_runners SET confirmed_at=created_at, "
-            "account_id=tenant_id WHERE confirmed_at IS NULL AND "
-            "device_status='active' AND device_token_hash='' AND "
-            "created_at < ?",
-            (__import__("datetime").datetime.now(
-                __import__("datetime").timezone.utc).isoformat(),))
+        _today = datetime.now(timezone.utc).date().isoformat()
+        if config.DEVICE_LEGACY_EXEMPT_RUNNERS and \
+                _today <= config.DEVICE_LEGACY_EXEMPT_UNTIL:
+            _marks = ",".join(
+                "?" * len(config.DEVICE_LEGACY_EXEMPT_RUNNERS))
+            conn.execute(
+                "UPDATE agent_runners SET confirmed_at=created_at, "
+                "account_id=tenant_id WHERE confirmed_at IS NULL AND "
+                "device_status='active' AND device_token_hash='' AND "
+                f"runner_id IN ({_marks})",
+                tuple(config.DEVICE_LEGACY_EXEMPT_RUNNERS))
         # Migrate older 6-column agents tables (no tenant_id).
         cols = {
             r[1] for r in conn.execute("PRAGMA table_info(agents)").fetchall()

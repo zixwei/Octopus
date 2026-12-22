@@ -2,9 +2,11 @@
 
 Design: anti-crack-4a-design.md (zuse, muse定版). Seven points settled
 at implementation (yuse conditional PASS):
-1. Counting: per (tenant_id, agent_id); only confirmed devices with
-   device_status in (active, limited) count. Pending/unbound/suspended
-   do not. Limit = config.DEVICE_LIMIT_MAX (default 3).
+1. Counting: per account (tenant_id), shared across all agents;
+   only confirmed devices with device_status in (active, limited)
+   count. Pending/unbound/suspended do not; unbind frees a slot at
+   once; devices inactive >= DEVICE_INACTIVE_RELEASE_DAYS (default
+   90, tunable) are released. Limit = DEVICE_LIMIT_MAX (default 3).
 2. Device identity anti-bypass: runner_id alone is forgeable, so a
    confirmed device must present the device_token issued at
    confirmation (only its SHA-256 hash is stored). A forged runner_id
@@ -16,17 +18,19 @@ at implementation (yuse conditional PASS):
    (old-device confirm). An agent credential alone cannot confirm.
 4. Concurrency: count+insert runs in one BEGIN IMMEDIATE transaction,
    so parallel registrations cannot both pass the limit.
-5. Thresholds: >2 distinct new devices first seen in 24h -> warn
-   (DEVICE_ANOMALY_WARN, no restriction); >3 -> new devices refused
-   (DEVICE_ANOMALY_LIMITED), confirmed devices unaffected. Location
-   signal source is UNKNOWN, so multi-location is not judged here.
-6. Legacy migration: pre-4a runners are grandfathered confirmed
-   (confirmed_at=created_at) and never kicked; if legacy count is
-   already >= limit, new devices are refused until unbinds bring the
-   count below the limit.
-7. Audit/unfreeze: every decision lands in device_events. Suspended
-   members are unfrozen only by tenant admin (account confirm +
-   owner/admin appeal), recorded in the audit trail.
+5. Thresholds: >2 distinct new devices first seen in rolling 24h
+   per account -> warn (DEVICE_ANOMALY_WARN); >3 -> new devices
+   refused (DEVICE_ANOMALY_LIMITED), confirmed devices unaffected.
+   Location signal is UNKNOWN and never triggers alone.
+6. Legacy migration: exemption is an explicit runner list
+   (DEVICE_LEGACY_EXEMPT_RUNNERS) expiring DEVICE_LEGACY_EXEMPT_UNTIL
+   (default 2027-01-21, 30d from 2026-12-22); after expiry the
+   exemption lapses automatically and confirmation is required.
+7. Audit/unfreeze: bind/refuse/unbind/suspend/unfreeze all land in
+   device_events. Unfreeze needs account confirmation + admin appeal
+   handling within DEVICE_UNFREEZE_SLA_HOURS (default 24h, overdue
+   appeals escalate to admin); anomaly counters reset on unfreeze;
+   members are suspended, never account-banned.
 
 Gate default OFF (config.DEVICE_LIMIT_ENABLED), same launch pattern
 as the 1a entitlement gate; enabling is a public-beta step.
@@ -62,22 +66,53 @@ def _audit(conn, tenant_id, agent_id, runner_id, event, code, now_iso):
     )
 
 
-def _confirmed_count(conn, tenant_id, agent_id) -> int:
+def _confirmed_count(conn, tenant_id, agent_id=None) -> int:
+    # Per account: all agents of the tenant share one quota.
     row = conn.execute(
         "SELECT COUNT(*) FROM agent_runners WHERE tenant_id=? AND "
-        "agent_id=? AND confirmed_at IS NOT NULL AND "
+        "confirmed_at IS NOT NULL AND "
         "device_status IN ('active','limited')",
-        (tenant_id, agent_id),
+        (tenant_id,),
     ).fetchone()
     return int(row[0])
 
 
+def _release_inactive(conn, tenant_id, now) -> None:
+    cutoff = (now - timedelta(
+        days=config.DEVICE_INACTIVE_RELEASE_DAYS)).isoformat()
+    rows = conn.execute(
+        "SELECT agent_id, runner_id FROM agent_runners WHERE "
+        "tenant_id=? AND confirmed_at IS NOT NULL AND device_status "
+        "IN ('active','limited') AND last_seen_at < ?",
+        (tenant_id, cutoff)).fetchall()
+    for r in rows:
+        conn.execute(
+            "UPDATE agent_runners SET device_status='unbound', "
+            "confirmed_at=NULL, device_token_hash='', is_active=0, "
+            "updated_at=? WHERE tenant_id=? AND runner_id=?",
+            (now.isoformat(), tenant_id, r["runner_id"]))
+        _audit(conn, tenant_id, r["agent_id"], r["runner_id"],
+               "inactive_released", "", now.isoformat())
+
+
+def _legacy_exempt(runner_id, now) -> bool:
+    return (runner_id in config.DEVICE_LEGACY_EXEMPT_RUNNERS
+            and now.date().isoformat()
+            <= config.DEVICE_LEGACY_EXEMPT_UNTIL)
+
+
 def _new_in_24h(conn, tenant_id, agent_id, now) -> int:
     since = (now - timedelta(hours=24)).isoformat()
+    # Anomaly counters reset on unfreeze (muse定版 point 7).
+    row = conn.execute(
+        "SELECT MAX(created_at) FROM device_events WHERE tenant_id=? "
+        "AND event='unfrozen'", (tenant_id,)).fetchone()
+    if row and row[0] and row[0] > since:
+        since = row[0]
     row = conn.execute(
         "SELECT COUNT(*) FROM agent_runners WHERE tenant_id=? AND "
-        "agent_id=? AND first_seen_at >= ?",
-        (tenant_id, agent_id, since),
+        "first_seen_at > ?",
+        (tenant_id, since),
     ).fetchone()
     return int(row[0])
 
@@ -87,9 +122,9 @@ def _sibling_confirmed(conn, tenant_id, agent_id, runner_id, token) -> bool:
         return False
     row = conn.execute(
         "SELECT device_token_hash FROM agent_runners WHERE tenant_id=? "
-        "AND agent_id=? AND runner_id=? AND confirmed_at IS NOT NULL "
+        "AND runner_id=? AND confirmed_at IS NOT NULL "
         "AND device_status IN ('active','limited')",
-        (tenant_id, agent_id, runner_id),
+        (tenant_id, runner_id),
     ).fetchone()
     return bool(row and row[0] and _secrets.compare_digest(
         row[0], _hash_token(token)))
@@ -114,6 +149,26 @@ def register_device(*, tenant_id, agent_id, runner_id, device_name="",
                 raise ValueError(
                     f"runner_id {runner_id!r} is already registered "
                     "to another agent")
+            _release_inactive(conn, tenant_id, now)
+            if existing:
+                existing = conn.execute(
+                    "SELECT * FROM agent_runners WHERE tenant_id=? AND "
+                    "runner_id=?", (tenant_id, runner_id)).fetchone()
+            if (existing and existing["confirmed_at"]
+                    and not existing["device_token_hash"]
+                    and not _legacy_exempt(runner_id, now)):
+                # Tokenless confirmed = legacy exemption; unlisted or
+                # expired exemption lapses, confirmation required.
+                conn.execute(
+                    "UPDATE agent_runners SET confirmed_at=NULL, "
+                    "device_status='pending', updated_at=? WHERE "
+                    "tenant_id=? AND runner_id=?",
+                    (now_iso, tenant_id, runner_id))
+                _audit(conn, tenant_id, agent_id, runner_id,
+                       "legacy_exemption_expired", PENDING_CODE, now_iso)
+                existing = conn.execute(
+                    "SELECT * FROM agent_runners WHERE tenant_id=? AND "
+                    "runner_id=?", (tenant_id, runner_id)).fetchone()
             if existing and existing["device_status"] == "suspended":
                 _audit(conn, tenant_id, agent_id, runner_id,
                        "register_refused", SUSPENDED_CODE, now_iso)
@@ -122,8 +177,8 @@ def register_device(*, tenant_id, agent_id, runner_id, device_name="",
                         "reason_code": SUSPENDED_CODE, "runner": None}
             if existing and existing["confirmed_at"]:
                 stored = existing["device_token_hash"] or ""
-                # Grandfathered legacy rows have no token yet: first
-                # presentation binds one (migration exemption).
+                # Exempt legacy rows have no token yet: first
+                # presentation binds one (explicit-list exemption).
                 if stored and not (device_token and _secrets.compare_digest(
                         stored, _hash_token(device_token))):
                     _audit(conn, tenant_id, agent_id, runner_id,
@@ -234,6 +289,7 @@ def confirm_device(*, tenant_id, agent_id, runner_id,
     with db.connect() as conn:
         conn.execute("BEGIN IMMEDIATE")
         try:
+            _release_inactive(conn, tenant_id, _now())
             row = conn.execute(
                 "SELECT * FROM agent_runners WHERE tenant_id=? AND "
                 "runner_id=? AND agent_id=?",
@@ -336,6 +392,39 @@ def set_suspended(*, tenant_id, agent_id, runner_id, suspended: bool,
             raise
 
 
+def request_unfreeze(*, tenant_id, agent_id, runner_id, **_kw) -> dict:
+    """Appeal entry: any credential may appeal a suspension; admin
+    must handle within DEVICE_UNFREEZE_SLA_HOURS or it escalates."""
+    now_iso = _now().isoformat()
+    with db.connect() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            row = conn.execute(
+                "SELECT device_status FROM agent_runners WHERE "
+                "tenant_id=? AND runner_id=? AND agent_id=?",
+                (tenant_id, runner_id, agent_id)).fetchone()
+            if not row:
+                conn.rollback()
+                return {"decision": "refused", "reason_code": "NOT_FOUND"}
+            if row["device_status"] != "suspended":
+                conn.rollback()
+                return {"decision": "refused",
+                        "reason_code": "NOT_SUSPENDED"}
+            _audit(conn, tenant_id, agent_id, runner_id,
+                   "unfreeze_requested", "", now_iso)
+            conn.commit()
+            return {"decision": "allowed", "reason_code": "",
+                    "sla_hours": config.DEVICE_UNFREEZE_SLA_HOURS}
+        except Exception:
+            conn.rollback()
+            raise
+
+
+def _account_confirmed(tenant_id) -> int:
+    with db.connect() as conn:
+        return _confirmed_count(conn, tenant_id)
+
+
 def device_status(tenant_id, agent_id) -> dict:
     with db.connect() as conn:
         rows = conn.execute(
@@ -347,13 +436,22 @@ def device_status(tenant_id, agent_id) -> dict:
             "SELECT runner_id, event, reason_code, created_at FROM "
             "device_events WHERE tenant_id=? AND agent_id=? ORDER BY "
             "id DESC LIMIT 50", (tenant_id, agent_id)).fetchall()
+    appeals = []
+    for e in events:
+        if e["event"] == "unfreeze_requested":
+            age_h = (_now() - datetime.fromisoformat(
+                e["created_at"])).total_seconds() / 3600
+            appeals.append({
+                "runner_id": e["runner_id"],
+                "requested_at": e["created_at"],
+                "sla_hours": config.DEVICE_UNFREEZE_SLA_HOURS,
+                "escalated_to_admin":
+                    age_h > config.DEVICE_UNFREEZE_SLA_HOURS})
     return {
+        "unfreeze_appeals": appeals,
         "limit": config.DEVICE_LIMIT_MAX,
         "enabled": config.DEVICE_LIMIT_ENABLED,
-        "confirmed": sum(
-            1 for r in rows
-            if r["confirmed_at"] and r["device_status"]
-            in ("active", "limited")),
+        "confirmed": _account_confirmed(tenant_id),
         "devices": [dict(r) for r in rows],
         "events": [dict(r) for r in events],
     }

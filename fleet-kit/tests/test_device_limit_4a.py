@@ -158,3 +158,62 @@ def test_concurrent_registrations_cannot_exceed_limit(hub):
     status = hub.get("/runners/devices/status?agent_id=muse",
                      headers=ADMIN).json()
     assert status["confirmed"] == 3
+
+
+def test_quota_shared_across_agents_same_account(hub, monkeypatch):
+    monkeypatch.setattr(config, "DEVICE_ANOMALY_LIMIT_24H", 99)
+    r = hub.post("/agents", headers=ADMIN, json={
+        "agent_id": "wuse", "name": "Wuse", "endpoint": "http://wuse"})
+    assert r.status_code == 200, r.text
+    admit_agent(hub, "tkey-a", "wuse", account_ref="other-account")
+    for rid in ("dev-1", "dev-2", "dev-3"):
+        _confirm_admin(hub, rid)
+    # Same account, different agent: quota already full.
+    r = _register(hub, "dev-w1", headers=ADMIN, agent_id="wuse")
+    assert r.status_code == 403
+    assert "DEVICE_LIMIT_EXCEEDED" in r.text
+
+
+def test_inactive_90d_released_and_legacy_expiry(hub, monkeypatch):
+    monkeypatch.setattr(config, "DEVICE_ANOMALY_LIMIT_24H", 99)
+    monkeypatch.setattr(config, "DEVICE_INACTIVE_RELEASE_DAYS", 90)
+    for rid in ("dev-1", "dev-2", "dev-3"):
+        _confirm_admin(hub, rid)
+    with storage.connect() as conn:
+        conn.execute(
+            "UPDATE agent_runners SET last_seen_at="
+            "'2026-01-01T00:00:00+00:00' WHERE runner_id='dev-1'")
+        conn.commit()
+    out = _confirm_admin(hub, "dev-4")  # dev-1 released, slot free
+    assert out["device_decision"] == "allowed"
+    # Tokenless confirmed row not on explicit list: exemption lapses.
+    with storage.connect() as conn:
+        conn.execute(
+            "UPDATE agent_runners SET device_token_hash='' "
+            "WHERE runner_id='dev-2'")
+        conn.commit()
+    monkeypatch.setattr(config, "DEVICE_LEGACY_EXEMPT_RUNNERS", ())
+    r = _register(hub, "dev-2")
+    assert r.json()["device_decision"] == "pending"
+
+
+def test_unfreeze_appeal_sla_escalation(hub, monkeypatch):
+    monkeypatch.setattr(config, "DEVICE_UNFREEZE_SLA_HOURS", 24)
+    _confirm_admin(hub, "dev-1")
+    hub.post("/runners/dev-1/suspend",
+             json={"agent_id": "muse"}, headers=ADMIN)
+    r = hub.post("/runners/dev-1/unfreeze-request",
+                 json={"agent_id": "muse"}, headers=MUSE)
+    assert r.status_code == 200, r.text
+    status = hub.get("/runners/devices/status?agent_id=muse",
+                     headers=ADMIN).json()
+    assert status["unfreeze_appeals"][0]["escalated_to_admin"] is False
+    with storage.connect() as conn:
+        conn.execute(
+            "UPDATE device_events SET created_at="
+            "'2026-01-01T00:00:00+00:00' "
+            "WHERE event='unfreeze_requested'")
+        conn.commit()
+    status = hub.get("/runners/devices/status?agent_id=muse",
+                     headers=ADMIN).json()
+    assert status["unfreeze_appeals"][0]["escalated_to_admin"] is True
