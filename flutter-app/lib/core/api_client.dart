@@ -1163,15 +1163,74 @@ class ApiClient {
   }
 
   /// P0 舰队协调: 心跳表、租约、待审任务、操作卡 (GET /fleet/board)。
-  /// 老 Hub 没有这条路由 (404) 时返回空板, 页面照常显示其余内容。
+  /// 老 Hub 没有这条路由 (404) 时返回 oldHub (新字段全 missing,
+  /// 五视图显未知不显 0, B7), 页面照常显示其余内容。
+  /// 服务端时间锚 (B6): 优先响应 server_time 字段, 其次 Date 头;
+  /// 都没有则 serverTime=null, 页面降级设备时钟并明示未校准。
   Future<FleetBoard> getFleetBoard() async {
     try {
-      final Map<String, dynamic> data = await get('/fleet/board');
-      return FleetBoard.fromJson(data);
+      final dynamic raw = await _cachedGetData(
+        '/fleet/board',
+        null,
+        (Options options) async {
+          final Response<dynamic> response = await _request(
+            () => _dio.get<dynamic>('/fleet/board', options: options),
+            retryable: true,
+            retryReceiveTimeout: false,
+          );
+          return <String, dynamic>{
+            '_board': response.data,
+            '_date_header': response.headers.value('date'),
+          };
+        },
+      );
+      final Map<String, dynamic> wrapped = asJsonMap(raw);
+      final FleetBoard board =
+          FleetBoard.fromJson(asJsonMap(wrapped['_board']));
+      if (board.serverTime != null) return board;
+      final Object? dateHeader = wrapped['_date_header'];
+      DateTime? serverTime;
+      if (dateHeader is String && dateHeader.isNotEmpty) {
+        try {
+          serverTime = HttpDate.parse(dateHeader).toUtc();
+        } catch (_) {
+          serverTime = null;
+        }
+      }
+      return serverTime == null
+          ? board
+          : board.copyWith(serverTime: serverTime);
     } on ApiException catch (e) {
-      if (e.statusCode == 404) return FleetBoard.empty;
+      if (e.statusCode == 404) return FleetBoard.oldHub;
       rethrow;
     }
+  }
+
+  /// 待主人决定决议 (taskflow 第 3 步 B4): POST
+  /// /fleet/questions/{id}/resolve, body {option} (选项键)。
+  /// 后端只有 Q 指定的 principal 可答 (resolver=user 时 tenant
+  /// key 即主人本人, 本 app 正是 tenant 身份), first-answer-wins:
+  /// 已决议再答报错 already resolved, 调用方刷新 board 不弹窗。
+  /// 老 Hub 无此路由 404, 调用方禁用选项只读呈现。
+  Future<Map<String, dynamic>> resolveFleetQuestion(
+      String questionId, String option) {
+    return post('/fleet/questions/${_enc(questionId)}/resolve',
+        data: <String, dynamic>{'option': option});
+  }
+
+  /// 未回清单 (B8): GET /fleet/named-acks?state=open。前端是
+  /// tenant 身份查全部, 不传 named_for 不冒充 agent; 403 原样抛,
+  /// 抽屉显无权不显空清单。只读: 本类故意没有 ack/void 方法
+  /// (ack 只认 agent key 本人, 前端代 ack 禁止)。
+  Future<List<FleetNamedAck>> listNamedAcks() async {
+    final Map<String, dynamic> data = await get('/fleet/named-acks',
+        queryParameters: <String, dynamic>{'state': 'open'});
+    final Object? raw = data['named_acks'];
+    if (raw is! List) return const <FleetNamedAck>[];
+    return raw
+        .whereType<Map>()
+        .map((Map e) => FleetNamedAck.fromJson(asJsonMap(e)))
+        .toList();
   }
 
   /// 新建任务卡 (POST /fleet/tasks, tenant admin)。

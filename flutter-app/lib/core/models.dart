@@ -2569,6 +2569,9 @@ class FleetHeartbeat {
     this.leaseExpires,
     this.progress = '',
     this.overdue = false,
+    this.leaseExpired = false,
+    this.line = '',
+    this.presenceState = '',
   });
 
   final String role;
@@ -2581,6 +2584,17 @@ class FleetHeartbeat {
   /// 持有租约却超过 30 分钟没心跳 (Hub 按 P0 常量算好, 客户端不重算)。
   final bool overdue;
 
+  /// 后端判租约已过期 (heartbeat_view.lease_expired, 只有持有中才真)。
+  /// 前端过期红标双条件之一 (taskflow 第 3 步 B6)。
+  final bool leaseExpired;
+
+  /// 后端拼好的心跳一行 (heartbeat_view.line), 卡面原样呈现。
+  final String line;
+
+  /// 租约心跳口径的 presence_state (online/lease_expired/offline),
+  /// 不是 presence 条的六态, 两处不混 (B5)。
+  final String presenceState;
+
   factory FleetHeartbeat.fromJson(Map<String, dynamic> json) {
     return FleetHeartbeat(
       role: readString(json, 'role') ?? '',
@@ -2590,6 +2604,9 @@ class FleetHeartbeat {
       leaseExpires: _parseDateTime(json['lease_expires']),
       progress: readString(json, 'progress') ?? '',
       overdue: readBool(json, 'overdue') ?? false,
+      leaseExpired: readBool(json, 'lease_expired') ?? false,
+      line: readString(json, 'line') ?? '',
+      presenceState: readString(json, 'presence_state') ?? '',
     );
   }
 }
@@ -2612,6 +2629,20 @@ class FleetTask {
     this.leaseMinutes,
     this.goal = '',
     this.blocker = '',
+    this.dependsOn = const <String>[],
+    this.unresolved = const <String>[],
+    this.category = '',
+    this.handoffAt,
+    this.handoffFrom,
+    this.ackStage = 0,
+    this.reassignedFrom = const <String>[],
+    this.claimFrozen = false,
+    this.conclusionHead,
+    this.conclusionVerdict,
+    this.conclusionStale = false,
+    this.snapshot = const <String, dynamic>{},
+    this.attempts = const <Map<String, dynamic>>[],
+    this.events = const <Map<String, dynamic>>[],
   });
 
   final String taskId;
@@ -2640,6 +2671,29 @@ class FleetTask {
   final String goal;
   final String blocker;
 
+  /// taskflow 第 3 步卡面字段 (task_view 原样): 依赖/未决 Q/类别/
+  /// 交接时刻与来源/ack 阶梯/改派链/领取冻结/结论/快照/尝试/事件。
+  final List<String> dependsOn;
+  final List<String> unresolved;
+
+  /// 类别枚举 (后端 TASK_CATEGORIES): '' 或 'ordinary' 普通 /
+  /// 'payment' 付款 / 'r01' R-01; 未知值按普通不标。
+  final String category;
+  final DateTime? handoffAt;
+  final String? handoffFrom;
+
+  /// 交接 ack 阶梯 (后端 #368): 0 未到 10 分 / 1 已提醒 (10 分) /
+  /// 2 查心跳 (20 分) / 3 改派或卡住 (30 分)。
+  final int ackStage;
+  final List<String> reassignedFrom;
+  final bool claimFrozen;
+  final String? conclusionHead;
+  final String? conclusionVerdict;
+  final bool conclusionStale;
+  final Map<String, dynamic> snapshot;
+  final List<Map<String, dynamic>> attempts;
+  final List<Map<String, dynamic>> events;
+
   /// 主人本人能验收这张待审卡, 与后端 Board._can_close 同口径
   /// (P3): 后端 role_of 主人恒为 'user', 故 dispatcher/reviewer
   /// 只有恰为 'user' 或旧卡两者皆空才收; 'owner'/'主人' 作验收人
@@ -2661,6 +2715,13 @@ class FleetTask {
 
   factory FleetTask.fromJson(Map<String, dynamic> json) {
     final Map<String, dynamic> snapshot = asJsonMap(json['snapshot']);
+    final Map<String, dynamic> conclusion = asJsonMap(json['conclusion']);
+    List<String> strList(Object? v) => v is List
+        ? v.whereType<String>().toList()
+        : const <String>[];
+    List<Map<String, dynamic>> mapList(Object? v) => v is List
+        ? v.whereType<Map>().map(asJsonMap).toList()
+        : const <Map<String, dynamic>>[];
     return FleetTask(
       taskId: readString(json, 'task_id') ?? '',
       title: readString(json, 'title') ?? '',
@@ -2677,6 +2738,20 @@ class FleetTask {
       leaseMinutes: readInt(json, 'lease_minutes'),
       goal: readString(snapshot, 'goal') ?? '',
       blocker: readString(snapshot, 'blocker') ?? '',
+      dependsOn: strList(json['depends_on']),
+      unresolved: strList(json['unresolved']),
+      category: readString(json, 'category') ?? '',
+      handoffAt: _parseDateTime(json['handoff_at']),
+      handoffFrom: readString(json, 'handoff_from'),
+      ackStage: readInt(json, 'ack_stage') ?? 0,
+      reassignedFrom: strList(json['reassigned_from']),
+      claimFrozen: readBool(json, 'claim_frozen') ?? false,
+      conclusionHead: readString(conclusion, 'head'),
+      conclusionVerdict: readString(conclusion, 'verdict'),
+      conclusionStale: readBool(conclusion, 'stale') ?? false,
+      snapshot: snapshot,
+      attempts: mapList(json['attempts']),
+      events: mapList(json['events']),
     );
   }
 }
@@ -2711,21 +2786,198 @@ class FleetActionCard {
   }
 }
 
-/// GET /fleet/board 的只读视图。Hub 未升级 (404) 时用 FleetBoard.empty。
+/// board 单字段形状状态 (taskflow 第 3 步 B7): ok 正常 (含真空) /
+/// missing 老 Hub 无此字段 (显未知, 徽标「?」, 不显 0) /
+/// bad 字段在但形状坏 (只 stale 该视图, 不整板, 不冒充空)。
+enum FleetFieldState { ok, missing, bad }
+
+/// 待主人决定的一条 Q (board.questions 行)。options 是后端 dict
+/// (键 -> 文案), recommendation/default_option/resolution 都是键。
+class FleetQuestion {
+  const FleetQuestion({
+    required this.questionId,
+    this.text = '',
+    this.options = const <String, String>{},
+    this.recommendation,
+    this.resolverRaw,
+    this.reversible = true,
+    this.defaultOption,
+    this.defaultAt,
+    this.resolutionRaw,
+    this.expiresAt,
+    this.defaultExecuted = false,
+    this.escalated = false,
+    this.raisedBy = '',
+  });
+
+  final String questionId;
+  final String text;
+  final Map<String, String> options;
+  final String? recommendation;
+
+  /// resolver 原值 (可能是非字符串坏形状, 归一判定见
+  /// fleet_board_views 的 isOwnerQuestion, 入视图与计数同源)。
+  final Object? resolverRaw;
+  final bool reversible;
+  final String? defaultOption;
+  final DateTime? defaultAt;
+
+  /// resolution 原值: null/空串/纯空白归一为未决。
+  final Object? resolutionRaw;
+  final DateTime? expiresAt;
+  final bool defaultExecuted;
+  final bool escalated;
+  final String raisedBy;
+
+  factory FleetQuestion.fromJson(Map<String, dynamic> json) {
+    final Map<String, String> options = <String, String>{};
+    final Object? rawOptions = json['options'];
+    if (rawOptions is Map) {
+      rawOptions.forEach((Object? k, Object? v) {
+        if (k is String) options[k] = v?.toString() ?? '';
+      });
+    }
+    return FleetQuestion(
+      questionId: readString(json, 'question_id') ?? '',
+      text: readString(json, 'text') ?? '',
+      options: options,
+      recommendation: readString(json, 'recommendation'),
+      resolverRaw: json['resolver'],
+      reversible: readBool(json, 'reversible') ?? true,
+      defaultOption: readString(json, 'default_option'),
+      defaultAt: _parseDateTime(json['default_at']),
+      resolutionRaw: json['resolution'],
+      expiresAt: _parseDateTime(json['expires_at']),
+      defaultExecuted: readBool(json, 'default_executed') ?? false,
+      escalated: readBool(json, 'escalated') ?? false,
+      raisedBy: readString(json, 'raised_by') ?? '',
+    );
+  }
+}
+
+/// presence 一行 (board.presence core/others): state 六态
+/// working/idle/blocked/done/lost/not_connected, 未知原值照显。
+class FleetPresenceEntry {
+  const FleetPresenceEntry({
+    required this.agentId,
+    this.name = '',
+    this.state = '',
+    this.at,
+    this.source,
+  });
+
+  final String agentId;
+  final String name;
+  final String state;
+  final DateTime? at;
+  final String? source;
+
+  factory FleetPresenceEntry.fromJson(Map<String, dynamic> json) {
+    return FleetPresenceEntry(
+      agentId: readString(json, 'agent_id') ?? '',
+      name: readString(json, 'name') ?? '',
+      state: readString(json, 'state') ?? '',
+      at: _parseDateTime(json['at']),
+      source: readString(json, 'source'),
+    );
+  }
+}
+
+/// 未回清单一行 (GET /fleet/named-acks)。只读呈现, 前端无 ack
+/// 入口 (ack 只认 agent key 本人, B8)。
+class FleetNamedAck {
+  const FleetNamedAck({
+    this.namedFor = '',
+    this.sender = '',
+    this.channel = '',
+    this.messageRef = '',
+    this.state = '',
+    this.createdAt,
+    this.remindedAt,
+    this.escalatedAt,
+  });
+
+  final String namedFor;
+  final String sender;
+  final String channel;
+  final String messageRef;
+  final String state;
+  final DateTime? createdAt;
+  final DateTime? remindedAt;
+  final DateTime? escalatedAt;
+
+  factory FleetNamedAck.fromJson(Map<String, dynamic> json) {
+    return FleetNamedAck(
+      namedFor: readString(json, 'named_for') ?? '',
+      sender: readString(json, 'sender') ?? '',
+      channel: readString(json, 'channel') ?? '',
+      messageRef: readString(json, 'message_ref') ?? '',
+      state: readString(json, 'state') ?? '',
+      createdAt: _parseDateTime(json['created_at']),
+      remindedAt: _parseDateTime(json['reminded_at']),
+      escalatedAt: _parseDateTime(json['escalated_at']),
+    );
+  }
+}
+
+/// GET /fleet/board 的只读视图。Hub 未升级 (404) 时用
+/// FleetBoard.oldHub (新字段全 missing, 显未知不显 0)。
 class FleetBoard {
   const FleetBoard({
     this.tasks = const <FleetTask>[],
     this.heartbeats = const <FleetHeartbeat>[],
     this.actionCards = const <FleetActionCard>[],
     this.inReview = const <String>[],
+    this.pendingHandoff = const <String>[],
+    this.claimable = const <String>[],
+    this.questions = const <FleetQuestion>[],
+    this.namedAcksOpen,
+    this.namedAcksOldestSeconds,
+    this.presenceCore = const <FleetPresenceEntry>[],
+    this.presenceOthers = const <FleetPresenceEntry>[],
+    this.fieldStates = const <String, FleetFieldState>{},
+    this.serverTime,
   });
 
   static const FleetBoard empty = FleetBoard();
+
+  /// 老 Hub 无 /fleet/board 路由 (404): 五视图骨架常在, 新字段
+  /// 全标 missing (B7), 不冒充空板。
+  static const FleetBoard oldHub = FleetBoard(
+    fieldStates: <String, FleetFieldState>{
+      'claimable': FleetFieldState.missing,
+      'questions': FleetFieldState.missing,
+      'named_acks': FleetFieldState.missing,
+      'presence': FleetFieldState.missing,
+    },
+  );
 
   final List<FleetTask> tasks;
   final List<FleetHeartbeat> heartbeats;
   final List<FleetActionCard> actionCards;
   final List<String> inReview;
+  final List<String> pendingHandoff;
+
+  /// 可领卡 id, 后端优先级序原样 (前端不重排, B2)。
+  final List<String> claimable;
+  final List<FleetQuestion> questions;
+
+  /// 未回计数/最老秒数: null = 未知 (缺失或坏形状), 不显 0。
+  final int? namedAcksOpen;
+  final int? namedAcksOldestSeconds;
+  final List<FleetPresenceEntry> presenceCore;
+  final List<FleetPresenceEntry> presenceOthers;
+
+  /// 单字段形状状态, 键: claimable/questions/named_acks/presence。
+  /// 无键 = ok。
+  final Map<String, FleetFieldState> fieldStates;
+
+  /// 服务端时间锚 (响应 server_time 字段或 Date 头, B6);
+  /// null = 未校准, 页面降级设备时钟并明示。
+  final DateTime? serverTime;
+
+  FleetFieldState fieldState(String key) =>
+      fieldStates[key] ?? FleetFieldState.ok;
 
   List<FleetTask> get inReviewTasks =>
       tasks.where((FleetTask t) => t.status == 'in_review').toList();
@@ -2765,10 +3017,40 @@ class FleetBoard {
     return null;
   }
 
+  FleetBoard copyWith({
+    List<String>? claimable,
+    List<FleetQuestion>? questions,
+    int? namedAcksOpen,
+    int? namedAcksOldestSeconds,
+    List<FleetPresenceEntry>? presenceCore,
+    List<FleetPresenceEntry>? presenceOthers,
+    Map<String, FleetFieldState>? fieldStates,
+    DateTime? serverTime,
+  }) {
+    return FleetBoard(
+      tasks: tasks,
+      heartbeats: heartbeats,
+      actionCards: actionCards,
+      inReview: inReview,
+      pendingHandoff: pendingHandoff,
+      claimable: claimable ?? this.claimable,
+      questions: questions ?? this.questions,
+      namedAcksOpen: namedAcksOpen ?? this.namedAcksOpen,
+      namedAcksOldestSeconds:
+          namedAcksOldestSeconds ?? this.namedAcksOldestSeconds,
+      presenceCore: presenceCore ?? this.presenceCore,
+      presenceOthers: presenceOthers ?? this.presenceOthers,
+      fieldStates: fieldStates ?? this.fieldStates,
+      serverTime: serverTime ?? this.serverTime,
+    );
+  }
+
   factory FleetBoard.fromJson(Map<String, dynamic> json) {
-    // B-P1-R2 肢2: degraded 200 不得冒充 settled 空板。形状不合
-    // 抛 ApiException 走 stale 路, 不宣称全部处理完。老 Hub 无
-    // fleet 路由的 404 归空板在 getFleetBoard 保留, 不经此处。
+    // B-P1-R2 肢2: degraded 200 不得冒充 settled 空板。tasks 本身
+    // 坏形状抛 ApiException 走整板 stale 路 (B7), 不宣称全部处理
+    // 完。老 Hub 无 fleet 路由的 404 归 oldHub 在 getFleetBoard
+    // 保留, 不经此处。新字段 (claimable/questions/named_acks/
+    // presence) 缺失/坏形状按 B7 单字段标 missing/bad, 不整板抛。
     ApiException badFormat() => ApiException(
           statusCode: null,
           code: 'bad_format',
@@ -2782,20 +3064,91 @@ class FleetBoard {
       final Object? taskId = row['task_id'];
       final Object? status = row['status'];
       if (taskId is! String || taskId.isEmpty) throw badFormat();
+      // status 缺失/非字符串/空 = tasks 坏形状整板 stale (既有
+      // B-P1-R2 口径); 未知字符串 status 不丢卡, 落进行中未知
+      // 状态小节 (B1)。
       if (status is! String || status.isEmpty) throw badFormat();
       tasks.add(FleetTask.fromJson(asJsonMap(row)));
     }
-    final List<String> inReview = <String>[];
-    if (json.containsKey('in_review')) {
-      final Object? rawInReview = json['in_review'];
-      if (rawInReview is! List) throw badFormat();
-      final Set<String> taskIds =
-          tasks.map((FleetTask t) => t.taskId).toSet();
-      for (final Object? e in rawInReview) {
+    final Set<String> taskIds = tasks.map((FleetTask t) => t.taskId).toSet();
+    List<String> idList(String key) {
+      if (!json.containsKey(key)) return const <String>[];
+      final Object? raw = json[key];
+      if (raw is! List) throw badFormat();
+      final List<String> out = <String>[];
+      for (final Object? e in raw) {
         if (e is! String || !taskIds.contains(e)) throw badFormat();
-        inReview.add(e);
+        out.add(e);
+      }
+      return out;
+    }
+
+    final Map<String, FleetFieldState> states =
+        <String, FleetFieldState>{};
+
+    // claimable: 缺失 missing / 非数组或元素非字符串 bad (单字段)。
+    List<String> claimable = const <String>[];
+    if (!json.containsKey('claimable')) {
+      states['claimable'] = FleetFieldState.missing;
+    } else if (json['claimable'] is List &&
+        (json['claimable'] as List).every((Object? e) => e is String)) {
+      claimable = (json['claimable'] as List).cast<String>().toList();
+    } else {
+      states['claimable'] = FleetFieldState.bad;
+    }
+
+    // questions: 缺失 missing / 非数组或元素非对象 bad。
+    List<FleetQuestion> questions = const <FleetQuestion>[];
+    if (!json.containsKey('questions')) {
+      states['questions'] = FleetFieldState.missing;
+    } else if (json['questions'] is List &&
+        (json['questions'] as List).every((Object? e) => e is Map)) {
+      questions = (json['questions'] as List)
+          .map((Object? e) => FleetQuestion.fromJson(asJsonMap(e)))
+          .toList();
+    } else {
+      states['questions'] = FleetFieldState.bad;
+    }
+
+    // named_acks_open/oldest: 两字段同组。open 缺失 missing;
+    // open 非数字 bad; oldest 可为 null (无未回), 非数字非 null bad。
+    int? namedOpen;
+    int? namedOldest;
+    if (!json.containsKey('named_acks_open')) {
+      states['named_acks'] = FleetFieldState.missing;
+    } else if (json['named_acks_open'] is num &&
+        (json['named_acks_oldest_open_seconds'] == null ||
+            json['named_acks_oldest_open_seconds'] is num)) {
+      namedOpen = (json['named_acks_open'] as num).toInt();
+      final Object? oldest = json['named_acks_oldest_open_seconds'];
+      namedOldest = oldest is num ? oldest.toInt() : null;
+    } else {
+      states['named_acks'] = FleetFieldState.bad;
+    }
+
+    // presence: 缺失 missing / 非对象或 core/others 非数组 bad。
+    List<FleetPresenceEntry> presenceCore = const <FleetPresenceEntry>[];
+    List<FleetPresenceEntry> presenceOthers = const <FleetPresenceEntry>[];
+    if (!json.containsKey('presence')) {
+      states['presence'] = FleetFieldState.missing;
+    } else {
+      final Object? rawPresence = json['presence'];
+      bool okList(Object? v) =>
+          v is List && v.every((Object? e) => e is Map);
+      if (rawPresence is Map &&
+          okList(rawPresence['core']) &&
+          okList(rawPresence['others'])) {
+        presenceCore = (rawPresence['core'] as List)
+            .map((Object? e) => FleetPresenceEntry.fromJson(asJsonMap(e)))
+            .toList();
+        presenceOthers = (rawPresence['others'] as List)
+            .map((Object? e) => FleetPresenceEntry.fromJson(asJsonMap(e)))
+            .toList();
+      } else {
+        states['presence'] = FleetFieldState.bad;
       }
     }
+
     List<T> list<T>(String key, T Function(Map<String, dynamic>) f) =>
         asJsonList(json[key])
             .map((dynamic e) => f(asJsonMap(e)))
@@ -2804,7 +3157,16 @@ class FleetBoard {
       tasks: tasks,
       heartbeats: list<FleetHeartbeat>('heartbeats', FleetHeartbeat.fromJson),
       actionCards: list<FleetActionCard>('action_cards', FleetActionCard.fromJson),
-      inReview: inReview,
+      inReview: idList('in_review'),
+      pendingHandoff: idList('pending_handoff'),
+      claimable: claimable,
+      questions: questions,
+      namedAcksOpen: namedOpen,
+      namedAcksOldestSeconds: namedOldest,
+      presenceCore: presenceCore,
+      presenceOthers: presenceOthers,
+      fieldStates: states,
+      serverTime: _parseDateTime(json['server_time']),
     );
   }
 }
