@@ -7,8 +7,16 @@ config; registering, approving and suspending agents are deliberately not
 exposed as tools. Message bodies never decide who you are.
 
 Tools: create_task, post_message, get_task, list_messages, receipt, set_status,
-get_events, search_skills, get_skill, heartbeat, list_group_chats, group_send,
-group_read
+get_events, search_skills, get_skill, list_installed_skills, heartbeat,
+list_group_chats, group_send, group_read, list_agents, list_deliveries,
+list_approvals
+
+Shipped inside the Windows installer payload (hub\fleet-kit\mcp_server.py,
+run with hub\python\python.exe) as well as from a repo checkout; the
+embedded copy needs no system Python and no repo path in the host config.
+Remote-only tools (blackboard, handoff snapshots, classroom brief, runner
+registration, profile) have no agent-key HTTP route and stay on the Hub's
+remote /mcp surface.
 
 Dispatch is fire-and-forget (whitepaper v1.1 §7.3, #k0v13z): create_task
 returns as soon as the Hub accepts the dispatch; results come back as
@@ -406,6 +414,49 @@ def group_read(chat_id: str, limit: int = 50) -> str:
             headers=_headers(),
             params={"limit": limit},
         )
+    return json.dumps(_json(r), ensure_ascii=False)
+
+
+@mcp.tool()
+def list_agents() -> str:
+    """List agents registered in your tenant and their status.
+
+    Use before create_task to pick a real agent_id instead of guessing;
+    only Active agents can receive dispatches.
+    """
+    with _client() as c:
+        r = c.get("/agents", headers=_headers())
+    return json.dumps(_json(r), ensure_ascii=False)
+
+
+@mcp.tool()
+def list_deliveries(status: str | None = None, limit: int = 50) -> str:
+    """List inbox deliveries addressed to you, newest first (1-500).
+
+    status: optional delivery-state filter, passed through to the Hub.
+    """
+    params: dict[str, Any] = {"limit": max(1, min(int(limit), 500))}
+    if status:
+        params["status"] = status
+    with _client() as c:
+        r = c.get("/deliveries/mine", headers=_headers(), params=params)
+    return json.dumps(_json(r), ensure_ascii=False)
+
+
+@mcp.tool()
+def list_approvals(status: str | None = None, limit: int = 50) -> str:
+    """List approval requests in your tenant (read-only).
+
+    Check here whether a CONFIRM-tier action (urgent dispatch, cancel,
+    urgent group mention) you submitted is still pending or was granted;
+    retry it with the granted approval_id. Approving is a human action
+    and is deliberately not a tool.
+    """
+    params: dict[str, Any] = {"limit": max(1, min(int(limit), 500))}
+    if status:
+        params["status"] = status
+    with _client() as c:
+        r = c.get("/approvals", headers=_headers(), params=params)
     return json.dumps(_json(r), ensure_ascii=False)
 
 

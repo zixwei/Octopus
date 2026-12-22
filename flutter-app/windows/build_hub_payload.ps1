@@ -9,7 +9,8 @@
     python\                     CPython embeddable runtime, pinned version + SHA-256
     python\python3XX._pth       import path: stdlib zip, site-packages, ..\fleet-kit, ..
     python\Lib\site-packages\   wheels for fleet-kit\requirements.txt (minus $Excluded)
-    fleet-kit\                  app\, scripts\gen_keys.py, start_hub.py, embedded_hub.py
+    fleet-kit\                  app\, scripts\gen_keys.py, start_hub.py, embedded_hub.py,
+                                mcp_server.py (stdio MCP facade for external hosts)
     octopus\                    repo-root P0 package (app\_p0_path.py finds it at ..\octopus)
     payload.json                versions, for support and the size report
 
@@ -41,11 +42,15 @@ Set-StrictMode -Version Latest
 
 # Not shipped:
 # - pytest: tests only.
-# - mcp: only mcp_server.py (the MCP facade for external MCP hosts) imports it;
-#   the Hub does not. On Windows it pulls pywin32, whose DLLs are wired up by a
-#   site .pth hook that an isolated embeddable runtime never runs, so it would
-#   be dead weight that fails on import. Bundling the MCP facade is separate work.
-$Excluded = @('pytest', 'mcp')
+# mcp IS shipped: the facade (fleet-kit\mcp_server.py) runs on this same
+# embedded interpreter, so an MCP host config can point at
+# <install>\hub\python\python.exe + <install>\hub\fleet-kit\mcp_server.py
+# with no repo checkout and no system Python. On Windows mcp pulls pywin32
+# (mcp/__init__ imports the stdio client, which imports win32api), and
+# pywin32 wires its DLLs through a site .pth hook -- hence 'import site'
+# in the ._pth file below, which makes the isolated runtime process
+# site-packages .pth files. The import check at the end proves the chain.
+$Excluded = @('pytest')
 
 function Invoke-Checked([string] $What, [scriptblock] $Block) {
   & $Block
@@ -81,7 +86,10 @@ try {
   $pyexe = Join-Path $py 'python.exe'
 
   # 2. Import path (relative to the python\ directory).
-  $pth = @("python$tag.zip", '.', 'Lib\site-packages', '..\fleet-kit', '..')
+  # 'import site' last: process site-packages .pth hooks (pywin32's DLL
+  # wiring for the MCP facade). Isolated mode still ignores PYTHONPATH /
+  # PYTHONHOME and the user site; only this payload's site-packages runs.
+  $pth = @("python$tag.zip", '.', 'Lib\site-packages', '..\fleet-kit', '..', 'import site')
   Set-Content -LiteralPath (Join-Path $py "python$tag._pth") -Value $pth -Encoding ascii
 
   # 3. Dependencies: wheels only, for this exact runtime.
@@ -110,7 +118,7 @@ try {
   New-Item -ItemType Directory -Path (Join-Path $fk 'scripts') -Force | Out-Null
   Copy-Item -LiteralPath (Join-Path $RepoRoot 'fleet-kit\app') -Destination (Join-Path $fk 'app') -Recurse
   Copy-Item -LiteralPath (Join-Path $RepoRoot 'fleet-kit\scripts\gen_keys.py') -Destination (Join-Path $fk 'scripts')
-  foreach ($f in @('start_hub.py', 'embedded_hub.py', 'requirements.txt')) {
+  foreach ($f in @('start_hub.py', 'embedded_hub.py', 'mcp_server.py', 'requirements.txt')) {
     Copy-Item -LiteralPath (Join-Path $RepoRoot "fleet-kit\$f") -Destination $fk
   }
   $p0 = Join-Path $OutDir 'octopus'
@@ -130,7 +138,7 @@ try {
     $env:PYTHONPATH = 'C:\does-not-exist'
     Push-Location $tmp
     Invoke-Checked 'import check' {
-      & $pyexe -B -c "import os, sys, ssl, sqlite3, ctypes, fastapi, uvicorn, pydantic, starlette, httpx, cryptography, app.main, octopus.fleet; hub = os.path.dirname(os.path.dirname(sys.executable)).lower(); outside = [p for p in sys.path if not os.path.abspath(p).lower().startswith(hub)]; assert not outside, outside; print('embedded Hub imports OK on', sys.version.split()[0])"
+      & $pyexe -B -c "import os, sys, ssl, sqlite3, ctypes, fastapi, uvicorn, pydantic, starlette, httpx, cryptography, app.main, octopus.fleet, mcp_server; hub = os.path.dirname(os.path.dirname(sys.executable)).lower(); outside = [p for p in sys.path if not os.path.abspath(p).lower().startswith(hub)]; assert not outside, outside; print('embedded Hub + MCP facade imports OK on', sys.version.split()[0])"
     }
   } finally {
     Pop-Location

@@ -11,6 +11,10 @@
      GET /agents (tenant key) lists console / orchestrator / worker (Active),
      POST /tasks creates a task the way the app does. The key never appears
      in hub.log.
+  5. The embedded MCP facade (hub\fleet-kit\mcp_server.py on the payload
+     interpreter) answers initialize + tools/list + tools/call list_agents
+     over stdio with an agent key -- the exact command an external MCP
+     host config would use against an installed Octopus.
   4. The Hub watches its parent (this pwsh); it is stopped at the end.
   Never prints a key value.
 #>
@@ -101,6 +105,91 @@ try {
     -ContentType 'application/json' -Body $body
   if (-not $task.task_id) { throw 'task creation returned no task_id' }
   Write-Host "agents: $ids; task created"
+
+  # 5a. The agent key in hub-keys.env names orchestrator-a, which the
+  # embedded seed (console/orchestrator/worker) does not register; an
+  # agent credential is live only while its agent is Active, so admit it
+  # through the real flow first (register -> subscription -> verify ->
+  # owner confirmation -> approve), all with the tenant key.
+  $mcpAgent = 'orchestrator-a'
+  $regBody = @{ agent_id = $mcpAgent; name = 'MCP smoke'; endpoint = 'http://127.0.0.1:9/mcp-smoke' } | ConvertTo-Json
+  Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:$port/agents" -Headers $headers -ContentType 'application/json' -Body $regBody | Out-Null
+  $sha256 = [Security.Cryptography.SHA256]::Create()
+  $refHash = ([BitConverter]::ToString($sha256.ComputeHash([Text.Encoding]::UTF8.GetBytes('hub-smoke-mcp-subscription')))).Replace('-', '').ToLower()
+  $subBody = @{ vendor = 'muse'; plan_label = 'Muse Pro'; account_ref_hash = $refHash; reference = 'hub-smoke'; expires_at = '2030-01-01T00:00:00Z'; notes = 'hub smoke' } | ConvertTo-Json
+  Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:$port/agents/$mcpAgent/subscription" -Headers $headers -ContentType 'application/json' -Body $subBody | Out-Null
+  $verifyBody = @{ verified_by = 'hub-smoke'; notes = 'hub smoke' } | ConvertTo-Json
+  Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:$port/agents/$mcpAgent/subscription/verify" -Headers $headers -ContentType 'application/json' -Body $verifyBody | Out-Null
+  $apprBody = @{ operation = 'agent.admit'; target = $mcpAgent; reason = 'hub smoke' } | ConvertTo-Json
+  $approval = Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:$port/approvals" -Headers $headers -ContentType 'application/json' -Body $apprBody
+  $grantBody = @{ reason = 'hub smoke' } | ConvertTo-Json
+  Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:$port/approvals/$($approval.approval_id)/approve" -Headers $headers -ContentType 'application/json' -Body $grantBody | Out-Null
+  $approveBody = @{ approval_id = $approval.approval_id } | ConvertTo-Json
+  $admitted = Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:$port/agents/$mcpAgent/approve" -Headers $headers -ContentType 'application/json' -Body $approveBody
+  if ($admitted.status -ne 'Active') { throw "MCP smoke agent not Active: $($admitted.status)" }
+  Write-Host 'MCP smoke agent admitted Active'
+
+  # 5. Embedded MCP facade over stdio, agent key only (never the tenant key).
+  $agentKeyLine = Select-String -LiteralPath $keysFile -Pattern '^export FLEET_AGENT_A_KEY=(.+)$' | Select-Object -First 1
+  if ($null -eq $agentKeyLine) { throw 'FLEET_AGENT_A_KEY missing from hub-keys.env' }
+  $agentKey = $agentKeyLine.Matches[0].Groups[1].Value.Trim("'")
+  $psi = [Diagnostics.ProcessStartInfo]::new()
+  $psi.FileName = $py
+  $psi.Arguments = "-B -X utf8 `"$HubDir\fleet-kit\mcp_server.py`""
+  $psi.UseShellExecute = $false
+  $psi.RedirectStandardInput = $true
+  $psi.RedirectStandardOutput = $true
+  $psi.RedirectStandardError = $true
+  $psi.Environment['FLEET_HUB_URL'] = "http://127.0.0.1:$port"
+  $psi.Environment['FLEET_AGENT_API_KEY'] = $agentKey
+  $psi.Environment['FLEET_AGENT_ID'] = 'orchestrator-a'
+  $psi.Environment.Remove('FLEET_API_KEY') | Out-Null
+  $mcp = [Diagnostics.Process]::Start($psi)
+  try {
+    $reqs = @(
+      '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"hub-smoke","version":"0"}}}',
+      '{"jsonrpc":"2.0","method":"notifications/initialized"}',
+      '{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}',
+      '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"list_agents","arguments":{}}}'
+    )
+    # Keep stdin open until the tools/call response arrives: closing it
+    # right away lets the stdio server exit on EOF before the async
+    # tool call (an HTTP round-trip to the Hub) completes.
+    $mcp.StandardInput.AutoFlush = $true
+    foreach ($r in $reqs) { $mcp.StandardInput.WriteLine($r) }
+    $outLines = @()
+    $deadline = (Get-Date).AddSeconds(30)
+    while ((Get-Date) -lt $deadline) {
+      $readTask = $mcp.StandardOutput.ReadLineAsync()
+      if (-not $readTask.Wait(30000)) { throw 'embedded MCP facade did not respond within 30 s' }
+      $line = $readTask.Result
+      if ($null -eq $line) { break }
+      if ($line.Trim()) { $outLines += $line }
+      if (@($outLines | Where-Object { $_ -match '"id":3' }).Count -gt 0) { break }
+    }
+    $mcp.StandardInput.Close()
+    if (-not $mcp.WaitForExit(30000)) { throw 'embedded MCP facade did not exit within 30 s' }
+    $out = $outLines -join "`n"
+    $byId = @{}
+    foreach ($line in ($out -split "`n")) {
+      if ($line.Trim()) { $msg = $line | ConvertFrom-Json; if ($msg.id) { $byId[[int]$msg.id] = $msg } }
+    }
+    foreach ($wantId in @(1, 2, 3)) {
+      if (-not $byId.ContainsKey($wantId) -or $null -eq $byId[$wantId].PSObject.Properties['result']) {
+        throw "MCP response $wantId missing result: $out"
+      }
+    }
+    if ($byId[1].result.serverInfo.name -ne 'fleet-kit') { throw "MCP initialize failed: $out" }
+    $toolNames = @($byId[2].result.tools | ForEach-Object { $_.name })
+    foreach ($want in @('create_task', 'get_events', 'list_agents', 'list_deliveries', 'list_approvals', 'group_send')) {
+      if ($toolNames -notcontains $want) { throw "MCP tools/list missing $want (got: $($toolNames -join ','))" }
+    }
+    $callText = $byId[3].result.content[0].text
+    if ($callText -notmatch '"ok": true') { throw "MCP list_agents call failed: $callText" }
+    Write-Host "embedded MCP facade: $($toolNames.Count) tools, list_agents ok"
+  } finally {
+    if (-not $mcp.HasExited) { $mcp.Kill() }
+  }
 
   if ((Get-Content -Raw -LiteralPath $log).Contains($key)) { throw 'tenant key leaked into hub.log' }
   Write-Host 'embedded Hub smoke test passed'

@@ -43,9 +43,16 @@ Octopus Hub 并正常对话: 注册、准入、心跳、单聊 (任务)、群聊
 `FLEET_HUB_URL`、`FLEET_AGENT_ID`、`FLEET_AGENT_API_KEY` (只放 agent 钥匙,
 不要把租户钥匙放进宿主配置)。现有工具: `create_task`、`post_message`、
 `get_task`、`list_messages`、`receipt`、`set_status`、`get_events`、
-`search_skills`、`get_skill` (Skillpedia 搜/取全文, 见
-[skillpedia-connect.md](skillpedia-connect.md))。
-注意: MCP 目前还没有群聊工具, 群聊走上面的 REST 或连接脚本。
+`search_skills`、`get_skill`、`list_installed_skills` (Skillpedia, 见
+[skillpedia-connect.md](skillpedia-connect.md))、`heartbeat`、
+`list_group_chats`、`group_send`、`group_read`、`list_agents`、
+`list_deliveries`、`list_approvals`。
+
+Windows 安装包内嵌同一份门面: 宿主配置的 command 填
+`<安装目录>\hub\python\python.exe`, args 填
+`<安装目录>\hub\fleet-kit\mcp_server.py`, 不需要仓库 checkout,
+也不需要本机装 Python。黑板/交接快照/教室简报/runner 注册/profile
+只在 Hub 远程 `/mcp` 面上 (无 agent 钥匙 HTTP 路由), 本地门面没有。
 
 ## 连接脚本 `fleet-kit/scripts/agent_connect.py`
 
