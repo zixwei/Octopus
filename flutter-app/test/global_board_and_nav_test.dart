@@ -329,17 +329,19 @@ void main() {
     expect(find.text('工作流'), findsAtLeastNWidgets(1));
 
     await tester.pumpWidget(_wrap(const AssetsHubPage(), api));
-    await tester.pumpAndSettle();
+    // 默认密钥区加载中转圈不 settle, 定时 pump。
+    await tester.pump(const Duration(milliseconds: 200));
+    expect(find.text('密钥'), findsAtLeastNWidgets(1));
     expect(find.text('文件'), findsAtLeastNWidgets(1));
     expect(find.text('记忆'), findsOneWidget);
     expect(find.text('工作流'), findsNothing);
 
     await tester.pumpWidget(_wrap(const AdminHubPage(), api));
     await tester.pump(const Duration(milliseconds: 200));
-    expect(find.text('工具'), findsAtLeastNWidgets(1));
-    expect(find.text('连接器'), findsNothing);
+    expect(find.text('连接器'), findsAtLeastNWidgets(1));
+    expect(find.text('工具'), findsNothing);
     expect(find.text('预算'), findsOneWidget);
-    expect(find.text('密钥库'), findsOneWidget);
+    expect(find.text('密钥库'), findsNothing);
   });
 
   test('ProjectItem.fromJson parses members and metadata', () {

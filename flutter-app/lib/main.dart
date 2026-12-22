@@ -1179,12 +1179,12 @@ class _MainShellState extends ConsumerState<MainShell> {
     _NavEntry(label: tr('权限'), icon: Icons.front_hand_outlined),
     _NavEntry(label: 'Skillpedia', icon: Icons.menu_book_outlined,
         assetIcon: 'assets/skillpedia-ball.png'),
-    _NavEntry(label: tr('资源'), icon: Icons.folder_copy_outlined),
+    _NavEntry(label: tr('存储'), icon: Icons.folder_copy_outlined),
     // 合并版导航 (2026-12-18 用户定): 主页只剩 6 个入口。队员
     // 名单管理并入工作台, 连接器改名工具 (工具不会回复, 只能被
     // 队员调用), 不设模型入口 (Octopus 不支持任何模型, 模型是
     // 队员属性), 搜索走顶栏, 记忆在资源页签里。
-    _NavEntry(label: tr('工具'), icon: Icons.electrical_services_outlined),
+    _NavEntry(label: tr('连接器'), icon: Icons.electrical_services_outlined),
   ];
 
   late int _selectedIndex;
@@ -1235,7 +1235,7 @@ class _MainShellState extends ConsumerState<MainShell> {
         _tasksInitialTab = 1;
       case 'files':
         _selectedIndex = 4;
-        _assetsInitialTab = 0;
+        _assetsInitialTab = 2;
       case 'connectors':
       case 'tools':
         _selectedIndex = 5;
@@ -1245,15 +1245,16 @@ class _MainShellState extends ConsumerState<MainShell> {
         _selectedIndex = 5;
         _adminInitialTab = 1;
       case 'secrets':
-        _selectedIndex = 5;
-        _adminInitialTab = 2;
+        // 密钥管理集成在存储里 (2026-12-22 主人定)。
+        _selectedIndex = 4;
+        _assetsInitialTab = 0;
       case 'search':
         // 搜索入口已砍, 全局搜索在顶栏; 旧偏好落回工作台。
         _selectedIndex = 0;
       case 'memory':
-        // 记忆入口已砍, 记忆在资源页签里。
+        // 记忆在存储页签里。
         _selectedIndex = 4;
-        _assetsInitialTab = 1;
+        _assetsInitialTab = 2;
       default:
         _selectedIndex = 0;
     }
@@ -1663,11 +1664,11 @@ class _MainShellState extends ConsumerState<MainShell> {
                           tooltip: tr('共享记忆库'),
                           iconSize: 20,
                           color: _selectedIndex == 4 &&
-                                  _assetsInitialTab == 1
+                                  _assetsInitialTab == 2
                               ? AppColors.accent
                               : null,
                           onPressed: () {
-                            _assetsInitialTab = 1;
+                            _assetsInitialTab = 2;
                             _selectNav(4);
                           },
                           icon: const Icon(Icons.menu_book_outlined),
@@ -2976,7 +2977,7 @@ class _SettingsPanelState extends ConsumerState<SettingsPanel> {
                         MapEntry<String, String>('secrets', tr('密钥库')),
                         MapEntry<String, String>('skillpedia', 'Skillpedia'),
                         MapEntry<String, String>('files', tr('文件')),
-                        MapEntry<String, String>('tools', tr('工具')),
+                        MapEntry<String, String>('tools', tr('连接器')),
                       ]),
                       _switch(tr('恢复上次会话'), 'restoreLastSession'),
                       _switch(tr('桌面通知'), 'desktopNotifications'),
