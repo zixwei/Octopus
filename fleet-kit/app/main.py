@@ -5378,6 +5378,9 @@ class GroupMessageIn(BaseModel):
     level: str | None = Field(default=None,
                               pattern=r"^(urgent|normal|notice)$")
     approval_id: str | None = None
+    # Taskflow step 2: replying to a post that named you settles your
+    # named-ack row (ack_kind=reply).
+    reply_to: str | None = None
 
 
 class GroupHandoffIn(BaseModel):
@@ -5499,7 +5502,7 @@ def send_group_message(chat_id: str, body: GroupMessageIn,
         message, stored = _group_call(
             group_chat_service.send_message, auth["tenant_id"], chat_id,
             body.text, body.mentions, body.client_idempotency_key, auth,
-            body.level, allow_urgent,
+            body.level, allow_urgent, reply_to=body.reply_to,
         )
     except Exception:
         _rest_burn(auth, auth["tenant_id"], "group_send",
@@ -6912,6 +6915,102 @@ class FleetExecuteIn(BaseModel):
 @app.get("/fleet/board")
 def fleet_board(auth=Depends(require_api_key)):
     return fleet_service.board_view(auth["tenant_id"])
+
+
+# Taskflow step 2 (#zp39yv N5+N6): named-ack ledger + presence.
+# Raw dict bodies on purpose: shape validation lives in the
+# app.named_acks normalization layer [B9], bad shapes are 422 there.
+
+def _named_call(fn, *args, **kwargs):
+    from app import named_acks
+    try:
+        return fn(*args, **kwargs)
+    except named_acks.NamedAckError as e:
+        raise HTTPException(status_code=e.status, detail=e.detail)
+
+
+@app.post("/fleet/named-acks/mirror")
+async def fleet_named_ack_mirror(request: Request,
+                                 auth=Depends(require_api_key)):
+    # Tenant admin or the lead agent only.
+    if auth.get("agent_id") is not None and \
+            auth["agent_id"] != fleet_service.lead_agent_for(auth["tenant_id"]):
+        raise HTTPException(status_code=403, detail="mirror is tenant/lead only")
+    from app import named_acks
+    payload = await request.json()
+    return _named_call(named_acks.mirror, auth["tenant_id"], payload)
+
+
+@app.post("/fleet/named-acks/{message_ref}/ack")
+async def fleet_named_ack(message_ref: str, request: Request,
+                          auth=Depends(require_api_key)):
+    _require_fleet_agent(auth)
+    from app import named_acks
+    try:
+        payload = await request.json()
+    except Exception:
+        payload = {}
+    if not isinstance(payload, dict):
+        raise HTTPException(status_code=422, detail="body must be an object")
+    return _named_call(
+        named_acks.ack, auth["tenant_id"], auth_agent_id=auth["agent_id"],
+        channel=payload.get("channel") or "hub", message_ref=message_ref,
+        claimed_agent_id=payload.get("agent_id"))
+
+
+@app.post("/fleet/named-acks/{message_ref}/void")
+async def fleet_named_ack_void(message_ref: str, request: Request,
+                               auth=Depends(require_api_key)):
+    # Lead/tenant void with a reason; nobody acks for someone else [B4].
+    if auth.get("agent_id") is not None and \
+            auth["agent_id"] != fleet_service.lead_agent_for(auth["tenant_id"]):
+        raise HTTPException(status_code=403, detail="void is tenant/lead only")
+    from app import named_acks
+    try:
+        payload = await request.json()
+    except Exception:
+        payload = {}
+    if not isinstance(payload, dict):
+        raise HTTPException(status_code=422, detail="body must be an object")
+    actor = auth.get("agent_id") or "user"
+    if payload.get("named_for"):
+        n = _named_call(named_acks.void_one, auth["tenant_id"],
+                        channel=payload.get("channel") or "hub",
+                        message_ref=message_ref,
+                        named_for=payload["named_for"],
+                        reason=payload.get("reason") or "", actor=actor)
+    else:
+        n = _named_call(named_acks.void_message, auth["tenant_id"],
+                        channel=payload.get("channel") or "hub",
+                        message_ref=message_ref,
+                        reason=payload.get("reason") or "", actor=actor)
+    return {"voided": n}
+
+
+@app.get("/fleet/named-acks")
+def fleet_named_acks(state: str | None = None, named_for: str | None = None,
+                     auth=Depends(require_api_key)):
+    from app import named_acks
+    return {"named_acks": _named_call(
+        named_acks.list_named, auth["tenant_id"], state=state,
+        named_for=named_for, requester=auth.get("agent_id"),
+        lead=fleet_service.lead_agent_for(auth["tenant_id"]),
+        is_tenant=auth.get("agent_id") is None)}
+
+
+@app.post("/fleet/presence")
+async def fleet_presence(request: Request, auth=Depends(require_api_key)):
+    _require_fleet_agent(auth)
+    from app import named_acks
+    payload = await request.json()
+    return _named_call(named_acks.report_presence, auth["tenant_id"],
+                       auth_agent_id=auth["agent_id"], payload=payload)
+
+
+@app.get("/fleet/presence")
+def fleet_presence_view(auth=Depends(require_api_key)):
+    from app import named_acks
+    return named_acks.presence_view(auth["tenant_id"])
 
 
 @app.post("/fleet/tasks")

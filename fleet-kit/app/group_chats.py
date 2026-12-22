@@ -790,7 +790,7 @@ def delete_chat(tenant_id, chat_id, cancel_open_tasks, auth):
 
 
 @_invalidates_list
-def send_message(tenant_id, chat_id, text, mentions, client_key, auth, level=None, allow_urgent=True):
+def send_message(tenant_id, chat_id, text, mentions, client_key, auth, level=None, allow_urgent=True, reply_to=None):
     """POST /group-chats/{id}/messages (spec §3.2; tenant key, or a
     member agent key -- non-members get 404, the sender is never a
     recipient).
@@ -833,6 +833,9 @@ def send_message(tenant_id, chat_id, text, mentions, client_key, auth, level=Non
     if len(text) > TEXT_MAX_LENGTH:
         raise ValueError(f"message text must be 1-{TEXT_MAX_LENGTH} characters")
     member_ids = _current_member_ids(chat_id)
+    # Taskflow step 2: precise mentions as sent (before @all expansion)
+    # are what books named-acks; the expanded list never does.
+    precise_mentions = list(mentions or [])
     mention_ids = []
     for agent_id in mentions or []:
         if is_all_alias(agent_id):
@@ -933,6 +936,29 @@ def send_message(tenant_id, chat_id, text, mentions, client_key, auth, level=Non
                      "stored": stored, "principal": audit.principal(auth),
                  })
     deliveries = _deliver(chat, message, auth, recheck_budget=not stored)
+    if stored:
+        # Taskflow step 2 (#zp39yv N5): book precise mentions, and a
+        # reply to a named post settles the replier's own row. Best
+        # effort beside delivery: a booking failure is audited, never
+        # rolls back the message.
+        try:
+            from app import named_acks
+            named_acks.book_group_message(
+                tenant_id, message_ref=stored_id,
+                sender=sender_agent_id, text=text,
+                structured_mentions=precise_mentions,
+                member_ids=set(member_ids))
+            if reply_to and sender_agent_id:
+                try:
+                    named_acks.ack(tenant_id, auth_agent_id=sender_agent_id,
+                                   channel="hub", message_ref=reply_to,
+                                   kind="reply")
+                except named_acks.NamedAckError:
+                    pass  # replying to a post that never named you
+        except Exception:  # noqa: BLE001
+            audit.record(tenant_id, "group.message.named_ack_failed",
+                         chat_id, {"chat_id": chat_id,
+                                   "group_message_id": stored_id})
     message = db.get_group_message(stored_id)
     view = _message_view(message)
     view["deliveries"] = deliveries

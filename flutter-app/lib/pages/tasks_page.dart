@@ -9,17 +9,23 @@ import '../core/auth_store.dart';
 import '../core/errors.dart';
 import '../core/event_stream.dart';
 import '../core/event_stream_fallback.dart';
+import '../core/fleet_board_views.dart';
 import '../core/models.dart';
 import '../core/subscription_status.dart';
 import '../core/vendor_logos.dart';
 import '../theme/app_theme.dart';
 import '../widgets/app_top_bar.dart';
+import '../widgets/fleet_board_pane.dart';
 import 'agents_page.dart' show kSeedAgentIds;
 import 'task_detail_page.dart';
 import '../core/l10n.dart';
 
 class TasksPage extends ConsumerStatefulWidget {
-  const TasksPage({super.key});
+  const TasksPage({super.key, this.initialView});
+
+  /// 深链视图 (taskflow 第 3 步 B3); 为空时读 Uri ?view= 参数,
+  /// 再为空走首次默认落点。
+  final FleetBoardView? initialView;
 
   @override
   ConsumerState<TasksPage> createState() => _TasksPageState();
@@ -39,6 +45,15 @@ class _TasksPageState extends ConsumerState<TasksPage> {
   // GET 后到不得覆盖新板复活已验收卡。
   int _fleetGeneration = 0;
   bool _fleetStale = false;
+  bool _fleetLoaded = false;
+  Set<String> _fleetStaleFields = const <String>{};
+  Set<String> _fleetRetainedFields = const <String>{};
+  // B6 校准时钟: board 响应 server_time/Date 头锚 + 单调流逝,
+  // 30 秒粒度重算倒计时。
+  final FleetServerClock _clock = FleetServerClock();
+  Timer? _clockTimer;
+  final Set<String> _resolvingQuestionIds = <String>{};
+  bool _resolveUnsupported = false;
   bool _bulkReviewing = false;
   // P4: 单卡验收 in-flight 集, 与批量互斥查在途, 防双入口并发。
   final Set<String> _reviewingTaskIds = <String>{};
@@ -65,11 +80,15 @@ class _TasksPageState extends ConsumerState<TasksPage> {
     super.initState();
     _loadTasks(showSpinner: true);
     _startEventStream();
+    _clockTimer = Timer.periodic(const Duration(seconds: 30), (_) {
+      if (mounted) setState(() {});
+    });
   }
 
   @override
   void dispose() {
     _refreshDebounce?.cancel();
+    _clockTimer?.cancel();
     _fallback.dispose();
     unawaited(_eventSubscription?.cancel());
     unawaited(_statusSubscription?.cancel());
@@ -146,9 +165,15 @@ class _TasksPageState extends ConsumerState<TasksPage> {
       final FleetBoard board =
           await ref.read(apiClientProvider).getFleetBoard();
       if (!mounted || generation != _fleetGeneration) return;
+      // B7 单字段坏形状保留上次好数据; B6 新 board 重锚时钟。
+      final merged = mergeFleetBoard(_fleetLoaded ? _fleet : null, board);
+      _clock.anchor(board.serverTime);
       setState(() {
-        _fleet = board;
+        _fleet = merged.board;
+        _fleetStaleFields = merged.staleFields;
+        _fleetRetainedFields = merged.retainedFields;
         _fleetStale = false;
+        _fleetLoaded = true;
       });
     } catch (_) {
       if (!mounted || generation != _fleetGeneration) return;
@@ -365,6 +390,65 @@ class _TasksPageState extends ConsumerState<TasksPage> {
       ),
     );
     await _loadTasks(showSpinner: false);
+  }
+
+  /// 待主人决定决议 (B4): 提交中互斥只发一次; 成功立即刷新
+  /// board (不等 SSE); already resolved 刷新不弹窗; 404 老 Hub
+  /// 禁用选项只读; 网络失败保留未决可重试, 不本地假标已决议。
+  Future<void> _resolveQuestion(FleetQuestion question, String option) async {
+    if (_resolvingQuestionIds.contains(question.questionId)) return;
+    setState(() => _resolvingQuestionIds.add(question.questionId));
+    try {
+      await ref
+          .read(apiClientProvider)
+          .resolveFleetQuestion(question.questionId, option);
+      await _loadFleet();
+    } on ApiException catch (e) {
+      if (e.statusCode == 404) {
+        if (mounted) setState(() => _resolveUnsupported = true);
+      } else if (e.message.contains('already resolved')) {
+        await _loadFleet();
+      } else if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(trf('决议提交失败: {0}', <Object?>[e.message]))),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(trf('决议提交失败: {0}', <Object?>[e]))),
+        );
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _resolvingQuestionIds.remove(question.questionId));
+      }
+    }
+  }
+
+  void _openNamedAcks() {
+    showFleetNamedAcksSheet(
+      context,
+      loader: () => ref.read(apiClientProvider).listNamedAcks(),
+      expectedCount: _fleet.namedAcksOpen,
+      now: _clock.now(),
+    );
+  }
+
+  Future<void> _openHubTask(String hubTaskId) async {
+    await Navigator.of(context).push(
+      MaterialPageRoute(builder: (_) => TaskDetailPage(taskId: hubTaskId)),
+    );
+    if (mounted) _loadTasks(showSpinner: false);
+  }
+
+  FleetBoardView? get _deepLinkView {
+    if (widget.initialView != null) return widget.initialView;
+    try {
+      return fleetViewFromName(Uri.base.queryParameters['view']);
+    } catch (_) {
+      return null;
+    }
   }
 
   Future<void> _openNewFleetCardDialog() async {
@@ -689,21 +773,39 @@ class _TasksPageState extends ConsumerState<TasksPage> {
               ],
             ),
             const SizedBox(height: AppSpacing.md),
-            _buildToolbar(),
-            if (_fleetStale) ...[
-              const SizedBox(height: AppSpacing.xs),
-              Text(tr('任务验收待审没拉到, 可能还有待处理事项'),
-                  style: Theme.of(context).textTheme.bodySmall),
-            ],
-            const SizedBox(height: AppSpacing.md),
-            Expanded(child: _buildBody()),
+            // taskflow 第 3 步五视图任务板 (状态条/presence/分段
+            // 或五列); Hub 任务列表在下方保留原筛选与操作。
+            Expanded(
+              child: FleetBoardPane(
+                board: _fleet,
+                loaded: _fleetLoaded,
+                now: _clock.now(),
+                stale: _fleetStale,
+                staleFields: _fleetStaleFields,
+                retainedFields: _fleetRetainedFields,
+                clockCalibrated: _clock.calibrated,
+                initialView: _deepLinkView,
+                reviewingIds: _reviewingTaskIds,
+                bulkReviewing: _bulkReviewing,
+                onReview: _reviewFleetTask,
+                onBulkReview: _acceptAllOwnerReview,
+                resolvingIds: _resolvingQuestionIds,
+                resolveUnsupported: _resolveUnsupported,
+                onResolve: _resolveQuestion,
+                onOpenNamedAcks: _openNamedAcks,
+                onOpenHubTask: _openHubTask,
+              ),
+            ),
+            const Divider(),
+            SizedBox(height: 230, child: _buildHubSection()),
           ],
         ),
       ),
     );
   }
 
-  Widget _buildBody() {
+  /// Hub 任务列表区 (原分类筛选/排序/批量/详情入口不变)。
+  Widget _buildHubSection() {
     if (_loading) {
       return const Center(child: CircularProgressIndicator());
     }
@@ -722,93 +824,51 @@ class _TasksPageState extends ConsumerState<TasksPage> {
         ),
       );
     }
-    final List<FleetTask> inReview = _fleet.inReviewTasks;
-    final List<FleetTask> pendingHandoff = _fleet.pendingHandoffTasks;
-    final List<FleetTask> leased = _fleet.leasedTasks;
-    final List<FleetTask> otherFleet = _fleet.otherTasks;
-    final bool hasFleet = _fleet.tasks.isNotEmpty;
-    if (_tasks.isEmpty && !hasFleet) {
-      return EmptyState(icon: Icons.task_alt_outlined, title: tr('暂无任务'), hint: tr('连接 agent 后, 在这里派任务'));
-    }
     final List<TaskItem> visible = _visibleTasks;
-    final List<Widget> fleetRows = <Widget>[
-      if (inReview.isNotEmpty) ...<Widget>[
-        Row(children: <Widget>[
-          Expanded(
-            child: _FleetSectionLabel(
-                trf('待审 ({0})', <Object?>[inReview.length])),
-          ),
-          // B-P4-R2: 计数排除在途, 与批量集同口径; 批量集为空
-          // 隐藏按钮 (全在途点后无反应不再出现)。
-          if (inReview.any((FleetTask t) =>
-              t.ownerCanReview && !_reviewingTaskIds.contains(t.taskId)))
-            FilledButton.tonal(
-              onPressed: _bulkReviewing ? null : _acceptAllOwnerReview,
-              child: Text(_bulkReviewing
-                  ? tr('验收中…')
-                  : trf('一键验收 ({0})', <Object?>[
-                      inReview
-                          .where((FleetTask t) =>
-                              t.ownerCanReview &&
-                              !_reviewingTaskIds.contains(t.taskId))
-                          .length
-                    ])),
-            ),
-        ]),
-        for (final FleetTask t in inReview)
-          _FleetTaskRow(
-            task: t,
-            onReview: _reviewFleetTask,
-            reviewing: _bulkReviewing || _reviewingTaskIds.contains(t.taskId),
-          ),
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        _buildToolbar(),
+        const SizedBox(height: AppSpacing.sm),
+        Expanded(
+          child: visible.isEmpty
+              ? Center(
+                  child: Text(_tasks.isEmpty
+                      ? tr('暂无任务')
+                      : tr('这一类暂无任务')))
+              : ListView.separated(
+                  itemCount: visible.length,
+                  separatorBuilder: (_, __) =>
+                      const SizedBox(height: AppSpacing.sm),
+                  itemBuilder: (context, index) {
+                    final task = visible[index];
+                    return _TaskListItem(
+                      task: task,
+                      selecting: _selecting,
+                      selected: _selected.contains(task.taskId),
+                      onSelect: (bool? v) => setState(() {
+                        if (v == true) {
+                          _selected.add(task.taskId);
+                        } else {
+                          _selected.remove(task.taskId);
+                        }
+                      }),
+                      onArchive: () => _archiveOne(task, !task.isArchived),
+                      onDelete: () => _deleteOne(task),
+                      onTap: () async {
+                        await Navigator.of(context).push(
+                          MaterialPageRoute(
+                            builder: (_) =>
+                                TaskDetailPage(taskId: task.taskId),
+                          ),
+                        );
+                        _loadTasks(showSpinner: false);
+                      },
+                    );
+                  },
+                ),
+        ),
       ],
-      if (pendingHandoff.isNotEmpty) ...<Widget>[
-        _FleetSectionLabel(trf('待接手 ({0})', <Object?>[pendingHandoff.length])),
-        for (final FleetTask t in pendingHandoff) _FleetTaskRow(task: t),
-      ],
-      if (leased.isNotEmpty) ...<Widget>[
-        _FleetSectionLabel(tr('租约中')),
-        for (final FleetTask t in leased) _FleetTaskRow(task: t),
-      ],
-      if (otherFleet.isNotEmpty) ...<Widget>[
-        _FleetSectionLabel(trf('任务卡 ({0})', <Object?>[otherFleet.length])),
-        for (final FleetTask t in otherFleet) _FleetTaskRow(task: t),
-      ],
-      if (hasFleet && visible.isNotEmpty) _FleetSectionLabel(tr('全部任务')),
-    ];
-    if (visible.isEmpty && fleetRows.isEmpty) {
-      return EmptyState(
-          icon: Icons.task_alt_outlined, title: tr('这一类暂无任务'), hint: tr('换个分类看看'));
-    }
-    return ListView.separated(
-      itemCount: fleetRows.length + visible.length,
-      separatorBuilder: (_, __) => const SizedBox(height: AppSpacing.sm),
-      itemBuilder: (context, index) {
-        if (index < fleetRows.length) return fleetRows[index];
-        final task = visible[index - fleetRows.length];
-        return _TaskListItem(
-          task: task,
-          selecting: _selecting,
-          selected: _selected.contains(task.taskId),
-          onSelect: (bool? v) => setState(() {
-            if (v == true) {
-              _selected.add(task.taskId);
-            } else {
-              _selected.remove(task.taskId);
-            }
-          }),
-          onArchive: () => _archiveOne(task, !task.isArchived),
-          onDelete: () => _deleteOne(task),
-          onTap: () async {
-            await Navigator.of(context).push(
-              MaterialPageRoute(
-                builder: (_) => TaskDetailPage(taskId: task.taskId),
-              ),
-            );
-            _loadTasks(showSpinner: false);
-          },
-        );
-      },
     );
   }
 }
@@ -833,98 +893,6 @@ enum _TaskFilter {
         _TaskFilter.archived => tr('已归档'),
         _TaskFilter.all => tr('全部'),
       };
-}
-
-class _FleetSectionLabel extends StatelessWidget {
-  const _FleetSectionLabel(this.text);
-
-  final String text;
-
-  @override
-  Widget build(BuildContext context) {
-    return Padding(
-      padding: const EdgeInsets.only(top: AppSpacing.xs),
-      child: Text(text, style: Theme.of(context).textTheme.labelMedium),
-    );
-  }
-}
-
-/// P0 舰队任务一行: 状态、持有人与当前尝试、租约到期。只读。
-class _FleetTaskRow extends StatelessWidget {
-  const _FleetTaskRow({required this.task, this.onReview, this.reviewing = false});
-
-  final FleetTask task;
-  final void Function(FleetTask, bool)? onReview;
-
-  /// P4: 验收在途 (单卡或批量) 时行按钮禁用。
-  final bool reviewing;
-
-  @override
-  Widget build(BuildContext context) {
-    final ThemeData theme = Theme.of(context);
-    final String holder = task.holder == null
-        ? (task.assignee == null ? tr('持有人: 无 · ') : trf('待接手: {0} · ', <Object?>[task.assignee]))
-        : trf('持有人: {0} · {1} · ', <Object?>[task.holder, task.currentAttempt ?? '-']);
-    return Card(
-      margin: EdgeInsets.zero,
-      child: Padding(
-        padding: const EdgeInsets.all(AppSpacing.md),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: <Widget>[
-            Row(
-              children: <Widget>[
-                Expanded(
-                  child: Text(
-                    task.title.isEmpty ? task.taskId : task.title,
-                    style: theme.textTheme.titleMedium,
-                  ),
-                ),
-                Chip(
-                    label: Text(task.statusLabel ??
-                        fleetTaskStatusLabel(task.status))),
-              ],
-            ),
-            const SizedBox(height: AppSpacing.xs),
-            Text(
-              trf('舰队 {0} · {1}{2}', <Object?>[task.taskId, holder, fleetLeaseText(task.leaseExpires)]),
-              style: theme.textTheme.bodySmall,
-            ),
-            if (task.leaseExpires != null)
-              Text(
-                trf('租约到期: {0}', <Object?>[task.leaseExpires!.toLocal().toString().substring(0, 16)]),
-                style: theme.textTheme.bodySmall,
-              ),
-            if (task.dispatcher != null || task.reviewer != null)
-              Text(
-                trf('派单: {0} · 验收: {1}', <Object?>[task.dispatcher ?? '-', task.reviewer ?? '-']),
-                style: theme.textTheme.bodySmall,
-              ),
-            if (task.status == 'in_review' &&
-                onReview != null &&
-                task.ownerCanReview)
-              Row(children: [
-                FilledButton(
-                    onPressed: reviewing ? null : () => onReview!(task, true),
-                    child: Text(tr('验收通过'))),
-                const SizedBox(width: AppSpacing.sm),
-                OutlinedButton(
-                    onPressed: reviewing ? null : () => onReview!(task, false),
-                    child: Text(tr('退回'))),
-              ])
-            else if (task.status == 'in_review')
-              Text(
-                trf('等 {0} 验收',
-                    <Object?>[task.reviewer ?? task.dispatcher ?? '-']),
-                style: theme.textTheme.bodySmall,
-              ),
-            if (task.blocker.isNotEmpty && task.blocker != 'none')
-              Text(trf('卡点: {0}', <Object?>[task.blocker]), style: theme.textTheme.bodySmall),
-          ],
-        ),
-      ),
-    );
-  }
 }
 
 class _TaskListItem extends StatelessWidget {

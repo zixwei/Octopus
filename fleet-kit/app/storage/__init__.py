@@ -729,6 +729,36 @@ CREATE INDEX IF NOT EXISTS idx_fleet_hb_history_task
     ON fleet_heartbeat_history (tenant_id, task_id, seq);
 CREATE INDEX IF NOT EXISTS idx_fleet_hb_history_role
     ON fleet_heartbeat_history (tenant_id, role, seq);
+-- Taskflow step 2 (#zp39yv N5+N6, app/named_acks.py): named-mention
+-- ack ledger, unique key carries channel so Hub and Crosswalk-mirror
+-- post ids never collide; presence is per (tenant, role), separate
+-- from the lease heartbeat. Both empty on deploy, no backfill.
+CREATE TABLE IF NOT EXISTS named_acks (
+    tenant_id TEXT NOT NULL,
+    channel TEXT NOT NULL,
+    message_ref TEXT NOT NULL,
+    named_for TEXT NOT NULL,
+    sender TEXT NOT NULL DEFAULT '',
+    state TEXT NOT NULL DEFAULT 'open',
+    ack_kind TEXT,
+    late INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL,
+    acked_at TEXT,
+    wake_sent_at TEXT,
+    reminded_at TEXT,
+    escalated_at TEXT,
+    PRIMARY KEY (tenant_id, channel, message_ref, named_for)
+);
+CREATE INDEX IF NOT EXISTS idx_named_acks_open
+    ON named_acks (tenant_id, state, created_at);
+CREATE TABLE IF NOT EXISTS fleet_presence (
+    tenant_id TEXT NOT NULL,
+    role TEXT NOT NULL,
+    state TEXT NOT NULL,
+    at TEXT NOT NULL,
+    source TEXT NOT NULL DEFAULT '',
+    PRIMARY KEY (tenant_id, role)
+);
 -- Tunnel connect codes (docs/tunnel-connect.md): owner-issued one-time
 -- codes an external agent redeems for its own agent key. Only hashes of
 -- the code and of the issued key are stored, never plaintext.
