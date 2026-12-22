@@ -815,8 +815,9 @@ class _TasksPageState extends ConsumerState<TasksPage> {
                 child: Row(children: <Widget>[
                   Icon(_boardExpanded ? Icons.expand_less : Icons.expand_more),
                   const SizedBox(width: AppSpacing.sm),
-                  Text(trf('任务板 (agent 视图) 待审 {0} · 待接手 {1} · 租约中 {2}',
-                      <Object?>[_fleet.inReviewTasks.length, _fleet.pendingHandoffTasks.length, _fleet.leasedTasks.length])),
+                  Expanded(child: Text(trf('任务板 (agent 视图) 待审 {0} · 待接手 {1} · 租约中 {2}',
+                      <Object?>[_fleet.inReviewTasks.length, _fleet.pendingHandoffTasks.length, _fleet.leasedTasks.length]))),
+                  if (_fleetStale) Text(tr('任务验收待审没拉到, 可能还有待处理事项')),
                 ]),
               ),
             ),

@@ -3564,49 +3564,34 @@ void main() {
     await tester.pump(const Duration(milliseconds: 200));
 
     expect(find.text('第三方连接'), findsOneWidget);
-    // 分类分组标题 (2026-12-22): 七类都在, 通讯在最前。
+    // 横排分类标签 (2026-12-22): 全部 + 七类带计数。
+    expect(find.textContaining('全部 ('), findsOneWidget);
     for (final String label in <String>[
-      '通讯', '办公协作', '开发与云', '数据与支付', 'AI', '社交与内容', '设计',
+      '通讯 (', '办公协作 (', '开发与云 (', '数据与支付 (', 'AI (', '社交与内容 (', '设计 (',
     ]) {
-      expect(find.text(label, skipOffstage: false), findsOneWidget,
-          reason: label);
+      expect(find.textContaining(label), findsOneWidget, reason: label);
     }
+    // 默认热门 5 (已连接优先, 其次预置目录序): 前五家在, 第六家不在。
+    expect(find.text('热门连接器'), findsOneWidget);
     expect(find.text('GitHub'), findsOneWidget);
     expect(find.text('Crosswalk'), findsOneWidget);
     expect(find.text('Google Workspace'), findsOneWidget);
+    expect(find.text('Gmail'), findsOneWidget);
     expect(find.text('Notion'), findsOneWidget);
-    expect(find.text('Slack'), findsOneWidget);
-    expect(find.text('Discord', skipOffstage: false), findsOneWidget);
-    expect(find.text('Telegram', skipOffstage: false), findsOneWidget);
-    expect(find.text('WhatsApp', skipOffstage: false), findsOneWidget);
-    expect(find.text('Zoom', skipOffstage: false), findsOneWidget);
-    expect(find.text('Microsoft 365', skipOffstage: false), findsOneWidget);
-    expect(find.text('Outlook', skipOffstage: false), findsOneWidget);
-    expect(find.text('Microsoft Teams', skipOffstage: false), findsOneWidget);
-    // agent 产品不在连接器页; 通讯/第2批/社交占位在目录里,
-    // Canva/Runway/Suno + 社交 5 家即将支持。
+    expect(find.text('Slack'), findsNothing);
     expect(find.text('Gemini'), findsNothing);
-    expect(find.text('Antigravity'), findsNothing);
-    expect(find.text('Manus'), findsNothing);
-    expect(find.text('Cue'), findsNothing);
-    expect(find.text('OpenAI API', skipOffstage: false), findsOneWidget);
-    expect(find.text('YouTube', skipOffstage: false), findsOneWidget);
-    expect(find.text('Dropbox', skipOffstage: false), findsOneWidget);
-    expect(find.text('Canva', skipOffstage: false), findsOneWidget);
-    // 第 5 批 AI 媒体在目录里, Runway/Suno 即将支持占位。
-    expect(find.text('Runway', skipOffstage: false), findsOneWidget);
-    expect(find.text('ElevenLabs', skipOffstage: false), findsOneWidget);
-    expect(find.text('Suno', skipOffstage: false), findsOneWidget);
-    expect(find.text('Kling', skipOffstage: false), findsOneWidget);
-    expect(find.text('Replicate', skipOffstage: false), findsOneWidget);
-    expect(find.text('Hugging Face', skipOffstage: false), findsOneWidget);
-    // 即将支持共 8 家 (Canva/Runway/Suno + 社交 5 家):
-    // 状态 + 按钮各一处。
-    expect(find.text('即将支持', skipOffstage: false), findsNWidgets(16));
     expect(find.text('已连接'), findsNothing);
+    // 点分类只显该类。
+    await tester.tap(find.textContaining('通讯 ('));
+    await tester.pump(const Duration(milliseconds: 200));
+    expect(find.text('Slack'), findsOneWidget);
+    expect(find.text('GitHub'), findsNothing);
+    // 点全部恢复热门 5。
+    await tester.tap(find.textContaining('全部 ('));
+    await tester.pump(const Duration(milliseconds: 200));
+    expect(find.text('GitHub'), findsOneWidget);
 
-    // 连 GitHub: 分组后 GitHub 在开发与云组, 按卡片定位它的
-    // "连接"按钮 (第一个连接按钮现在是通讯组的 Crosswalk)。
+    // 连 GitHub: 热门 5 里按卡片定位它的连接按钮。
     final Finder githubCard = find.ancestor(
       of: find.text('GitHub'),
       matching: find.byType(Card),

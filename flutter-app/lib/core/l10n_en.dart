@@ -1,6 +1,12 @@
 // 英文字典: 键为中文原文 (含 {0} 占位符模板), 由中国旗舰模型批量翻译生成。
 // 缺译回退中文并记 missingTranslations, 清单见 docs/i18n-missing.md。
 const Map<String, String> kEnglishStrings = <String, String>{
+  '确认启用连接器「{0}」({1}) 吗?': 'Enable connector “{0}” ({1})?',
+  '确认停用连接器「{0}」({1}) 吗?': 'Disable connector “{0}” ({1})?',
+  '添加连接器后, 队员就能用第三方应用; 连接器不会回复, 只能被队员调用': 'Add a connector so teammates can use third-party apps; connectors never reply, they are only called by teammates',
+  '给连接器起个名字, 如 my-tool': 'Name the connector, e.g. my-tool',
+  '删除后这个自定义连接器和存在这台电脑上的密钥都会删掉。': 'Deleting will remove this custom connector and the key stored on this computer.',
+  '请先填连接器名称': 'Please enter the connector name first',
   '连接器': 'Connectors',
   '存储': 'Storage',
   '密钥': 'Keys',
