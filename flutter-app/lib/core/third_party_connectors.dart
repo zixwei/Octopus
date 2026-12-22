@@ -43,8 +43,10 @@ import 'l10n.dart';
 ///   不是个人 WhatsApp), Zoom 是官方 OAuth 访问令牌, Microsoft
 ///   三家是 Microsoft Graph 访问令牌。当前只做连接与账号状态,
 ///   agent 还不能经 Octopus 收发消息, 文案如实标注。
-/// - 新通讯类暂不放品牌 logo (没有合规的官方资产就不放, 页面用
-///   默认图标), 后续拿到官方资产再补。通讯类校验必须同时解析到
+/// - 品牌 logo (2026-12-22 主人令补齐): 52 家全有官方 logo,
+///   取自各家官方域名声明的站点图标文件/官方品牌 CDN, 不改色
+///   不重绘, 来源逐家记 assets/connectors/SOURCES.md; azure/jira
+///   为母品牌站点图标, salesforce 为官方 32px favicon。通讯类校验必须同时解析到
 ///   label 与稳定账号 id 才落盘 (200 坏形状 fail-closed), 去重
 ///   以稳定 id 为键, 与第 2/5 批同口径。
 /// - 第 2 批协作 (Dropbox/Airtable/Jira/Linear/Asana/Trello/GitLab/
@@ -54,8 +56,7 @@ import 'l10n.dart';
 ///   且需先注册 Developer Portal 应用, 无个人密钥自带路, 标
 ///   comingSoon, 不收 client secret。第 2 批 8 家校验必须解析到
 ///   稳定账号 id 才落盘 (200+坏形状 fail-closed), 去重以稳定 id
-///   为键, label 只作展示 (同名不覆盖, 改名不重复)。新 9 家暂不放品牌 logo
-///   (官方合规资产未逐家核准前宁可不放, 页面用默认图标)。
+///   为键, label 只作展示 (同名不覆盖, 改名不重复)。
 /// - 第 3 批 CRM/云/DevOps (Salesforce/HubSpot/Vercel/AWS/Azure/
 ///   GCP/Sentry) 同样必须解析到服务器确认的稳定 id 才落盘
 ///   (organization_id / portalId / user 或 team id / STS Account /
@@ -63,7 +64,7 @@ import 'l10n.dart';
 ///   org 数字 id/slug), 200+坏形状一律拒绝且零落盘, label 只作展示;
 ///   GCP 无可见项目无法区分账号, 拒绝保存不合成共享身份。
 ///   多字段凭据 (Salesforce/AWS/Azure) 按 keyHelp 的 JSON 整串
-///   粘贴, 整串只存本机安全存储。7 家暂不放品牌 logo。
+///   粘贴, 整串只存本机安全存储。
 /// - 第 5 批 AI 媒体 (ElevenLabs/Kling/Replicate/Hugging Face)
 ///   同样必须解析到稳定 id 才落盘 (user_id / AccessKey 哈希 /
 ///   username / name), 展示名回退 (套餐/name/fullname/email)
@@ -75,8 +76,29 @@ import 'l10n.dart';
 ///   直连路的 (X/Instagram/TikTok/LinkedIn/Reddit) 只占位标注官方
 ///   OAuth 即将支持, 不收账号密码、不碰非官方令牌; YouTube 复用
 ///   Google 官方 OAuth 只读登录, 去重认频道 id (同邮箱不同频道
-///   是不同条目, 邮箱相交不得越过频道冲突合并)。无合规官方
-///   logo 资产的新条目不放 logo。
+///   是不同条目, 邮箱相交不得越过频道冲突合并)。
+
+/// 工具页分类分组 (主人 2026-12-22: 三方工具缺少分类)。
+/// 顺序即工具页分组展示顺序; 每家连接器必须归一类, 不留无分类。
+enum ThirdPartyCategory {
+  communication,
+  office,
+  development,
+  dataPayment,
+  ai,
+  social,
+  design;
+
+  String get label => switch (this) {
+        ThirdPartyCategory.communication => tr('通讯'),
+        ThirdPartyCategory.office => tr('办公协作'),
+        ThirdPartyCategory.development => tr('开发与云'),
+        ThirdPartyCategory.dataPayment => tr('数据与支付'),
+        ThirdPartyCategory.ai => tr('AI'),
+        ThirdPartyCategory.social => tr('社交与内容'),
+        ThirdPartyCategory.design => tr('设计'),
+      };
+}
 
 enum ThirdPartyAuthKind {
   /// 填密钥/令牌即可真连 (已实现校验)。
@@ -92,6 +114,7 @@ class ThirdPartyConnectorDef {
     required this.name,
     required this.description,
     required this.authKind,
+    this.category = ThirdPartyCategory.office,
     this.keyHint = '',
     this.keyHelp = '',
     this.logoAsset,
@@ -105,6 +128,9 @@ class ThirdPartyConnectorDef {
   final String name;
   final String description;
   final ThirdPartyAuthKind authKind;
+
+  /// 工具页分类分组; 目录内每家显式指定, 默认值只给自定义工具。
+  final ThirdPartyCategory category;
 
   /// 密钥输入框提示 (如去哪里拿密钥), 不含任何真实密钥。
   final String keyHint;
@@ -131,13 +157,14 @@ class ThirdPartyConnectorDef {
   bool get canConnect => authKind == ThirdPartyAuthKind.apiKey;
 }
 
-/// 可添加的第三方连接目录。顺序即页面展示顺序。
+/// 可添加的第三方连接目录。页面按 category 分组展示, 组内保持此顺序。
 /// agent 产品 (Gemini/Antigravity/Manus/Cue 等) 不在这里, 见
 /// connectable_agents.dart 的 Agents 页目录。
 List<ThirdPartyConnectorDef> get thirdPartyConnectorCatalog =>
     <ThirdPartyConnectorDef>[
   ThirdPartyConnectorDef(
     id: 'github',
+    category: ThirdPartyCategory.development,
     logoAsset: 'assets/connectors/logo-github.png',
     name: 'GitHub',
     description: tr('仓库、Issue 与 PR'),
@@ -148,6 +175,7 @@ List<ThirdPartyConnectorDef> get thirdPartyConnectorCatalog =>
   ),
   ThirdPartyConnectorDef(
     id: 'crosswalk',
+    category: ThirdPartyCategory.communication,
     logoAsset: 'assets/connectors/logo-crosswalk.png',
     name: 'Crosswalk',
     description: tr('消息板、任务与共享文件'),
@@ -158,6 +186,7 @@ List<ThirdPartyConnectorDef> get thirdPartyConnectorCatalog =>
   ),
   ThirdPartyConnectorDef(
     id: 'google-workspace',
+    category: ThirdPartyCategory.office,
     logoAsset: 'assets/connectors/logo-google-workspace.png',
     name: 'Google Workspace',
     description: tr('Gmail、Calendar 与 Drive'),
@@ -174,6 +203,7 @@ List<ThirdPartyConnectorDef> get thirdPartyConnectorCatalog =>
   ),
   ThirdPartyConnectorDef(
     id: 'gmail',
+    category: ThirdPartyCategory.office,
     logoAsset: 'assets/connectors/logo-gmail.png',
     name: 'Gmail',
     description: tr('Google 邮箱 (只读)'),
@@ -192,6 +222,7 @@ List<ThirdPartyConnectorDef> get thirdPartyConnectorCatalog =>
   ),
   ThirdPartyConnectorDef(
     id: 'notion',
+    category: ThirdPartyCategory.office,
     logoAsset: 'assets/connectors/logo-notion.png',
     name: 'Notion',
     description: tr('页面与数据库'),
@@ -209,6 +240,7 @@ List<ThirdPartyConnectorDef> get thirdPartyConnectorCatalog =>
   ),
   ThirdPartyConnectorDef(
     id: 'slack',
+    category: ThirdPartyCategory.communication,
     logoAsset: 'assets/connectors/logo-slack.png',
     name: 'Slack',
     description: tr('频道消息'),
@@ -223,6 +255,8 @@ List<ThirdPartyConnectorDef> get thirdPartyConnectorCatalog =>
   ),
   ThirdPartyConnectorDef(
     id: 'discord',
+    category: ThirdPartyCategory.communication,
+    logoAsset: 'assets/connectors/logo-discord.png',
     name: 'Discord',
     description: tr('服务器频道消息 (Bot)'),
     authKind: ThirdPartyAuthKind.apiKey,
@@ -235,6 +269,8 @@ List<ThirdPartyConnectorDef> get thirdPartyConnectorCatalog =>
   ),
   ThirdPartyConnectorDef(
     id: 'telegram',
+    category: ThirdPartyCategory.communication,
+    logoAsset: 'assets/connectors/logo-telegram.png',
     name: 'Telegram',
     description: tr('Bot 消息 (官方 Bot API)'),
     authKind: ThirdPartyAuthKind.apiKey,
@@ -247,6 +283,8 @@ List<ThirdPartyConnectorDef> get thirdPartyConnectorCatalog =>
   ),
   ThirdPartyConnectorDef(
     id: 'whatsapp',
+    category: ThirdPartyCategory.communication,
+    logoAsset: 'assets/connectors/logo-whatsapp.png',
     name: 'WhatsApp',
     description: tr('WhatsApp Business (Meta Cloud API)'),
     authKind: ThirdPartyAuthKind.apiKey,
@@ -259,6 +297,8 @@ List<ThirdPartyConnectorDef> get thirdPartyConnectorCatalog =>
   ),
   ThirdPartyConnectorDef(
     id: 'zoom',
+    category: ThirdPartyCategory.communication,
+    logoAsset: 'assets/connectors/logo-zoom.png',
     name: 'Zoom',
     description: tr('会议与用户 (OAuth)'),
     authKind: ThirdPartyAuthKind.apiKey,
@@ -272,6 +312,8 @@ List<ThirdPartyConnectorDef> get thirdPartyConnectorCatalog =>
   ),
   ThirdPartyConnectorDef(
     id: 'microsoft-365',
+    category: ThirdPartyCategory.office,
+    logoAsset: 'assets/connectors/logo-microsoft-365.png',
     name: 'Microsoft 365',
     description: tr('Microsoft Graph 账号'),
     authKind: ThirdPartyAuthKind.apiKey,
@@ -284,6 +326,8 @@ List<ThirdPartyConnectorDef> get thirdPartyConnectorCatalog =>
   ),
   ThirdPartyConnectorDef(
     id: 'outlook',
+    category: ThirdPartyCategory.office,
+    logoAsset: 'assets/connectors/logo-outlook.png',
     name: 'Outlook',
     description: tr('Microsoft 邮箱 (Graph)'),
     authKind: ThirdPartyAuthKind.apiKey,
@@ -297,6 +341,8 @@ List<ThirdPartyConnectorDef> get thirdPartyConnectorCatalog =>
   ),
   ThirdPartyConnectorDef(
     id: 'microsoft-teams',
+    category: ThirdPartyCategory.communication,
+    logoAsset: 'assets/connectors/logo-microsoft-teams.png',
     name: 'Microsoft Teams',
     description: tr('团队与频道 (Graph)'),
     authKind: ThirdPartyAuthKind.apiKey,
@@ -309,6 +355,8 @@ List<ThirdPartyConnectorDef> get thirdPartyConnectorCatalog =>
   ),
   ThirdPartyConnectorDef(
     id: 'openai-api',
+    category: ThirdPartyCategory.ai,
+    logoAsset: 'assets/connectors/logo-openai-api.png',
     name: 'OpenAI API',
     description: tr('模型 API 凭据 (非 agent 本体)'),
     authKind: ThirdPartyAuthKind.apiKey,
@@ -320,6 +368,8 @@ List<ThirdPartyConnectorDef> get thirdPartyConnectorCatalog =>
   ),
   ThirdPartyConnectorDef(
     id: 'anthropic-api',
+    category: ThirdPartyCategory.ai,
+    logoAsset: 'assets/connectors/logo-anthropic-api.png',
     name: 'Anthropic API',
     description: tr('模型 API 凭据 (非 agent 本体)'),
     authKind: ThirdPartyAuthKind.apiKey,
@@ -331,6 +381,8 @@ List<ThirdPartyConnectorDef> get thirdPartyConnectorCatalog =>
   ),
   ThirdPartyConnectorDef(
     id: 'grok-api',
+    category: ThirdPartyCategory.ai,
+    logoAsset: 'assets/connectors/logo-grok-api.png',
     name: 'Grok API (xAI)',
     description: tr('模型 API 凭据 (非 agent 本体)'),
     authKind: ThirdPartyAuthKind.apiKey,
@@ -342,6 +394,8 @@ List<ThirdPartyConnectorDef> get thirdPartyConnectorCatalog =>
   ),
   ThirdPartyConnectorDef(
     id: 'perplexity-api',
+    category: ThirdPartyCategory.ai,
+    logoAsset: 'assets/connectors/logo-perplexity-api.png',
     name: 'Perplexity API',
     description: tr('模型 API 凭据 (非 agent 本体)'),
     authKind: ThirdPartyAuthKind.apiKey,
@@ -353,6 +407,8 @@ List<ThirdPartyConnectorDef> get thirdPartyConnectorCatalog =>
   ),
   ThirdPartyConnectorDef(
     id: 'youtube',
+    category: ThirdPartyCategory.social,
+    logoAsset: 'assets/connectors/logo-youtube.png',
     name: 'YouTube',
     description: tr('频道与视频 (只读)'),
     authKind: ThirdPartyAuthKind.apiKey,
@@ -372,6 +428,8 @@ List<ThirdPartyConnectorDef> get thirdPartyConnectorCatalog =>
   ),
   ThirdPartyConnectorDef(
     id: 'x',
+    category: ThirdPartyCategory.social,
+    logoAsset: 'assets/connectors/logo-x.png',
     name: 'X',
     description: tr('帖子与账号 (官方 OAuth, 即将支持)'),
     authKind: ThirdPartyAuthKind.comingSoon,
@@ -380,6 +438,8 @@ List<ThirdPartyConnectorDef> get thirdPartyConnectorCatalog =>
   ),
   ThirdPartyConnectorDef(
     id: 'instagram',
+    category: ThirdPartyCategory.social,
+    logoAsset: 'assets/connectors/logo-instagram.png',
     name: 'Instagram',
     description: tr('帖子与账号 (官方 OAuth, 即将支持)'),
     authKind: ThirdPartyAuthKind.comingSoon,
@@ -388,6 +448,8 @@ List<ThirdPartyConnectorDef> get thirdPartyConnectorCatalog =>
   ),
   ThirdPartyConnectorDef(
     id: 'tiktok',
+    category: ThirdPartyCategory.social,
+    logoAsset: 'assets/connectors/logo-tiktok.png',
     name: 'TikTok',
     description: tr('视频与账号 (官方 OAuth, 即将支持)'),
     authKind: ThirdPartyAuthKind.comingSoon,
@@ -396,6 +458,8 @@ List<ThirdPartyConnectorDef> get thirdPartyConnectorCatalog =>
   ),
   ThirdPartyConnectorDef(
     id: 'linkedin',
+    category: ThirdPartyCategory.social,
+    logoAsset: 'assets/connectors/logo-linkedin.png',
     name: 'LinkedIn',
     description: tr('动态与账号 (官方 OAuth, 即将支持)'),
     authKind: ThirdPartyAuthKind.comingSoon,
@@ -404,6 +468,8 @@ List<ThirdPartyConnectorDef> get thirdPartyConnectorCatalog =>
   ),
   ThirdPartyConnectorDef(
     id: 'reddit',
+    category: ThirdPartyCategory.social,
+    logoAsset: 'assets/connectors/logo-reddit.png',
     name: 'Reddit',
     description: tr('帖子与社区 (官方 OAuth, 即将支持)'),
     authKind: ThirdPartyAuthKind.comingSoon,
@@ -412,6 +478,8 @@ List<ThirdPartyConnectorDef> get thirdPartyConnectorCatalog =>
   ),
   ThirdPartyConnectorDef(
     id: 'postgresql',
+    category: ThirdPartyCategory.dataPayment,
+    logoAsset: 'assets/connectors/logo-postgresql.png',
     name: 'PostgreSQL',
     description: tr('数据库 (连接串探活)'),
     authKind: ThirdPartyAuthKind.apiKey,
@@ -425,6 +493,8 @@ List<ThirdPartyConnectorDef> get thirdPartyConnectorCatalog =>
   ),
   ThirdPartyConnectorDef(
     id: 'mongodb',
+    category: ThirdPartyCategory.dataPayment,
+    logoAsset: 'assets/connectors/logo-mongodb.png',
     name: 'MongoDB',
     description: tr('数据库 (连接串探活)'),
     authKind: ThirdPartyAuthKind.apiKey,
@@ -442,6 +512,8 @@ List<ThirdPartyConnectorDef> get thirdPartyConnectorCatalog =>
   ),
   ThirdPartyConnectorDef(
     id: 'supabase',
+    category: ThirdPartyCategory.dataPayment,
+    logoAsset: 'assets/connectors/logo-supabase.png',
     name: 'Supabase',
     description: tr('项目与数据库'),
     authKind: ThirdPartyAuthKind.apiKey,
@@ -455,6 +527,8 @@ List<ThirdPartyConnectorDef> get thirdPartyConnectorCatalog =>
   ),
   ThirdPartyConnectorDef(
     id: 'firebase',
+    category: ThirdPartyCategory.development,
+    logoAsset: 'assets/connectors/logo-firebase.png',
     name: 'Firebase',
     description: tr('Google Firebase 项目'),
     authKind: ThirdPartyAuthKind.apiKey,
@@ -469,6 +543,8 @@ List<ThirdPartyConnectorDef> get thirdPartyConnectorCatalog =>
   ),
   ThirdPartyConnectorDef(
     id: 'stripe',
+    category: ThirdPartyCategory.dataPayment,
+    logoAsset: 'assets/connectors/logo-stripe.png',
     name: 'Stripe',
     description: tr('支付与账单'),
     authKind: ThirdPartyAuthKind.apiKey,
@@ -483,6 +559,8 @@ List<ThirdPartyConnectorDef> get thirdPartyConnectorCatalog =>
   ),
   ThirdPartyConnectorDef(
     id: 'shopify',
+    category: ThirdPartyCategory.dataPayment,
+    logoAsset: 'assets/connectors/logo-shopify.png',
     name: 'Shopify',
     description: tr('店铺与订单'),
     authKind: ThirdPartyAuthKind.apiKey,
@@ -497,6 +575,8 @@ List<ThirdPartyConnectorDef> get thirdPartyConnectorCatalog =>
   ),
   ThirdPartyConnectorDef(
     id: 'paypal',
+    category: ThirdPartyCategory.dataPayment,
+    logoAsset: 'assets/connectors/logo-paypal.png',
     name: 'PayPal',
     description: tr('支付与收款'),
     authKind: ThirdPartyAuthKind.apiKey,
@@ -511,6 +591,8 @@ List<ThirdPartyConnectorDef> get thirdPartyConnectorCatalog =>
   ),
   ThirdPartyConnectorDef(
     id: 'dropbox',
+    category: ThirdPartyCategory.office,
+    logoAsset: 'assets/connectors/logo-dropbox.png',
     name: 'Dropbox',
     description: tr('文件与共享文件夹'),
     authKind: ThirdPartyAuthKind.apiKey,
@@ -524,6 +606,8 @@ List<ThirdPartyConnectorDef> get thirdPartyConnectorCatalog =>
   ),
   ThirdPartyConnectorDef(
     id: 'airtable',
+    category: ThirdPartyCategory.office,
+    logoAsset: 'assets/connectors/logo-airtable.png',
     name: 'Airtable',
     description: tr('表格数据库与记录'),
     authKind: ThirdPartyAuthKind.apiKey,
@@ -536,6 +620,8 @@ List<ThirdPartyConnectorDef> get thirdPartyConnectorCatalog =>
   ),
   ThirdPartyConnectorDef(
     id: 'jira',
+    category: ThirdPartyCategory.office,
+    logoAsset: 'assets/connectors/logo-jira.png',
     name: 'Jira',
     description: tr('项目、Issue 与看板 (Jira Cloud)'),
     authKind: ThirdPartyAuthKind.apiKey,
@@ -549,6 +635,8 @@ List<ThirdPartyConnectorDef> get thirdPartyConnectorCatalog =>
   ),
   ThirdPartyConnectorDef(
     id: 'linear',
+    category: ThirdPartyCategory.office,
+    logoAsset: 'assets/connectors/logo-linear.png',
     name: 'Linear',
     description: tr('Issue、项目与周期'),
     authKind: ThirdPartyAuthKind.apiKey,
@@ -560,6 +648,8 @@ List<ThirdPartyConnectorDef> get thirdPartyConnectorCatalog =>
   ),
   ThirdPartyConnectorDef(
     id: 'asana',
+    category: ThirdPartyCategory.office,
+    logoAsset: 'assets/connectors/logo-asana.png',
     name: 'Asana',
     description: tr('任务与项目'),
     authKind: ThirdPartyAuthKind.apiKey,
@@ -571,6 +661,8 @@ List<ThirdPartyConnectorDef> get thirdPartyConnectorCatalog =>
   ),
   ThirdPartyConnectorDef(
     id: 'trello',
+    category: ThirdPartyCategory.office,
+    logoAsset: 'assets/connectors/logo-trello.png',
     name: 'Trello',
     description: tr('看板、列表与卡片'),
     authKind: ThirdPartyAuthKind.apiKey,
@@ -583,6 +675,8 @@ List<ThirdPartyConnectorDef> get thirdPartyConnectorCatalog =>
   ),
   ThirdPartyConnectorDef(
     id: 'gitlab',
+    category: ThirdPartyCategory.development,
+    logoAsset: 'assets/connectors/logo-gitlab.png',
     name: 'GitLab',
     description: tr('仓库、Issue 与 MR (gitlab.com)'),
     authKind: ThirdPartyAuthKind.apiKey,
@@ -595,6 +689,8 @@ List<ThirdPartyConnectorDef> get thirdPartyConnectorCatalog =>
   ),
   ThirdPartyConnectorDef(
     id: 'figma',
+    category: ThirdPartyCategory.design,
+    logoAsset: 'assets/connectors/logo-figma.png',
     name: 'Figma',
     description: tr('设计文件与评论'),
     authKind: ThirdPartyAuthKind.apiKey,
@@ -606,6 +702,8 @@ List<ThirdPartyConnectorDef> get thirdPartyConnectorCatalog =>
   ),
   ThirdPartyConnectorDef(
     id: 'canva',
+    category: ThirdPartyCategory.design,
+    logoAsset: 'assets/connectors/logo-canva.png',
     name: 'Canva',
     description: tr('设计与品牌模板 (官方 OAuth 待接入)'),
     authKind: ThirdPartyAuthKind.comingSoon,
@@ -614,10 +712,11 @@ List<ThirdPartyConnectorDef> get thirdPartyConnectorCatalog =>
         tr('密钥自带路; 需要先在 Developer Portal 注册应用并配置回调 ') +
         tr('才能一键登录, 接入前还不能连接, 不要把 client secret 填进来。'),
   ),
-  // CRM/云/DevOps 第 3 批: 只走官方 API 校验, 官方 logo 未合规
-      // 打包前不放图, 页面用默认图标。
+  // CRM/云/DevOps 第 3 批: 只走官方 API 校验。
       ThirdPartyConnectorDef(
         id: 'salesforce',
+        category: ThirdPartyCategory.office,
+        logoAsset: 'assets/connectors/logo-salesforce.png',
         name: 'Salesforce',
         description: tr('CRM 客户与商机'),
         authKind: ThirdPartyAuthKind.apiKey,
@@ -630,6 +729,8 @@ List<ThirdPartyConnectorDef> get thirdPartyConnectorCatalog =>
       ),
       ThirdPartyConnectorDef(
         id: 'hubspot',
+        category: ThirdPartyCategory.office,
+        logoAsset: 'assets/connectors/logo-hubspot.png',
         name: 'HubSpot',
         description: tr('CRM 联系人与营销'),
         authKind: ThirdPartyAuthKind.apiKey,
@@ -641,6 +742,8 @@ List<ThirdPartyConnectorDef> get thirdPartyConnectorCatalog =>
       ),
       ThirdPartyConnectorDef(
         id: 'vercel',
+        category: ThirdPartyCategory.development,
+        logoAsset: 'assets/connectors/logo-vercel.png',
         name: 'Vercel',
         description: tr('部署与项目'),
         authKind: ThirdPartyAuthKind.apiKey,
@@ -650,6 +753,8 @@ List<ThirdPartyConnectorDef> get thirdPartyConnectorCatalog =>
       ),
       ThirdPartyConnectorDef(
         id: 'aws',
+        category: ThirdPartyCategory.development,
+        logoAsset: 'assets/connectors/logo-aws.png',
         name: 'AWS',
         description: tr('云服务与基础设施'),
         authKind: ThirdPartyAuthKind.apiKey,
@@ -661,6 +766,8 @@ List<ThirdPartyConnectorDef> get thirdPartyConnectorCatalog =>
       ),
       ThirdPartyConnectorDef(
         id: 'azure',
+        category: ThirdPartyCategory.development,
+        logoAsset: 'assets/connectors/logo-azure.png',
         name: 'Azure',
         description: tr('云服务与订阅'),
         authKind: ThirdPartyAuthKind.apiKey,
@@ -673,6 +780,8 @@ List<ThirdPartyConnectorDef> get thirdPartyConnectorCatalog =>
       ),
       ThirdPartyConnectorDef(
         id: 'gcp',
+        category: ThirdPartyCategory.development,
+        logoAsset: 'assets/connectors/logo-gcp.png',
         name: 'Google Cloud',
         description: tr('云服务与项目'),
         authKind: ThirdPartyAuthKind.apiKey,
@@ -685,6 +794,8 @@ List<ThirdPartyConnectorDef> get thirdPartyConnectorCatalog =>
       ),
       ThirdPartyConnectorDef(
         id: 'sentry',
+        category: ThirdPartyCategory.development,
+        logoAsset: 'assets/connectors/logo-sentry.png',
         name: 'Sentry',
         description: tr('错误监控与问题'),
         authKind: ThirdPartyAuthKind.apiKey,
@@ -694,13 +805,14 @@ List<ThirdPartyConnectorDef> get thirdPartyConnectorCatalog =>
                 tr('目前只连 sentry.io 云端, 自托管实例即将支持。') +
                 tr('令牌加密存入云端 Hub 密钥库, 本机只作缓存。'),
       ),
-      // AI 媒体第 5 批: 只走官方 API 探活校验, 官方 logo 未合规
-  // 打包前不放图, 页面用默认图标。
+      // AI 媒体第 5 批: 只走官方 API 探活校验。
   // Runway 官方 organization 响应没有稳定账号 id, 剩余额度是可变
   // 业务属性不能当账号身份 (多账号会互相覆盖/重复), 官方给出
   // 稳定 id 前先占位即将支持; 已存条目仍可列出逐个删除 (见 _connection)。
   ThirdPartyConnectorDef(
     id: 'runway',
+    category: ThirdPartyCategory.ai,
+    logoAsset: 'assets/connectors/logo-runway.png',
     name: 'Runway',
     description: tr('AI 视频生成 (官方 API 无稳定账号标识, 暂未开放连接)'),
     authKind: ThirdPartyAuthKind.comingSoon,
@@ -711,6 +823,8 @@ List<ThirdPartyConnectorDef> get thirdPartyConnectorCatalog =>
   ),
   ThirdPartyConnectorDef(
     id: 'elevenlabs',
+    category: ThirdPartyCategory.ai,
+    logoAsset: 'assets/connectors/logo-elevenlabs.png',
     name: 'ElevenLabs',
     description: tr('AI 配音与语音生成 (官方 API)'),
     authKind: ThirdPartyAuthKind.apiKey,
@@ -721,6 +835,8 @@ List<ThirdPartyConnectorDef> get thirdPartyConnectorCatalog =>
   ),
   ThirdPartyConnectorDef(
     id: 'suno',
+    category: ThirdPartyCategory.ai,
+    logoAsset: 'assets/connectors/logo-suno.png',
     name: 'Suno',
     description: tr('AI 音乐生成 (官方公开 API 未开放)'),
     authKind: ThirdPartyAuthKind.comingSoon,
@@ -730,6 +846,8 @@ List<ThirdPartyConnectorDef> get thirdPartyConnectorCatalog =>
   ),
   ThirdPartyConnectorDef(
     id: 'kling',
+    category: ThirdPartyCategory.ai,
+    logoAsset: 'assets/connectors/logo-kling.png',
     name: 'Kling',
     description: tr('AI 视频生成 (官方 API)'),
     authKind: ThirdPartyAuthKind.apiKey,
@@ -741,6 +859,8 @@ List<ThirdPartyConnectorDef> get thirdPartyConnectorCatalog =>
   ),
   ThirdPartyConnectorDef(
     id: 'replicate',
+    category: ThirdPartyCategory.ai,
+    logoAsset: 'assets/connectors/logo-replicate.png',
     name: 'Replicate',
     description: tr('AI 模型运行平台 (官方 API)'),
     authKind: ThirdPartyAuthKind.apiKey,
@@ -751,6 +871,8 @@ List<ThirdPartyConnectorDef> get thirdPartyConnectorCatalog =>
   ),
   ThirdPartyConnectorDef(
     id: 'hugging-face',
+    category: ThirdPartyCategory.ai,
+    logoAsset: 'assets/connectors/logo-hugging-face.png',
     name: 'Hugging Face',
     description: tr('模型与数据集平台 (官方 API)'),
     authKind: ThirdPartyAuthKind.apiKey,

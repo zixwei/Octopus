@@ -233,7 +233,6 @@ void main() {
         ]),
       );
       // 通讯类第 1 批: 全部官方路真连, 无即将支持占位;
-      // 没有合规官方 logo 资产就不放 (页面默认图标)。
       for (final String id in <String>[
         'discord',
         'telegram',
@@ -244,7 +243,7 @@ void main() {
         'microsoft-teams',
       ]) {
         expect(byId[id]!.canConnect, isTrue, reason: id);
-        expect(byId[id]!.logoAsset, isNull, reason: id);
+        expect(byId[id]!.logoAsset, isNotNull, reason: id);
         expect(byId[id]!.keyHelp, contains('加密存入云端 Hub 密钥库'), reason: id);
       }
       expect(byId['discord']!.keyHelp, contains('discord.com/developers'));
@@ -278,8 +277,7 @@ void main() {
         expect(byId[id]!.description, contains('非 agent 本体'), reason: id);
         expect(byId[id]!.keyHelp, contains('不带历史会话与任务'), reason: id);
         expect(byId[id]!.keyHelp, contains('加密存入云端 Hub 密钥库'), reason: id);
-        // 无合规官方 logo 资产就不放, 不借 agent 产品 logo。
-        expect(byId[id]!.logoAsset, isNull, reason: id);
+        expect(byId[id]!.logoAsset, isNotNull, reason: id);
       }
       // YouTube 复用 Google 官方 OAuth 只读登录。
       expect(byId['youtube']!.canConnect, isTrue);
@@ -298,7 +296,7 @@ void main() {
         expect(byId[id]!.authKind, ThirdPartyAuthKind.comingSoon, reason: id);
         expect(byId[id]!.description, contains('官方 OAuth'), reason: id);
         expect(byId[id]!.keyHelp, contains('不接受粘贴账号密码'), reason: id);
-        expect(byId[id]!.logoAsset, isNull, reason: id);
+        expect(byId[id]!.logoAsset, isNotNull, reason: id);
       }
       for (final String id in <String>[
         'postgresql',
@@ -310,8 +308,7 @@ void main() {
         'paypal',
       ]) {
         expect(byId[id]!.canConnect, isTrue, reason: id);
-        // 本批不放官方 logo, 页面用默认图标, 不拿仿冒图充数。
-        expect(byId[id]!.logoAsset, isNull, reason: id);
+        expect(byId[id]!.logoAsset, isNotNull, reason: id);
         expect(byId[id]!.keyHelp, contains('加密存入云端 Hub 密钥库'), reason: id);
         expect(byId[id]!.keyHelp, contains('只做连接与账号状态'), reason: id);
       }
@@ -333,17 +330,15 @@ void main() {
         'figma',
       ]) {
         expect(byId[id]!.canConnect, isTrue, reason: id);
-        // 品牌 logo 未逐家核准官方合规资产前不放, 页面用默认图标。
-        expect(byId[id]!.logoAsset, isNull, reason: id);
+        expect(byId[id]!.logoAsset, isNotNull, reason: id);
         expect(byId[id]!.keyHelp, contains('加密存入云端 Hub 密钥库'), reason: id);
       }
       expect(byId['canva']!.canConnect, isFalse);
       expect(byId['canva']!.authKind, ThirdPartyAuthKind.comingSoon);
-      expect(byId['canva']!.logoAsset, isNull);
+      expect(byId['canva']!.logoAsset, isNotNull);
       expect(byId['canva']!.keyHelp, contains('OAuth'));
       expect(byId['canva']!.keyHelp, contains('client secret'));
       // 第 3 批 CRM/云/DevOps: 官方 API 可真连, 无官方合规
-      // logo 资产时不放 logo, 页面用默认图标。
       for (final String id in <String>[
         'salesforce',
         'hubspot',
@@ -354,7 +349,7 @@ void main() {
         'sentry',
       ]) {
         expect(byId[id]!.canConnect, isTrue, reason: id);
-        expect(byId[id]!.logoAsset, isNull, reason: id);
+        expect(byId[id]!.logoAsset, isNotNull, reason: id);
         expect(byId[id]!.keyHelp, contains('加密存入云端 Hub 密钥库'), reason: id);
       }
       expect(byId['gcp']!.keyHelp, contains('不要粘贴服务账号 JSON'));
@@ -371,15 +366,15 @@ void main() {
       ]) {
         expect(byId[id]!.canConnect, isTrue, reason: id);
         expect(byId[id]!.keyHelp, contains('加密存入云端 Hub 密钥库'), reason: id);
-        expect(byId[id]!.logoAsset, isNull, reason: id);
+        expect(byId[id]!.logoAsset, isNotNull, reason: id);
       }
       expect(byId['runway']!.canConnect, isFalse);
       expect(byId['runway']!.authKind, ThirdPartyAuthKind.comingSoon);
-      expect(byId['runway']!.logoAsset, isNull);
+      expect(byId['runway']!.logoAsset, isNotNull);
       expect(byId['runway']!.keyHelp, contains('稳定账号标识'));
       expect(byId['suno']!.canConnect, isFalse);
       expect(byId['suno']!.authKind, ThirdPartyAuthKind.comingSoon);
-      expect(byId['suno']!.logoAsset, isNull);
+      expect(byId['suno']!.logoAsset, isNotNull);
       expect(byId['suno']!.keyHelp, contains('platform.suno.com'));
       expect(byId['suno']!.keyHelp, contains('不接非官方逆向接口'));
       expect(byId['kling']!.keyHint, 'AccessKey:SecretKey');
@@ -3569,6 +3564,13 @@ void main() {
     await tester.pump(const Duration(milliseconds: 200));
 
     expect(find.text('第三方连接'), findsOneWidget);
+    // 分类分组标题 (2026-12-22): 七类都在, 通讯在最前。
+    for (final String label in <String>[
+      '通讯', '办公协作', '开发与云', '数据与支付', 'AI', '社交与内容', '设计',
+    ]) {
+      expect(find.text(label, skipOffstage: false), findsOneWidget,
+          reason: label);
+    }
     expect(find.text('GitHub'), findsOneWidget);
     expect(find.text('Crosswalk'), findsOneWidget);
     expect(find.text('Google Workspace'), findsOneWidget);
@@ -3603,8 +3605,20 @@ void main() {
     expect(find.text('即将支持', skipOffstage: false), findsNWidgets(16));
     expect(find.text('已连接'), findsNothing);
 
-    // 连 GitHub: 点第一个"连接", 填令牌, 校验并连接。
-    await tester.tap(find.widgetWithText(FilledButton, '连接').first);
+    // 连 GitHub: 分组后 GitHub 在开发与云组, 按卡片定位它的
+    // "连接"按钮 (第一个连接按钮现在是通讯组的 Crosswalk)。
+    final Finder githubCard = find.ancestor(
+      of: find.text('GitHub'),
+      matching: find.byType(Card),
+    );
+    await tester.ensureVisible(githubCard);
+    await tester.pump();
+    await tester.tap(
+      find.descendant(
+        of: githubCard,
+        matching: find.widgetWithText(FilledButton, '连接'),
+      ),
+    );
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 300));
     expect(find.text('连接 GitHub'), findsOneWidget);
@@ -3647,9 +3661,9 @@ void main() {
   });
 
   group('官方 logo 与自定义连接器', () {
-    test('旧 6 家有官方 logo; 新家 logo 未核准前不放, 有则须在资产目录', () {
-      // 原有六家官方 logo 不回退; 通讯/协作/AI 媒体新条目暂无
-      // logo (默认图标), 有资产必是连接器目录下官方资产。
+    test('52 家全有官方 logo 且在资产目录 (2026-12-22 补齐)', () {
+      // 52 家官方 logo 全覆盖, 资产必是连接器目录下官方文件,
+      // 来源见 assets/connectors/SOURCES.md。
       for (final ThirdPartyConnectorDef def in thirdPartyConnectorCatalog) {
         if (def.logoAsset != null) {
           expect(
@@ -3669,8 +3683,7 @@ void main() {
       ]) {
         expect(thirdPartyDefById(id)!.logoAsset, isNotNull, reason: id);
       }
-      // 全目录 45 家 logoAsset 逐个钉死: 带 logo 的丢图、没
-      // logo 的悄悄加图, 都不能滑过; 第 3/4 批钉死为 null。
+      // 全目录 52 家 logoAsset 逐个钉死: 丢图或换图都不能滑过。
       const Map<String, String?> pinnedLogos = <String, String?>{
         'github': 'assets/connectors/logo-github.png',
         'crosswalk': 'assets/connectors/logo-crosswalk.png',
@@ -3678,52 +3691,52 @@ void main() {
         'gmail': 'assets/connectors/logo-gmail.png',
         'notion': 'assets/connectors/logo-notion.png',
         'slack': 'assets/connectors/logo-slack.png',
-        'dropbox': null,
-        'airtable': null,
-        'jira': null,
-        'linear': null,
-        'asana': null,
-        'trello': null,
-        'gitlab': null,
-        'figma': null,
-        'canva': null,
-        'salesforce': null,
-        'hubspot': null,
-        'vercel': null,
-        'aws': null,
-        'azure': null,
-        'gcp': null,
-        'sentry': null,
-        'runway': null,
-        'elevenlabs': null,
-        'suno': null,
-        'kling': null,
-        'replicate': null,
-        'hugging-face': null,
-        'openai-api': null,
-        'anthropic-api': null,
-        'grok-api': null,
-        'perplexity-api': null,
-        'youtube': null,
-        'x': null,
-        'instagram': null,
-        'tiktok': null,
-        'linkedin': null,
-        'reddit': null,
-        'postgresql': null,
-        'mongodb': null,
-        'supabase': null,
-        'firebase': null,
-        'stripe': null,
-        'shopify': null,
-        'paypal': null,
-        'discord': null,
-        'telegram': null,
-        'whatsapp': null,
-        'zoom': null,
-        'microsoft-365': null,
-        'outlook': null,
-        'microsoft-teams': null,
+        'dropbox': 'assets/connectors/logo-dropbox.png',
+        'airtable': 'assets/connectors/logo-airtable.png',
+        'jira': 'assets/connectors/logo-jira.png',
+        'linear': 'assets/connectors/logo-linear.png',
+        'asana': 'assets/connectors/logo-asana.png',
+        'trello': 'assets/connectors/logo-trello.png',
+        'gitlab': 'assets/connectors/logo-gitlab.png',
+        'figma': 'assets/connectors/logo-figma.png',
+        'canva': 'assets/connectors/logo-canva.png',
+        'salesforce': 'assets/connectors/logo-salesforce.png',
+        'hubspot': 'assets/connectors/logo-hubspot.png',
+        'vercel': 'assets/connectors/logo-vercel.png',
+        'aws': 'assets/connectors/logo-aws.png',
+        'azure': 'assets/connectors/logo-azure.png',
+        'gcp': 'assets/connectors/logo-gcp.png',
+        'sentry': 'assets/connectors/logo-sentry.png',
+        'runway': 'assets/connectors/logo-runway.png',
+        'elevenlabs': 'assets/connectors/logo-elevenlabs.png',
+        'suno': 'assets/connectors/logo-suno.png',
+        'kling': 'assets/connectors/logo-kling.png',
+        'replicate': 'assets/connectors/logo-replicate.png',
+        'hugging-face': 'assets/connectors/logo-hugging-face.png',
+        'openai-api': 'assets/connectors/logo-openai-api.png',
+        'anthropic-api': 'assets/connectors/logo-anthropic-api.png',
+        'grok-api': 'assets/connectors/logo-grok-api.png',
+        'perplexity-api': 'assets/connectors/logo-perplexity-api.png',
+        'youtube': 'assets/connectors/logo-youtube.png',
+        'x': 'assets/connectors/logo-x.png',
+        'instagram': 'assets/connectors/logo-instagram.png',
+        'tiktok': 'assets/connectors/logo-tiktok.png',
+        'linkedin': 'assets/connectors/logo-linkedin.png',
+        'reddit': 'assets/connectors/logo-reddit.png',
+        'postgresql': 'assets/connectors/logo-postgresql.png',
+        'mongodb': 'assets/connectors/logo-mongodb.png',
+        'supabase': 'assets/connectors/logo-supabase.png',
+        'firebase': 'assets/connectors/logo-firebase.png',
+        'stripe': 'assets/connectors/logo-stripe.png',
+        'shopify': 'assets/connectors/logo-shopify.png',
+        'paypal': 'assets/connectors/logo-paypal.png',
+        'discord': 'assets/connectors/logo-discord.png',
+        'telegram': 'assets/connectors/logo-telegram.png',
+        'whatsapp': 'assets/connectors/logo-whatsapp.png',
+        'zoom': 'assets/connectors/logo-zoom.png',
+        'microsoft-365': 'assets/connectors/logo-microsoft-365.png',
+        'outlook': 'assets/connectors/logo-outlook.png',
+        'microsoft-teams': 'assets/connectors/logo-microsoft-teams.png',
       };
       expect(pinnedLogos.length, 52);
       expect(
@@ -3733,6 +3746,42 @@ void main() {
         },
         pinnedLogos,
       );
+    });
+
+    test('分类分组: 52 家每家一类, 七类计数守恒', () {
+      final Map<ThirdPartyCategory, int> counts =
+          <ThirdPartyCategory, int>{};
+      for (final ThirdPartyConnectorDef def in thirdPartyConnectorCatalog) {
+        counts[def.category] = (counts[def.category] ?? 0) + 1;
+      }
+      expect(counts, <ThirdPartyCategory, int>{
+        ThirdPartyCategory.communication: 7,
+        ThirdPartyCategory.office: 13,
+        ThirdPartyCategory.development: 8,
+        ThirdPartyCategory.dataPayment: 6,
+        ThirdPartyCategory.ai: 10,
+        ThirdPartyCategory.social: 6,
+        ThirdPartyCategory.design: 2,
+      });
+      expect(
+        counts.values.fold<int>(0, (int a, int b) => a + b),
+        thirdPartyConnectorCatalog.length,
+      );
+      // 代表家分类钉死, 防随手挪类。
+      expect(thirdPartyDefById('discord')!.category,
+          ThirdPartyCategory.communication);
+      expect(thirdPartyDefById('github')!.category,
+          ThirdPartyCategory.development);
+      expect(thirdPartyDefById('stripe')!.category,
+          ThirdPartyCategory.dataPayment);
+      expect(thirdPartyDefById('openai-api')!.category,
+          ThirdPartyCategory.ai);
+      expect(thirdPartyDefById('youtube')!.category,
+          ThirdPartyCategory.social);
+      expect(thirdPartyDefById('figma')!.category,
+          ThirdPartyCategory.design);
+      expect(thirdPartyDefById('notion')!.category,
+          ThirdPartyCategory.office);
     });
 
     test('自定义连接器新建/连接/断开/删除, 密钥只存本机', () async {

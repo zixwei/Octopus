@@ -64,6 +64,52 @@ flutter:
     - assets/connectors/logo-notion.png
     - assets/connectors/logo-slack.png
     - assets/connectors/logo-gmail.png
+    - assets/connectors/logo-airtable.png
+    - assets/connectors/logo-anthropic-api.png
+    - assets/connectors/logo-asana.png
+    - assets/connectors/logo-aws.png
+    - assets/connectors/logo-azure.png
+    - assets/connectors/logo-canva.png
+    - assets/connectors/logo-discord.png
+    - assets/connectors/logo-dropbox.png
+    - assets/connectors/logo-elevenlabs.png
+    - assets/connectors/logo-figma.png
+    - assets/connectors/logo-firebase.png
+    - assets/connectors/logo-gcp.png
+    - assets/connectors/logo-gitlab.png
+    - assets/connectors/logo-grok-api.png
+    - assets/connectors/logo-hubspot.png
+    - assets/connectors/logo-hugging-face.png
+    - assets/connectors/logo-instagram.png
+    - assets/connectors/logo-jira.png
+    - assets/connectors/logo-kling.png
+    - assets/connectors/logo-linear.png
+    - assets/connectors/logo-linkedin.png
+    - assets/connectors/logo-microsoft-365.png
+    - assets/connectors/logo-microsoft-teams.png
+    - assets/connectors/logo-mongodb.png
+    - assets/connectors/logo-openai-api.png
+    - assets/connectors/logo-outlook.png
+    - assets/connectors/logo-paypal.png
+    - assets/connectors/logo-perplexity-api.png
+    - assets/connectors/logo-postgresql.png
+    - assets/connectors/logo-reddit.png
+    - assets/connectors/logo-replicate.png
+    - assets/connectors/logo-runway.png
+    - assets/connectors/logo-salesforce.png
+    - assets/connectors/logo-sentry.png
+    - assets/connectors/logo-shopify.png
+    - assets/connectors/logo-stripe.png
+    - assets/connectors/logo-suno.png
+    - assets/connectors/logo-supabase.png
+    - assets/connectors/logo-telegram.png
+    - assets/connectors/logo-tiktok.png
+    - assets/connectors/logo-trello.png
+    - assets/connectors/logo-vercel.png
+    - assets/connectors/logo-whatsapp.png
+    - assets/connectors/logo-x.png
+    - assets/connectors/logo-youtube.png
+    - assets/connectors/logo-zoom.png
   fonts:
     # Inter 4.1 只提供可变字体文件, 同一文件按字重声明, 引擎插值取字重。
     - family: Inter
