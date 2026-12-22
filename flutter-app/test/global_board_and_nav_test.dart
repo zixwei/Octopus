@@ -6,8 +6,11 @@ import 'package:octopus/core/auth_store.dart';
 import 'package:octopus/core/errors.dart';
 import 'package:octopus/core/models.dart';
 import 'package:octopus/core/vendor_logos.dart' show VendorAvatar;
+import 'package:octopus/pages/files_page.dart';
 import 'package:octopus/pages/global_board_pane.dart';
+import 'package:octopus/pages/memory_page.dart';
 import 'package:octopus/pages/project_dialog.dart';
+import 'package:octopus/pages/secrets_page.dart';
 import 'package:octopus/pages/workspace_hubs.dart';
 import 'package:octopus/theme/app_theme.dart';
 
@@ -342,6 +345,29 @@ void main() {
     expect(find.text('工具'), findsNothing);
     expect(find.text('预算'), findsOneWidget);
     expect(find.text('密钥库'), findsNothing);
+  });
+
+  testWidgets('AssetsHubPage initialTab maps 0=secrets 1=files 2=memory (#398 B-1)',
+      (WidgetTester tester) async {
+    final _FakeBoardApiClient api = _FakeBoardApiClient();
+
+    await tester.pumpWidget(_wrap(const AssetsHubPage(initialTab: 0), api));
+    await tester.pump(const Duration(milliseconds: 200));
+    expect(find.byType(SecretsPage), findsOneWidget);
+    expect(find.byType(FilesPage), findsNothing);
+    expect(find.byType(MemoryPage), findsNothing);
+
+    await tester.pumpWidget(_wrap(const AssetsHubPage(initialTab: 1), api));
+    await tester.pump(const Duration(milliseconds: 200));
+    expect(find.byType(FilesPage), findsOneWidget);
+    expect(find.byType(SecretsPage), findsNothing);
+    expect(find.byType(MemoryPage), findsNothing);
+
+    await tester.pumpWidget(_wrap(const AssetsHubPage(initialTab: 2), api));
+    await tester.pump(const Duration(milliseconds: 200));
+    expect(find.byType(MemoryPage), findsOneWidget);
+    expect(find.byType(SecretsPage), findsNothing);
+    expect(find.byType(FilesPage), findsNothing);
   });
 
   test('ProjectItem.fromJson parses members and metadata', () {

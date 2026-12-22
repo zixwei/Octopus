@@ -1235,7 +1235,8 @@ class _MainShellState extends ConsumerState<MainShell> {
         _tasksInitialTab = 1;
       case 'files':
         _selectedIndex = 4;
-        _assetsInitialTab = 2;
+        // 存储三分区 0=密钥/1=文件/2=记忆 (#398 B-1)。
+        _assetsInitialTab = 1;
       case 'connectors':
       case 'tools':
         _selectedIndex = 5;
