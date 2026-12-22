@@ -412,3 +412,87 @@ def test_http_routes(na):
     r = c.get("/fleet/named-acks?named_for=guse",
               headers={"X-API-Key": "key-wuse"})
     assert r.status_code == 403
+
+
+# review B-1/B-2/B-3 (wuse exact-head a021084b FAIL): shape matrix for
+# channel/named_for/message_ref/reason + future presence at, all 422,
+# nothing written, row state untouched
+def test_review_b1_b2_shape_matrix(na):
+    book(na, "m1")
+    bad = [{"x": 1}, ["hub"], 123, True, None, ""]
+    for v in bad:
+        for fn in (
+            lambda v=v: na.ack(TENANT, auth_agent_id="guse", channel=v,
+                               message_ref="m1", now=T0),
+            lambda v=v: na.void_one(TENANT, channel="hub", message_ref="m1",
+                                    named_for=v, now=T0),
+            lambda v=v: na.void_message(TENANT, channel=v, message_ref="m1",
+                                        now=T0),
+            lambda v=v: na.record_named(TENANT, channel=v, message_ref="m2",
+                                        sender="muse", named_for=["guse"],
+                                        now=T0),
+        ):
+            with pytest.raises(na.NamedAckError) as e:
+                fn()
+            assert e.value.status == 422
+    for v in [{"x": 1}, ["m1"], 123, True]:
+        with pytest.raises(na.NamedAckError) as e:
+            na.ack(TENANT, auth_agent_id="guse", channel="hub",
+                   message_ref=v, now=T0)
+        assert e.value.status == 422
+        with pytest.raises(na.NamedAckError) as e:
+            na.void_one(TENANT, channel="hub", message_ref="m1",
+                        named_for="guse", reason=v, now=T0)
+        assert e.value.status == 422
+    # unknown-but-string channel still 422; original row untouched
+    with pytest.raises(na.NamedAckError):
+        na.ack(TENANT, auth_agent_id="guse", channel="telegram",
+               message_ref="m1", now=T0)
+    assert [r["state"] for r in rows(na)] == ["open"]
+
+
+def test_review_b3_future_presence_at(na):
+    for delta in (timedelta(days=365), timedelta(hours=1),
+                  timedelta(minutes=6)):
+        with pytest.raises(na.NamedAckError) as e:
+            na.report_presence(
+                TENANT, auth_agent_id="guse",
+                payload={"state": "idle", "source": "watch",
+                         "at": (T0 + delta).isoformat()}, now=T0)
+        assert e.value.status == 422
+    assert na.presence_rows(TENANT) == {}
+    # within skew allowance and past at both accepted; stale still lost
+    na.report_presence(TENANT, auth_agent_id="guse",
+                       payload={"state": "idle", "source": "watch",
+                                "at": (T0 + timedelta(minutes=4)).isoformat()},
+                       now=T0)
+    assert na.presence_state_of(
+        na.presence_rows(TENANT)["guse"], T0 + timedelta(minutes=36)) == "lost"
+    for v in [{"x": 1}, ["t"], 123, True]:
+        with pytest.raises(na.NamedAckError) as e:
+            na.report_presence(TENANT, auth_agent_id="guse",
+                               payload={"state": "idle", "source": "watch",
+                                        "at": v}, now=T0)
+        assert e.value.status == 422
+
+
+def test_review_b1_b2_http_422_not_500(na):
+    from app.main import app
+    c = TestClient(app, raise_server_exceptions=False)
+    book(na, "m1")
+    r = c.post("/fleet/named-acks/m1/ack", json={"channel": {"x": 1}},
+               headers={"X-API-Key": "key-guse"})
+    assert r.status_code == 422
+    r = c.post("/fleet/named-acks/m1/ack", json={"channel": ["hub"]},
+               headers={"X-API-Key": "key-guse"})
+    assert r.status_code == 422
+    r = c.post("/fleet/named-acks/m1/void", json={"named_for": {"x": 1}},
+               headers={"X-API-Key": "key-muse"})
+    assert r.status_code == 422
+    r = c.post("/fleet/presence",
+               json={"state": "idle", "source": "watch",
+                     "at": (datetime.now(timezone.utc)
+                            + timedelta(days=365)).isoformat()},
+               headers={"X-API-Key": "key-guse"})
+    assert r.status_code == 422
+    assert [row["state"] for row in rows(na)] == ["open"]
