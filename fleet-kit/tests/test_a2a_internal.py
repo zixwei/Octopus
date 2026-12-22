@@ -191,3 +191,54 @@ def test_cross_tenant_and_non_participant_never_leak(client):
         json={"agent_id": "worker-a", "title": "cross tenant"},
         headers=FOREIGN)
     assert r.status_code in (400, 403, 404), r.text
+
+
+def test_discovery_presence_dispatchable_and_available(client):
+    _setup(client)
+    # worker-a heartbeats -> online; helper never seen -> offline but
+    # still dispatchable (offline Active queues / can be woken).
+    r = client.post("/agents/worker-a/heartbeat", json={},
+                    headers=WORKER)
+    assert r.status_code == 200, r.text
+    # outsider suspended -> not dispatchable.
+    r = client.post("/agents/outsider/suspend", headers=TENANT_A)
+    assert r.status_code == 200, r.text
+
+    r = client.get("/a2a/agents", headers=HELPER)
+    assert r.status_code == 200, r.text
+    agents = {a["agent_id"]: a for a in r.json()["agents"]}
+    assert agents["worker-a"]["presence"] == "online"
+    assert agents["worker-a"]["presence_state"] == "online"
+    assert agents["worker-a"]["last_seen_at"]
+    assert agents["worker-a"]["dispatchable"] is True
+    assert agents["helper"]["presence"] == "offline"
+    assert agents["helper"]["dispatchable"] is True
+    assert agents["outsider"]["status"] == "Suspended"
+    assert agents["outsider"]["dispatchable"] is False
+
+    # available=true keeps only dispatchable, capability still applies.
+    r = client.get("/a2a/agents",
+                   params={"capability": "summarize",
+                           "available": "true"},
+                   headers=HELPER)
+    assert {a["agent_id"] for a in r.json()["agents"]} == {"worker-a"}
+    r = client.get("/a2a/agents", params={"available": "true"},
+                   headers=HELPER)
+    assert {a["agent_id"] for a in r.json()["agents"]} == {
+        "worker-a", "helper"}
+
+
+def test_dispatch_body_message_is_audit_attributed(client):
+    # Regression (real-Hub two-agent demo): the task.body message
+    # written by dispatch had no message.send audit entry, so the
+    # T09 correlation check reported it unattributed.
+    _setup(client)
+    task_id = _dispatch(client).json()["task_id"]
+    # Folded retry must not double-audit the body either.
+    _dispatch(client)
+    r = client.get(f"/tasks/{task_id}/correlation", headers=TENANT_A)
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["messages_total"] >= 1
+    assert body["messages_attributed"] == body["messages_total"], body
+    assert body["ok"] is True, body
