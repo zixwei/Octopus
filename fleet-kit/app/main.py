@@ -3047,9 +3047,15 @@ def create_task(body: TaskIn, request: Request,
 
 @app.get("/a2a/agents")
 def a2a_discover_agents(capability: str | None = Query(default=None),
+                        available: bool = Query(default=False),
                         auth=Depends(require_api_key)):
     """Internal discovery: tenant agents, optionally filtered by one
-    exact capability tag, merged with Agent Card verification state."""
+    exact capability tag, merged with Agent Card verification state
+    and registry presence. ``dispatchable`` is the lifecycle gate the
+    dispatch path enforces (Active only); presence (online/offline/
+    lease_expired) is reported for choice, never as a dispatch gate --
+    an offline Active agent still queues and can be woken.
+    ``available=true`` keeps only dispatchable agents."""
     wanted = None
     if capability is not None:
         try:
@@ -3061,6 +3067,9 @@ def a2a_discover_agents(capability: str | None = Query(default=None),
     for agent in registry.list_agents(tenant_id=auth["tenant_id"]):
         caps = agent.get("capabilities") or []
         if wanted is not None and wanted not in caps:
+            continue
+        dispatchable = agent.get("status") == "Active"
+        if available and not dispatchable:
             continue
         stored = db.get_agent_card(agent["agent_id"])
         card = None
@@ -3077,6 +3086,11 @@ def a2a_discover_agents(capability: str | None = Query(default=None),
             "status": agent.get("status"),
             "capabilities": caps,
             "can_dispatch": bool(agent.get("can_dispatch", True)),
+            "dispatchable": dispatchable,
+            "presence": agent.get("presence") or "offline",
+            "presence_state": agent.get("presence_state")
+            or agent.get("presence") or "offline",
+            "last_seen_at": agent.get("last_seen_at"),
             "card": card,
         })
     return {"agents": out}
@@ -3156,6 +3170,31 @@ def _audit_task_create(tenant_id, task, agent_id, auth):
         task["task_id"],
         detail,
     )
+    if stored:
+        # The dispatch body (task.body) is a real message on the task;
+        # without a message.send entry the T09 correlation check counts
+        # it unattributed (found by the two-agent real-Hub demo). A
+        # folded retry (stored=false) must not re-audit it.
+        for msg in bus.list_for_task(task["task_id"]):
+            if msg.get("event_type") != "task.body":
+                continue
+            audit.record(
+                tenant_id,
+                "message.send",
+                task["task_id"],
+                {
+                    "task_id": task["task_id"],
+                    "message_id": msg["message_id"],
+                    "event_type": "task.body",
+                    "sender_agent_id": msg.get("sender_agent_id"),
+                    "recipient_agent_id": msg.get("recipient_agent_id"),
+                    "trace_id": msg.get("trace_id"),
+                    "correlation_id": msg.get("correlation_id"),
+                    "stored": True,
+                    "principal": audit.principal(auth),
+                    "send_as_sender_agent_id": msg.get("sender_agent_id"),
+                },
+            )
 
 
 @app.post("/tasks/batch")
