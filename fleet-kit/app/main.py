@@ -86,6 +86,11 @@ Endpoints (all except /health require X-API-Key; /ops/* take the operator key):
        lastChunk; bytes as base64 "data")
   POST /tasks/{task_id}/artifacts/{artifact_id}/complete
        T14: finalize (COMPLETED only after final chunk + integrity pass)
+  GET  /a2a/agents?capability=  internal discovery (tenant scoped,
+       merged Agent Card verification state)
+  POST /a2a/dispatch        internal dispatch (thin wrapper, same
+       gates as POST /tasks)
+  GET  /a2a/tasks/{id}/result  internal result (latest task.result)
   POST /a2a/push/{task_id}
        T11: accept an A2A TaskPushNotificationConfig push (auth is the
        per-task config's Authorization scheme, 202 accepted; no JWS)
@@ -3032,6 +3037,96 @@ def create_task(body: TaskIn, request: Request,
             level=wake_level,
         )
     return task
+
+
+# --- A2A internal (2026-12-22): discovery / dispatch / result between
+# agents already connected to this Hub. Internal only: no public
+# .well-known card, no dispatch to external agents. Every surface is
+# tenant-scoped from auth; cross-tenant and non-participant reads are
+# the same 404 as an unknown id, so existence never leaks.
+
+@app.get("/a2a/agents")
+def a2a_discover_agents(capability: str | None = Query(default=None),
+                        auth=Depends(require_api_key)):
+    """Internal discovery: tenant agents, optionally filtered by one
+    exact capability tag, merged with Agent Card verification state."""
+    wanted = None
+    if capability is not None:
+        try:
+            wanted = registry.validate_capabilities([capability])[0]
+        except (ValueError, IndexError):
+            raise HTTPException(status_code=400,
+                                detail="invalid_capability")
+    out = []
+    for agent in registry.list_agents(tenant_id=auth["tenant_id"]):
+        caps = agent.get("capabilities") or []
+        if wanted is not None and wanted not in caps:
+            continue
+        stored = db.get_agent_card(agent["agent_id"])
+        card = None
+        if stored is not None and stored.get("tenant_id") == auth["tenant_id"]:
+            card = {
+                "verification_state": stored.get("verification_state"),
+                "reason": stored.get("reason"),
+            }
+        out.append({
+            "agent_id": agent["agent_id"],
+            "name": agent.get("name"),
+            "vendor": agent.get("vendor"),
+            "product": agent.get("product"),
+            "status": agent.get("status"),
+            "capabilities": caps,
+            "can_dispatch": bool(agent.get("can_dispatch", True)),
+            "card": card,
+        })
+    return {"agents": out}
+
+
+@app.post("/a2a/dispatch")
+def a2a_dispatch(body: TaskIn, request: Request,
+                 auth=Depends(require_task_auth)):
+    """Internal dispatch: thin wrapper over POST /tasks create_task,
+    so can_dispatch / rate limit / chain depth / budget / idempotency
+    gates are exactly the same and never bypassed."""
+    task = create_task(body, request, auth)
+    return {
+        "task_id": task["task_id"],
+        "agent_id": task.get("agent_id"),
+        "created_by_agent_id": task.get("created_by_agent_id"),
+        "status": task.get("status"),
+        "correlation_id": task.get("trace_id"),
+        "trace_id": task.get("trace_id"),
+        "stored": task.get("stored", True),
+        "task": task,
+    }
+
+
+@app.get("/a2a/tasks/{task_id}/result")
+def a2a_task_result(task_id: str,
+                    correlation_id: str | None = Query(default=None),
+                    auth=Depends(require_api_key)):
+    """Internal result: latest task.result message on the task,
+    optionally pinned to one correlation_id. Tenant key reads its
+    tenant; an agent credential only a task it participates in."""
+    task = _get_task_for_tenant(task_id, auth["tenant_id"])
+    messages = bus.list_for_task(task_id)
+    agent_id = auth.get("agent_id")
+    if agent_id is not None and not _is_task_participant(
+            task, agent_id, messages):
+        raise HTTPException(status_code=404, detail="task not found")
+    results = [m for m in messages
+               if m.get("event_type") == "task.result"
+               and (correlation_id is None
+                    or m.get("correlation_id") == correlation_id)]
+    if not results:
+        raise HTTPException(status_code=404, detail="result not found")
+    latest = max(results, key=lambda m: m.get("created_at") or "")
+    return {
+        "task_id": task_id,
+        "status": task.get("status"),
+        "correlation_id": latest.get("correlation_id"),
+        "result": latest,
+    }
 
 
 def _audit_task_create(tenant_id, task, agent_id, auth):

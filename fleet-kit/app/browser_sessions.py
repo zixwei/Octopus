@@ -416,6 +416,7 @@ exchange_limiter = ExchangeLimiter()
 # webhooks/a2a) are excluded by dependency, not hand-list. The test
 # re-enumerates and asserts equality; middleware CSRF covers all.
 COOKIE_WRITE_MATRIX = frozenset({
+    ("POST", "/a2a/dispatch"),
     ("POST", "/adapter/runs/{run_id}/result"),
     ("POST", "/admin/sessions/revoke-all"),
     ("POST", "/agents"),
