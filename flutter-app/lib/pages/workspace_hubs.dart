@@ -62,12 +62,13 @@ class _TasksHubPageState extends State<TasksHubPage> {
   }
 }
 
-/// 资源聚合页: 仅包含「文件」「记忆」两项资源页 (默认打开「文件」), 不混入工作流。
+/// 存储聚合页 (2026-12-22 主人定): 密钥 / 文件 / 记忆三分区,
+/// 密钥管理只集成在存储里, 其他页不设入口。默认进密钥区。
 class AssetsHubPage extends StatefulWidget {
   const AssetsHubPage(
       {super.key, this.initialTab = 0, this.visitGeneration = 0});
 
-  /// 0 = 文件, 1 = 记忆
+  /// 0 = 密钥, 1 = 文件, 2 = 记忆
   final int initialTab;
 
   /// 顶层导航 visit 代际, 转交当前子页 (文件/记忆) 静默重拉。
@@ -83,28 +84,29 @@ class _AssetsHubPageState extends State<AssetsHubPage> {
   @override
   void initState() {
     super.initState();
-    _tab = widget.initialTab.clamp(0, 1);
+    _tab = widget.initialTab.clamp(0, 2);
   }
 
   @override
   void didUpdateWidget(AssetsHubPage oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.initialTab != widget.initialTab) {
-      _tab = widget.initialTab.clamp(0, 1);
+      _tab = widget.initialTab.clamp(0, 2);
     }
   }
 
   @override
   Widget build(BuildContext context) {
     final Widget body = switch (_tab) {
-      1 => MemoryPage(visitGeneration: widget.visitGeneration),
-      _ => FilesPage(visitGeneration: widget.visitGeneration),
+      1 => FilesPage(visitGeneration: widget.visitGeneration),
+      2 => MemoryPage(visitGeneration: widget.visitGeneration),
+      _ => SecretsPage(visitGeneration: widget.visitGeneration),
     };
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: <Widget>[
         _HubTabBar(
-          tabs: <String>[tr('文件'), tr('记忆')],
+          tabs: <String>[tr('密钥'), tr('文件'), tr('记忆')],
           selected: _tab,
           onSelected: (int i) => setState(() => _tab = i),
         ),
@@ -114,16 +116,16 @@ class _AssetsHubPageState extends State<AssetsHubPage> {
   }
 }
 
-/// 工具聚合页 (2026-12-18 合并版):「工具」「预算」「密钥库」三页。
-/// 工具不会回复任何问题, 不能 @ 不能派单, 只能被队员调用。
+/// 连接器聚合页 (2026-12-22 改名):「连接器」「预算」两页。
+/// 连接器不会回复, 不能 @ 不能派单; 密钥管理在存储页。
 class AdminHubPage extends StatefulWidget {
   const AdminHubPage(
       {super.key, this.initialTab = 0, this.visitGeneration = 0});
 
-  /// 0 = 工具, 1 = 预算, 2 = 密钥库
+  /// 0 = 连接器, 1 = 预算
   final int initialTab;
 
-  /// 顶层导航 visit 代际, 转交当前子页 (工具/预算/密钥库) 静默重拉。
+  /// 顶层导航 visit 代际, 转交当前子页 (连接器/预算) 静默重拉。
   final int visitGeneration;
 
   @override
@@ -136,14 +138,14 @@ class _AdminHubPageState extends State<AdminHubPage> {
   @override
   void initState() {
     super.initState();
-    _tab = widget.initialTab.clamp(0, 2);
+    _tab = widget.initialTab.clamp(0, 1);
   }
 
   @override
   void didUpdateWidget(AdminHubPage oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.initialTab != widget.initialTab) {
-      _tab = widget.initialTab.clamp(0, 2);
+      _tab = widget.initialTab.clamp(0, 1);
     }
   }
 
@@ -151,14 +153,13 @@ class _AdminHubPageState extends State<AdminHubPage> {
   Widget build(BuildContext context) {
     final Widget body = switch (_tab) {
       1 => BudgetPage(visitGeneration: widget.visitGeneration),
-      2 => SecretsPage(visitGeneration: widget.visitGeneration),
       _ => ConnectorsPage(visitGeneration: widget.visitGeneration),
     };
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: <Widget>[
         _HubTabBar(
-          tabs: <String>[tr('工具'), tr('预算'), tr('密钥库')],
+          tabs: <String>[tr('连接器'), tr('预算')],
           selected: _tab,
           onSelected: (int i) => setState(() => _tab = i),
         ),

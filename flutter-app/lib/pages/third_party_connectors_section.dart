@@ -30,6 +30,9 @@ class _ThirdPartyConnectorsSectionState
   String? _error;
   final Set<String> _busyIds = <String>{};
   List<CustomConnector> _custom = <CustomConnector>[];
+  // 横排分类标签: null = 全部 (默认显热门 5); 搜索跨分类。
+  ThirdPartyCategory? _category;
+  String _query = '';
 
   @override
   void initState() {
@@ -172,6 +175,84 @@ class _ThirdPartyConnectorsSectionState
     }
   }
 
+
+  /// 默认热门 5: 已连接优先, 其次预置目录序 (调用量无数据不编)。
+  List<ThirdPartyConnection> get _visible {
+    final String q = _query.trim().toLowerCase();
+    if (q.isNotEmpty) {
+      return _connections
+          .where((ThirdPartyConnection c) =>
+              c.def.name.toLowerCase().contains(q) ||
+              c.def.id.toLowerCase().contains(q))
+          .toList();
+    }
+    if (_category != null) {
+      return _connections
+          .where((ThirdPartyConnection c) => c.def.category == _category)
+          .toList();
+    }
+    final List<ThirdPartyConnection> sorted =
+        List<ThirdPartyConnection>.of(_connections);
+    sorted.sort((ThirdPartyConnection a, ThirdPartyConnection b) {
+      if (a.connected != b.connected) return a.connected ? -1 : 1;
+      return _connections.indexOf(a).compareTo(_connections.indexOf(b));
+    });
+    return sorted.take(5).toList();
+  }
+
+  Widget _buildCategoryBar(BuildContext context) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: <Widget>[
+        SingleChildScrollView(
+          scrollDirection: Axis.horizontal,
+          child: Row(
+            children: <Widget>[
+              Padding(
+                padding: const EdgeInsets.only(right: 8),
+                child: ChoiceChip(
+                  label: Text('${tr('全部')} (${_connections.length})'),
+                  selected: _category == null,
+                  onSelected: (_) => setState(() => _category = null),
+                ),
+              ),
+              for (final ThirdPartyCategory category
+                  in ThirdPartyCategory.values)
+                if (_connections.any(
+                    (ThirdPartyConnection c) => c.def.category == category))
+                  Padding(
+                    padding: const EdgeInsets.only(right: 8),
+                    child: ChoiceChip(
+                      label: Text(
+                          '${category.label} (${_connections.where((ThirdPartyConnection c) => c.def.category == category).length})'),
+                      selected: _category == category,
+                      onSelected: (_) =>
+                          setState(() => _category = category),
+                    ),
+                  ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 8),
+        TextField(
+          decoration: InputDecoration(
+            hintText: tr('搜索连接器'),
+            prefixIcon: const Icon(Icons.search, size: 18),
+            isDense: true,
+            border: const OutlineInputBorder(),
+          ),
+          onChanged: (String v) => setState(() => _query = v),
+        ),
+        if (_category == null && _query.trim().isEmpty)
+          Padding(
+            padding: const EdgeInsets.only(top: 8),
+            child: Text(tr('热门连接器'),
+                style: Theme.of(context).textTheme.titleSmall),
+          ),
+      ],
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     return Column(
@@ -198,59 +279,41 @@ class _ThirdPartyConnectorsSectionState
             ],
           )
         else
-          // 按分类分组 (主人 2026-12-22): 分类顺序固定, 组内保持
-          // 目录顺序; 空分类不显示, 每家只出现一次。
-          for (final ThirdPartyCategory category
-              in ThirdPartyCategory.values)
-            if (_connections.any(
-              (ThirdPartyConnection c) => c.def.category == category,
-            )) ...<Widget>[
-              Padding(
-                padding: const EdgeInsets.only(top: 8, bottom: 8),
-                child: Row(
-                  children: <Widget>[
-                    Text(
-                      category.label,
-                      style: Theme.of(context).textTheme.titleSmall,
-                    ),
-                    const SizedBox(width: 8),
-                    Text(
-                      '${_connections.where((ThirdPartyConnection c) => c.def.category == category).length}',
-                      style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                        color:
-                            Theme.of(context).colorScheme.onSurfaceVariant,
-                      ),
-                    ),
-                  ],
-                ),
+          // 横排分类标签 + 默认热门 5 (2026-12-22 主人定):
+          // 全部 = 热门 5 (已连接优先, 其次预置目录序, 调用量
+          // 无数据不编); 点分类只显该类; 搜索跨分类全库匹配。
+          _buildCategoryBar(context),
+          const SizedBox(height: 8),
+          for (final ThirdPartyConnection connection in _visible)
+            ...<Widget>[
+              _ThirdPartyCard(
+                connection: connection,
+                busy: _busyIds.contains(connection.def.id),
+                onConnect: () => _connect(connection),
+                onDisconnectAccount: (ThirdPartyAccount account) =>
+                    _disconnect(connection, account),
               ),
-              for (final ThirdPartyConnection connection in _connections.where(
-                (ThirdPartyConnection c) => c.def.category == category,
-              )) ...<Widget>[
-                _ThirdPartyCard(
-                  connection: connection,
-                  busy: _busyIds.contains(connection.def.id),
-                  onConnect: () => _connect(connection),
-                  onDisconnectAccount: (ThirdPartyAccount account) =>
-                      _disconnect(connection, account),
-                ),
-                const SizedBox(height: 8),
-              ],
+              const SizedBox(height: 8),
             ],
+          if (_visible.isEmpty)
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: 16),
+              child: Text(tr('这一类暂无连接器')),
+            ),
         if (!_loading && _error == null) ...<Widget>[
           const SizedBox(height: 16),
           Row(
             children: <Widget>[
               Expanded(
                 child: Text(
-                  tr('自定义工具'),
+                  tr('自定义连接器'),
                   style: Theme.of(context).textTheme.titleSmall,
                 ),
               ),
               OutlinedButton.icon(
                 onPressed: _addCustom,
                 icon: const Icon(Icons.add, size: 18),
-                label: Text(tr('新建自定义工具')),
+                label: Text(tr('新建自定义连接器')),
               ),
             ],
           ),
@@ -264,7 +327,7 @@ class _ThirdPartyConnectorsSectionState
           const SizedBox(height: 12),
           if (_custom.isEmpty)
             Text(
-              tr('还没有自定义工具'),
+              tr('还没有自定义连接器'),
               style: Theme.of(context).textTheme.bodySmall?.copyWith(
                 color: Theme.of(context).colorScheme.onSurfaceVariant,
               ),
@@ -384,7 +447,7 @@ class _ThirdPartyConnectorsSectionState
       builder: (BuildContext dialogContext) {
         return AlertDialog(
           title: Text(trf('删除 {0}', <Object?>[custom.name])),
-          content: Text(tr('删除后这个自定义工具和存在这台电脑上的密钥都会删掉。')),
+          content: Text(tr('删除后这个自定义连接器和存在这台电脑上的密钥都会删掉。')),
           actions: <Widget>[
             TextButton(
               onPressed: () => Navigator.of(dialogContext).pop(false),
@@ -765,7 +828,7 @@ class _CustomCard extends StatelessWidget {
       if (custom.description.isNotEmpty) custom.description,
       if (custom.baseUrl.isNotEmpty) custom.baseUrl,
     ];
-    return parts.isEmpty ? tr('自定义工具') : parts.join(' · ');
+    return parts.isEmpty ? tr('自定义连接器') : parts.join(' · ');
   }
 
   String get _statusLabel {
@@ -928,7 +991,7 @@ class _CustomConnectorDialogState extends State<_CustomConnectorDialog> {
   @override
   Widget build(BuildContext context) {
     return AlertDialog(
-      title: Text(tr('新建自定义工具')),
+      title: Text(tr('新建自定义连接器')),
       content: SizedBox(
         width: 440,
         child: Form(
@@ -969,7 +1032,7 @@ class _CustomConnectorDialogState extends State<_CustomConnectorDialog> {
                   decoration: InputDecoration(labelText: tr('名称')),
                   validator: (String? value) =>
                       (value == null || value.trim().isEmpty)
-                      ? tr('请先填工具名称')
+                      ? tr('请先填连接器名称')
                       : null,
                 ),
                 const SizedBox(height: 12),

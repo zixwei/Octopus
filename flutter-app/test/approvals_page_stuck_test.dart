@@ -245,7 +245,16 @@ Widget _wrap(ApiClient client) {
 }
 
 void main() {
-  testWidgets('审批先渲染, 慢 /agents 不阻塞整页', (WidgetTester tester) async {
+  
+Future<void> _expandBoard(WidgetTester tester) async {
+  final Finder entry = find.textContaining('任务板 (agent 视图)');
+  if (entry.evaluate().isNotEmpty) {
+    await tester.tap(entry.first);
+    await tester.pump(const Duration(milliseconds: 200));
+  }
+}
+
+testWidgets('审批先渲染, 慢 /agents 不阻塞整页', (WidgetTester tester) async {
     final _SlowAgentsClient client = _SlowAgentsClient();
     await tester.pumpWidget(_wrap(client));
     await tester.pump();
@@ -1022,6 +1031,7 @@ void main() {
     ));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 200));
+    await _expandBoard(tester);
     expect(find.text('一键验收 (1)'), findsOneWidget);
     expect(find.text('验收通过'), findsOneWidget);
     expect(find.text('等 antigravity 验收'), findsOneWidget);
@@ -1324,6 +1334,7 @@ void main() {
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 200));
     expect(client.fleetCalls.length, 1);
+    await _expandBoard(tester);
     client.fleetCalls[0].complete(FleetBoard(tasks: <FleetTask>[
       mine('cw-a', '甲卡'),
     ]));
@@ -1481,6 +1492,7 @@ void main() {
     await tester.pumpWidget(wrapTasks(client));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 200));
+    await _expandBoard(tester);
     expect(find.text('一键验收 (2)'), findsOneWidget);
     await tester.tap(find.text('验收通过').first);
     await tester.pump();
@@ -1522,6 +1534,7 @@ void main() {
     await tester.pumpWidget(wrapTasks(client));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 200));
+    await _expandBoard(tester);
     expect(find.text('一键验收 (1)'), findsOneWidget);
     await tester.tap(find.text('验收通过'));
     await tester.pump();

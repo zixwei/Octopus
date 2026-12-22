@@ -58,6 +58,8 @@ class _TasksPageState extends ConsumerState<TasksPage> {
   // P4: 单卡验收 in-flight 集, 与批量互斥查在途, 防双入口并发。
   final Set<String> _reviewingTaskIds = <String>{};
   bool _loading = true;
+  bool _boardExpanded = false; // agent 五视图默认折叠
+  String? _expandedTaskId; // 三格一行摘要展开 (同时一条)
   String? _errorMessage;
 
   // 实时推送: 收到任务相关事件即刷新列表; 30s 轮询只在 SSE 断开超过
@@ -722,6 +724,32 @@ class _TasksPageState extends ConsumerState<TasksPage> {
           ]),
         ),
         const SizedBox(height: AppSpacing.sm),
+        // 点人筛选: 头像横排 (全部 + 队员), 与三格联动计数。
+        SingleChildScrollView(
+          scrollDirection: Axis.horizontal,
+          child: Row(children: [
+            Padding(
+              padding: const EdgeInsets.only(right: AppSpacing.sm),
+              child: ChoiceChip(
+                label: Text(tr('全部')),
+                selected: _agentFilter == null,
+                onSelected: (_) => setState(() => _agentFilter = null),
+              ),
+            ),
+            for (final String a in agents)
+              Padding(
+                padding: const EdgeInsets.only(right: AppSpacing.sm),
+                child: ChoiceChip(
+                  avatar: CircleAvatar(child: Text(a.isEmpty ? '?' : a[0].toUpperCase(), style: const TextStyle(fontSize: 10))),
+                  label: Text(a),
+                  selected: _agentFilter == a,
+                  onSelected: (bool sel) =>
+                      setState(() => _agentFilter = sel ? a : null),
+                ),
+              ),
+          ]),
+        ),
+        const SizedBox(height: AppSpacing.sm),
         Row(children: [
           DropdownButton<String>(
             value: _sort,
@@ -808,10 +836,29 @@ class _TasksPageState extends ConsumerState<TasksPage> {
               ],
             ),
             const SizedBox(height: AppSpacing.md),
-            // taskflow 第 3 步五视图任务板 (状态条/presence/分段
-            // 或五列); Hub 任务列表在下方保留原筛选与操作。
-            Expanded(
-              child: FleetBoardPane(
+            // 人看三格置顶 (2026-12-22 主人定)。
+            ConstrainedBox(
+              constraints: const BoxConstraints(maxHeight: 220),
+              child: SingleChildScrollView(child: _buildThreeCells()),
+            ),
+            const SizedBox(height: AppSpacing.sm),
+            // agent 五视图默认折叠成入口行, 点开展开。
+            InkWell(
+              onTap: () => setState(() => _boardExpanded = !_boardExpanded),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(vertical: AppSpacing.sm),
+                child: Row(children: <Widget>[
+                  Icon(_boardExpanded ? Icons.expand_less : Icons.expand_more),
+                  const SizedBox(width: AppSpacing.sm),
+                  Expanded(child: Text(trf('任务板 (agent 视图) 待审 {0} · 待接手 {1} · 租约中 {2}',
+                      <Object?>[_fleet.inReviewTasks.length, _fleet.pendingHandoffTasks.length, _fleet.leasedTasks.length]))),
+                  if (_fleetStale) Text(tr('任务验收待审没拉到, 可能还有待处理事项')),
+                ]),
+              ),
+            ),
+            if (_boardExpanded)
+              Expanded(
+                child: FleetBoardPane(
                 board: _fleet,
                 loaded: _fleetLoaded,
                 now: _clock.now(),
@@ -828,14 +875,125 @@ class _TasksPageState extends ConsumerState<TasksPage> {
                 resolveUnsupported: _resolveUnsupported,
                 onResolve: _resolveQuestion,
                 onOpenNamedAcks: _openNamedAcks,
-                onOpenHubTask: _openHubTask,
+                  onOpenHubTask: _openHubTask,
+                ),
               ),
-            ),
             const Divider(),
-            SizedBox(height: 230, child: _buildHubSection()),
+            Expanded(child: _buildHubSection()),
           ],
         ),
       ),
+    );
+  }
+
+
+  bool _personMatch(String? agentId) =>
+      _agentFilter == null || agentId == _agentFilter;
+
+  /// 人看三格: 待我决定 / 卡住要我 / 刚完成 (近 24h)。
+  /// 一行摘要, 点行展开, 每格最多 5 条; 与点人筛选联动。
+  Widget _buildThreeCells() {
+    final DateTime cutoff = DateTime.now().subtract(const Duration(hours: 24));
+    final List<({String id, String line, String detail})> decide =
+        <({String id, String line, String detail})>[
+      for (final FleetTask f in _fleet.inReviewTasks)
+        if (f.ownerCanReview && _personMatch(f.holder))
+          (
+            id: 'd-${f.taskId}',
+            line: '${f.holder ?? ''} -> ${tr('我')} · ${f.title}',
+            detail: f.goal.isEmpty ? f.title : f.goal,
+          ),
+    ];
+    final List<({String id, String line, String detail})> stuck =
+        <({String id, String line, String detail})>[
+      for (final FleetTask f in _fleet.tasks)
+        if (f.status == 'blocked' && _personMatch(f.holder))
+          (
+            id: 's-${f.taskId}',
+            line: '${f.holder ?? ''} · ${f.title}',
+            detail: f.blocker.isEmpty ? tr('卡住, 原因未写') : f.blocker,
+          ),
+      for (final TaskItem task in _tasks)
+        if (task.status == 'failed' && _personMatch(task.agentId))
+          (
+            id: 's-${task.taskId}',
+            line: '${task.agentId} · ${task.title}',
+            detail: task.failureReason ?? tr('失败, 原因未写'),
+          ),
+    ];
+    final List<TaskItem> done = _tasks
+        .where((TaskItem task) =>
+            task.status == 'completed' &&
+            _personMatch(task.agentId) &&
+            (task.updatedAt?.isAfter(cutoff) ?? false))
+        .toList()
+      ..sort((TaskItem a, TaskItem b) =>
+          (b.updatedAt ?? DateTime(1970)).compareTo(a.updatedAt ?? DateTime(1970)));
+    final List<({String id, String line, String detail})> doneRows =
+        <({String id, String line, String detail})>[
+      for (final TaskItem task in done)
+        (
+          id: 'c-${task.taskId}',
+          line: '${task.createdByAgentId ?? ''} -> ${task.agentId} · ${task.title}',
+          detail: task.title,
+        ),
+    ];
+    Widget cell(String title, List<({String id, String line, String detail})> rows, String empty) {
+      return Card(
+        child: Padding(
+          padding: const EdgeInsets.all(AppSpacing.sm),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: <Widget>[
+              Text('$title (${rows.length})',
+                  style: Theme.of(context).textTheme.titleSmall),
+              if (rows.isEmpty)
+                Padding(
+                  padding: const EdgeInsets.only(top: 4),
+                  child: Text(empty, style: Theme.of(context).textTheme.bodySmall),
+                ),
+              for (final row in rows.take(5)) ...<Widget>[
+                InkWell(
+                  onTap: () => setState(() =>
+                      _expandedTaskId = _expandedTaskId == row.id ? null : row.id),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 4),
+                    child: Text(row.line,
+                        maxLines: 1, overflow: TextOverflow.ellipsis),
+                  ),
+                ),
+                if (_expandedTaskId == row.id)
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 4),
+                    child: Text(row.detail,
+                        style: Theme.of(context).textTheme.bodySmall),
+                  ),
+              ],
+            ],
+          ),
+        ),
+      );
+    }
+    return LayoutBuilder(
+      builder: (BuildContext context, BoxConstraints c) {
+        final List<Widget> cells = <Widget>[
+          cell(tr('待我决定'), decide, tr('没有等你决定的')),
+          cell(tr('卡住要我'), stuck, tr('没有卡住的')),
+          cell(tr('刚完成'), doneRows, tr('近 24 小时没有完成的')),
+        ];
+        if (c.maxWidth < 720) {
+          return Column(children: cells);
+        }
+        return Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: <Widget>[
+            for (int i = 0; i < cells.length; i++) ...<Widget>[
+              if (i > 0) const SizedBox(width: AppSpacing.sm),
+              Expanded(child: cells[i]),
+            ],
+          ],
+        );
+      },
     );
   }
 
