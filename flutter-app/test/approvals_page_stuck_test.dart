@@ -1206,11 +1206,14 @@ void main() {
         <String, dynamic>{'status': 'in_review'}
       ]
     });
-    bad(<String, dynamic>{
-      'tasks': <dynamic>[
-        <String, dynamic>{'task_id': 'a'}
-      ]
-    });
+    // B7 v3: status 缺失归一未知小节, 不整板抛。
+    expect(
+        FleetBoard.fromJson(<String, dynamic>{
+          'tasks': <dynamic>[
+            <String, dynamic>{'task_id': 'a'}
+          ]
+        }).tasks.single.status,
+        '');
     bad(<String, dynamic>{
       'tasks': <dynamic>[
         <String, dynamic>{'task_id': 1, 'status': 'in_review'}
@@ -1221,17 +1224,26 @@ void main() {
         <String, dynamic>{'task_id': '', 'status': 'in_review'}
       ]
     });
-    bad(<String, dynamic>{'tasks': <dynamic>[], 'in_review': 'a'});
-    bad(<String, dynamic>{
-      'tasks': <dynamic>[],
-      'in_review': <dynamic>[1]
-    });
-    bad(<String, dynamic>{
-      'tasks': <dynamic>[
-        <String, dynamic>{'task_id': 'a', 'status': 'done'}
-      ],
-      'in_review': <dynamic>['b']
-    });
+    // B7 v3: in_review 坏形状派生兜底加 stale 点, 不整板抛。
+    expect(
+        FleetBoard.fromJson(
+                <String, dynamic>{'tasks': <dynamic>[], 'in_review': 'a'})
+            .fieldState('in_review'),
+        FleetFieldState.bad);
+    expect(
+        FleetBoard.fromJson(<String, dynamic>{
+          'tasks': <dynamic>[],
+          'in_review': <dynamic>[1]
+        }).inReview,
+        isEmpty);
+    expect(
+        FleetBoard.fromJson(<String, dynamic>{
+          'tasks': <dynamic>[
+            <String, dynamic>{'task_id': 'a', 'status': 'done'}
+          ],
+          'in_review': <dynamic>['b']
+        }).inReview,
+        isEmpty);
     final FleetBoard ok = FleetBoard.fromJson(<String, dynamic>{
       'tasks': <dynamic>[
         <String, dynamic>{'task_id': 'a', 'status': 'in_review'}

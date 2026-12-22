@@ -408,6 +408,9 @@ def test_http_routes(na):
     assert r.status_code == 200
     body = r.json()
     assert body["named_acks_open"] == 0
+    # taskflow step 3 B6 v3: server_time anchor present, ISO parseable
+    from datetime import datetime
+    assert datetime.fromisoformat(body["server_time"]) is not None
     assert [e["agent_id"] for e in body["presence"]["core"]] == list(AGENTS[:6])
     r = c.get("/fleet/named-acks?named_for=guse",
               headers={"X-API-Key": "key-wuse"})

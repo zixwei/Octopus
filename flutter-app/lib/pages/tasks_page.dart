@@ -159,12 +159,14 @@ class _TasksPageState extends ConsumerState<TasksPage> {
 
   /// 任务板单独拉: 失败保留旧数据并标 stale (界面提示没拉到),
   /// 不挡任务列表 (Hub 未升级 404 时为空板, 不标 stale)。
-  Future<void> _loadFleet() async {
+  /// 返回本代是否真的应用了新板 (B-1: 决议 verdict 只许判
+  /// 新鲜板, 刷新失败/被新代次取代都算不新鲜)。
+  Future<bool> _loadFleet() async {
     final int generation = ++_fleetGeneration;
     try {
       final FleetBoard board =
           await ref.read(apiClientProvider).getFleetBoard();
-      if (!mounted || generation != _fleetGeneration) return;
+      if (!mounted || generation != _fleetGeneration) return false;
       // B7 单字段坏形状保留上次好数据; B6 新 board 重锚时钟。
       final merged = mergeFleetBoard(_fleetLoaded ? _fleet : null, board);
       _clock.anchor(board.serverTime);
@@ -175,9 +177,11 @@ class _TasksPageState extends ConsumerState<TasksPage> {
         _fleetStale = false;
         _fleetLoaded = true;
       });
+      return true;
     } catch (_) {
-      if (!mounted || generation != _fleetGeneration) return;
+      if (!mounted || generation != _fleetGeneration) return false;
       setState(() => _fleetStale = true);
+      return false;
     }
   }
 
@@ -404,13 +408,44 @@ class _TasksPageState extends ConsumerState<TasksPage> {
           .resolveFleetQuestion(question.questionId, option);
       await _loadFleet();
     } on ApiException catch (e) {
-      if (e.statusCode == 404) {
-        if (mounted) setState(() => _resolveUnsupported = true);
-      } else if (e.message.contains('already resolved')) {
-        await _loadFleet();
+      // B4 v3: 状态码加刷新判别, 不解析英文 detail。
+      if (e.statusCode == 409 || e.statusCode == 404) {
+        final bool fresh = await _loadFleet();
+        if (!mounted) return;
+        final FleetResolveVerdict verdict = fleetResolveVerdict(
+          statusCode: e.statusCode,
+          refreshed: _fleet,
+          questionId: question.questionId,
+          refreshFresh: fresh,
+          questionsRetained: _fleetRetainedFields.contains('questions'),
+        );
+        switch (verdict) {
+          case FleetResolveVerdict.unsupported:
+            setState(() => _resolveUnsupported = true);
+          case FleetResolveVerdict.rejectedRetry:
+            ScaffoldMessenger.of(context).showSnackBar(
+              SnackBar(content: Text(tr('提交被拒, 请刷新后重试'))),
+            );
+          case FleetResolveVerdict.gone:
+            ScaffoldMessenger.of(context).showSnackBar(
+              SnackBar(content: Text(tr('该决议已不存在'))),
+            );
+          case FleetResolveVerdict.failedRetry:
+            // B-1: 刷新不新鲜不断言决议状态, 保留入口可重试。
+            ScaffoldMessenger.of(context).showSnackBar(
+              SnackBar(content: Text(tr('决议提交失败, 请刷新后重试'))),
+            );
+          case FleetResolveVerdict.resolvedShown:
+          case FleetResolveVerdict.identityError:
+            break;
+        }
       } else if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text(trf('决议提交失败: {0}', <Object?>[e.message]))),
+          SnackBar(
+            content: Text(e.statusCode == 401 || e.statusCode == 403
+                ? tr('决议提交失败: 身份异常')
+                : trf('决议提交失败: {0}', <Object?>[e.message])),
+          ),
         );
       }
     } catch (e) {

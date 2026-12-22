@@ -764,6 +764,9 @@ def board_view(tenant_id):
         row = approvals_service.approval_for_card(tenant_id, c.id)
         approval_ids[c.id] = row["approval_id"] if row else None
     return {
+        # taskflow step 3 B6 v3: server clock anchor, same `now`
+        # heartbeat_view lease_expired is judged against.
+        "server_time": _iso(now),
         "tasks": [task_view(t, links) for t in tasks],
         "heartbeats": [heartbeat_view(h, now)
                        for h in sorted(board.status_table.values(), key=lambda x: x.role)],

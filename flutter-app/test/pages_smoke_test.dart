@@ -1422,7 +1422,8 @@ void main() {
     expect(find.text('迁移表'), findsOneWidget);
     expect(find.textContaining('尝试: T-043#1'), findsOneWidget);
     expect(find.textContaining('租约剩'), findsOneWidget);
-    expect(find.text('待接手 1'), findsOneWidget);
+    // fake board 无 pending_handoff 字段: 派生兜底加 stale 点 (B-2)。
+    expect(find.text('待接手 1•'), findsOneWidget);
     expect(find.text('交接卡'), findsOneWidget);
     expect(find.textContaining('-> wuse'), findsOneWidget);
     // fake board 无 claimable 字段: 待领徽标显 ? 不显 0 (B7)。
