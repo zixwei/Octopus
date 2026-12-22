@@ -404,13 +404,38 @@ class _TasksPageState extends ConsumerState<TasksPage> {
           .resolveFleetQuestion(question.questionId, option);
       await _loadFleet();
     } on ApiException catch (e) {
-      if (e.statusCode == 404) {
-        if (mounted) setState(() => _resolveUnsupported = true);
-      } else if (e.message.contains('already resolved')) {
+      // B4 v3: 状态码加刷新判别, 不解析英文 detail。
+      if (e.statusCode == 409 || e.statusCode == 404) {
         await _loadFleet();
+        if (!mounted) return;
+        final FleetResolveVerdict verdict = fleetResolveVerdict(
+          statusCode: e.statusCode,
+          refreshed: _fleet,
+          questionId: question.questionId,
+        );
+        switch (verdict) {
+          case FleetResolveVerdict.unsupported:
+            setState(() => _resolveUnsupported = true);
+          case FleetResolveVerdict.rejectedRetry:
+            ScaffoldMessenger.of(context).showSnackBar(
+              SnackBar(content: Text(tr('提交被拒, 请刷新后重试'))),
+            );
+          case FleetResolveVerdict.gone:
+            ScaffoldMessenger.of(context).showSnackBar(
+              SnackBar(content: Text(tr('该决议已不存在'))),
+            );
+          case FleetResolveVerdict.resolvedShown:
+          case FleetResolveVerdict.failedRetry:
+          case FleetResolveVerdict.identityError:
+            break;
+        }
       } else if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text(trf('决议提交失败: {0}', <Object?>[e.message]))),
+          SnackBar(
+            content: Text(e.statusCode == 401 || e.statusCode == 403
+                ? tr('决议提交失败: 身份异常')
+                : trf('决议提交失败: {0}', <Object?>[e.message])),
+          ),
         );
       }
     } catch (e) {

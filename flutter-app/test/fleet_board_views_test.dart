@@ -129,15 +129,13 @@ void main() {
       expect(v.accountedCards, board.tasks.length);
     });
 
-    test('status 缺失/非字符串是 tasks 坏形状整板抛 bad_format', () {
-      expect(
-        () => FleetBoard.fromJson(<String, dynamic>{
-          'tasks': <dynamic>[
-            <String, dynamic>{'task_id': 'a'},
-          ],
-        }),
-        throwsA(isA<ApiException>()),
-      );
+    test('B7 v3 status 缺失/非字符串归一未知小节, tasks 非数组整板抛', () {
+      final FleetBoard board = FleetBoard.fromJson(<String, dynamic>{
+        'tasks': <dynamic>[
+          <String, dynamic>{'task_id': 'a'},
+        ],
+      });
+      expect(FleetBoardViews.of(board).unknownStatus.single.taskId, 'a');
       expect(
         () => FleetBoard.fromJson(<String, dynamic>{'tasks': 'nope'}),
         throwsA(isA<ApiException>()),
@@ -743,6 +741,147 @@ void main() {
           .pumpWidget(wrapPane(board, initialView: FleetBoardView.inProgress));
       await tester.pumpAndSettle();
       expect(find.byType(FleetTaskCard).evaluate().length, lessThan(50));
+    });
+  });
+
+  group('v3 B2/B4/B6/B7', () {
+    test('B2 frozen in claimable downshifts, order and badge conserved', () {
+      final FleetBoard board = FleetBoard.fromJson(boardJson(
+        tasks: <Map<String, dynamic>>[
+          taskJson('T-a', 'open'),
+          taskJson('T-f', 'open',
+              extra: <String, dynamic>{'claim_frozen': true}),
+          taskJson('T-b', 'open'),
+        ],
+        claimable: <String>['T-a', 'T-f', 'T-b'],
+      ));
+      final FleetBoardViews v = FleetBoardViews.of(board);
+      expect(v.claimableTasks.map((FleetTask t) => t.taskId),
+          <String>['T-a', 'T-b']);
+      expect(v.unclaimable.single.reason, UnclaimableReason.frozen);
+      expect(v.claimableBadge, 3);
+      expect(v.accountedCards, 3);
+    });
+
+    test('B2 blocking release downshifts, done blocker restores', () {
+      Map<String, dynamic> mk(String blockerStatus) => boardJson(
+            tasks: <Map<String, dynamic>>[
+              taskJson('T-lo', 'open',
+                  extra: <String, dynamic>{'priority': 1}),
+              taskJson('T-hi', blockerStatus, extra: <String, dynamic>{
+                'priority': 5,
+                'blocking_release': true,
+              }),
+            ],
+            claimable: <String>['T-lo'],
+          );
+      FleetBoardViews v =
+          FleetBoardViews.of(FleetBoard.fromJson(mk('in_progress')));
+      expect(v.claimableTasks, isEmpty);
+      expect(v.unclaimable.single.reason,
+          UnclaimableReason.blockingRelease);
+      expect(v.unclaimable.single.blockingId, 'T-hi');
+      v = FleetBoardViews.of(FleetBoard.fromJson(mk('done')));
+      expect(v.claimableTasks.single.taskId, 'T-lo');
+    });
+
+    test('B4 reversible non-strict-true fail-closed', () {
+      for (final Object? raw in <Object?>[null, 'true', 1, false]) {
+        final Map<String, dynamic> q = questionJson();
+        if (raw == null) {
+          q.remove('reversible');
+        } else {
+          q['reversible'] = raw;
+        }
+        expect(FleetQuestion.fromJson(q).reversible, isFalse,
+            reason: '$raw');
+      }
+      expect(FleetQuestion.fromJson(questionJson()).reversible, isTrue);
+    });
+
+    test('B4 verdict 409/404 refresh discrimination', () {
+      FleetBoard withQ(Object? resolution) =>
+          FleetBoard.fromJson(boardJson(questions: <Map<String, dynamic>>[
+            questionJson(resolution: resolution),
+          ]));
+      expect(
+          fleetResolveVerdict(
+              statusCode: 409, refreshed: withQ('a'), questionId: 'Q1'),
+          FleetResolveVerdict.resolvedShown);
+      expect(
+          fleetResolveVerdict(
+              statusCode: 409, refreshed: withQ(null), questionId: 'Q1'),
+          FleetResolveVerdict.rejectedRetry);
+      expect(
+          fleetResolveVerdict(
+              statusCode: 404, refreshed: withQ(null), questionId: 'Q1'),
+          FleetResolveVerdict.unsupported);
+      expect(
+          fleetResolveVerdict(
+              statusCode: 404,
+              refreshed: FleetBoard.fromJson(boardJson()),
+              questionId: 'Q1'),
+          FleetResolveVerdict.gone);
+      expect(
+          fleetResolveVerdict(
+              statusCode: 403, refreshed: withQ(null), questionId: 'Q1'),
+          FleetResolveVerdict.identityError);
+    });
+
+    test('B6 heartbeat double-key match, attempt mismatch no match', () {
+      final FleetBoard board = FleetBoard.fromJson(boardJson(
+        tasks: <Map<String, dynamic>>[
+          taskJson('T-1', 'in_progress', extra: <String, dynamic>{
+            'holder': 'wuse',
+            'current_attempt': 'T-1#2',
+            'lease_expires': '2026-12-22T11:00:00Z',
+          }),
+        ],
+        heartbeats: <Map<String, dynamic>>[
+          <String, dynamic>{
+            'role': 'wuse',
+            'attempt_id': 'T-1#1',
+            'at': '2026-12-22T11:59:00Z',
+            'lease_expired': true,
+            'line': 'old',
+          },
+        ],
+      ));
+      final FleetTask task = board.tasks.single;
+      expect(fleetHeartbeatFor(board, task), isNull);
+      final FleetLeaseView lease = fleetLeaseView(task,
+          now: kNow, backendLeaseExpired: false, hasHeartbeat: false);
+      expect(lease.state, FleetLeaseState.dueNoHeartbeat);
+    });
+
+    test('B7 in_review missing derived, questions bad element dropped',
+        () {
+      final Map<String, dynamic> json = boardJson(
+        tasks: <Map<String, dynamic>>[taskJson('T-r', 'in_review')],
+      );
+      json.remove('in_review');
+      json['questions'] = <dynamic>[questionJson(), 'junk'];
+      json['claimable'] = <dynamic>['T-r', 42, 'T-ghost'];
+      final FleetBoard board = FleetBoard.fromJson(json);
+      expect(board.inReview, <String>['T-r']);
+      expect(board.fieldState('in_review'), FleetFieldState.bad);
+      expect(board.questions.length, 1);
+      expect(board.fieldState('questions'), FleetFieldState.bad);
+      expect(board.claimable, <String>['T-r']);
+      expect(board.fieldState('claimable'), FleetFieldState.bad);
+    });
+
+    test('B7 status non-string lands unknown section not whole stale',
+        () {
+      final Map<String, dynamic> json = boardJson(
+        tasks: <Map<String, dynamic>>[
+          <String, dynamic>{'task_id': 'T-x', 'title': 'x', 'status': 7},
+        ],
+      );
+      final FleetBoardViews v =
+          FleetBoardViews.of(FleetBoard.fromJson(json));
+      expect(v.unknownStatus.single.taskId, 'T-x');
+      expect(v.accountedCards, 1);
     });
   });
 }

@@ -38,11 +38,17 @@ const Set<String> kFleetKnownStatuses = <String>{
 };
 
 /// 暂不可领原因 (B2 三档, 只从 task_view 现有字段推导)。
-enum UnclaimableReason { waitingQuestion, waitingDependency, backendExcluded }
+enum UnclaimableReason {
+  frozen,
+  blockingRelease,
+  waitingQuestion,
+  waitingDependency,
+  backendExcluded,
+}
 
 class UnclaimableCard {
   const UnclaimableCard(this.task, this.reason,
-      [this.dependencyId, this.dependencyKnown = true]);
+      [this.dependencyId, this.dependencyKnown = true, this.blockingId]);
   final FleetTask task;
   final UnclaimableReason reason;
 
@@ -50,6 +56,9 @@ class UnclaimableCard {
   /// 文案加「依赖未知」由 dependencyKnown 区分)。
   final String? dependencyId;
   final bool dependencyKnown;
+
+  /// blockingRelease 时堵版卡 id。
+  final String? blockingId;
 }
 
 /// 五视图推导结果。守恒 (B1): claimableView + inProgress +
@@ -117,11 +126,18 @@ class FleetBoardViews {
     // claimable 条目不渲染成卡 (后端一致性问题不编造卡), 但
     // open 卡只要 id 在 claimable 集就不进下段 (以 claimable 为准)。
     final Set<String> seenClaimable = <String>{};
+    final Set<String> downshifted = <String>{};
     for (final String id in board.claimable) {
       // B-1: 重复 id 只出一张卡 (规范化层已去重, 此处防直构)。
       if (!seenClaimable.add(id)) continue;
       final FleetTask? t = byId[id];
-      if (t != null && t.status == 'open') claimableTasks.add(t);
+      if (t == null || t.status != 'open') continue;
+      // B2 v3: 冻结/堵版卡前端下移暂不可领, 可领段相对序不变。
+      if (t.claimFrozen || _blockerFor(t) != null) {
+        downshifted.add(id);
+      } else {
+        claimableTasks.add(t);
+      }
     }
     final Set<String> doneIds = <String>{
       for (final FleetTask t in board.tasks)
@@ -130,7 +146,8 @@ class FleetBoardViews {
     for (final FleetTask t in board.tasks) {
       switch (t.status) {
         case 'open':
-          if (!claimableIds.contains(t.taskId)) {
+          if (!claimableIds.contains(t.taskId) ||
+              downshifted.contains(t.taskId)) {
             unclaimable.add(_reasonFor(t, byId, doneIds));
           }
         case 'pending_handoff':
@@ -164,12 +181,40 @@ class FleetBoardViews {
     ownerQuestions.addAll(board.questions.where(isOwnerQuestion));
   }
 
+  /// B2 v3 堵版判定与后端 _release_blocker 同式: 另一卡
+  /// blocking_release 且 priority 更高且未 done/void; 多个取
+  /// priority 最高, 同 priority 取 id 最小。
+  FleetTask? _blockerFor(FleetTask t) {
+    FleetTask? best;
+    for (final FleetTask o in board.tasks) {
+      if (o.taskId == t.taskId || !o.blockingRelease) continue;
+      if (o.priority <= t.priority) continue;
+      if (o.status == 'done' || o.status == 'void') continue;
+      if (best == null ||
+          o.priority > best.priority ||
+          (o.priority == best.priority &&
+              o.taskId.compareTo(best.taskId) < 0)) {
+        best = o;
+      }
+    }
+    return best;
+  }
+
   UnclaimableCard _reasonFor(
     FleetTask t,
     Map<String, FleetTask> byId,
     Set<String> doneIds,
   ) {
-    // 优先级写死 (B2): 等决议 Q > 等依赖 > 后端未列入。
+    // 优先级写死 (B2 v3): 冻结 > 堵版 > 等决议 Q > 等依赖 >
+    // 后端未列入。
+    if (t.claimFrozen) {
+      return UnclaimableCard(t, UnclaimableReason.frozen);
+    }
+    final FleetTask? blocker = _blockerFor(t);
+    if (blocker != null) {
+      return UnclaimableCard(
+          t, UnclaimableReason.blockingRelease, null, true, blocker.taskId);
+    }
     if (t.unresolved.isNotEmpty) {
       return UnclaimableCard(t, UnclaimableReason.waitingQuestion);
     }
@@ -262,7 +307,34 @@ class FleetServerClock {
 /// 租约呈现判定 (B6): 过期红标双条件 (校准 now >= lease_expires
 /// 且后端 heartbeat lease_expired), 只有本地算到期标黄等确认;
 /// 恰到期显已到期不显 0/负数; 无到期时间不倒计时。
-enum FleetLeaseState { none, remaining, dueAwaitingBackend, expired }
+enum FleetLeaseState {
+  none,
+  remaining,
+  dueAwaitingBackend,
+  dueNoHeartbeat,
+  expired,
+}
+
+/// B6 v3 心跳匹配键写死: holder + current_attempt 与 heartbeat
+/// role + attempt_id 双键相等; attempt_id 空不匹配任何卡;
+/// 同键多行取 at 最新。
+FleetHeartbeat? fleetHeartbeatFor(FleetBoard board, FleetTask task) {
+  final String? holder = task.holder;
+  final String? attempt = task.currentAttempt;
+  if (holder == null || holder.isEmpty || attempt == null ||
+      attempt.isEmpty) {
+    return null;
+  }
+  FleetHeartbeat? best;
+  for (final FleetHeartbeat h in board.heartbeats) {
+    if (h.role != holder || h.attemptId != attempt) continue;
+    if (best == null ||
+        (h.at != null && (best.at == null || h.at!.isAfter(best.at!)))) {
+      best = h;
+    }
+  }
+  return best;
+}
 
 class FleetLeaseView {
   const FleetLeaseView(this.state, this.text);
@@ -274,6 +346,7 @@ FleetLeaseView fleetLeaseView(
   FleetTask task, {
   required DateTime now,
   required bool backendLeaseExpired,
+  bool hasHeartbeat = true,
 }) {
   final DateTime? expires = task.leaseExpires;
   if (expires == null) {
@@ -287,8 +360,17 @@ FleetLeaseView fleetLeaseView(
         : trf('租约剩 {0} 小时 {1} 分', <Object?>[minutes ~/ 60, minutes % 60]);
     return FleetLeaseView(FleetLeaseState.remaining, text);
   }
-  if (backendLeaseExpired) {
+  if (backendLeaseExpired ||
+      (!hasHeartbeat &&
+          (task.holder == null || task.holder!.isEmpty))) {
     return FleetLeaseView(FleetLeaseState.expired, tr('租约已过期'));
+  }
+  if (!hasHeartbeat) {
+    // B6 v3 无心跳行且 holder 非空: 黄标不红, 后端未确认不误报。
+    return FleetLeaseView(
+      FleetLeaseState.dueNoHeartbeat,
+      tr('租约到期, 无心跳记录'),
+    );
   }
   return FleetLeaseView(
     FleetLeaseState.dueAwaitingBackend,
@@ -370,4 +452,41 @@ String fleetWaitingText(DateTime since, DateTime now) {
     stale.add('presence');
   }
   return (board: board, staleFields: stale, retainedFields: retained);
+}
+
+/// B4 v3 决议错误判别 (状态码加刷新判别, 不解析英文 detail):
+/// 409/404 先刷新 board 再判 Q 状态; 其余保留未决可重试。
+enum FleetResolveVerdict {
+  resolvedShown,
+  rejectedRetry,
+  gone,
+  unsupported,
+  failedRetry,
+  identityError,
+}
+
+FleetResolveVerdict fleetResolveVerdict({
+  required int? statusCode,
+  required FleetBoard refreshed,
+  required String questionId,
+}) {
+  if (statusCode == 401 || statusCode == 403) {
+    return FleetResolveVerdict.identityError;
+  }
+  if (statusCode != 409 && statusCode != 404) {
+    return FleetResolveVerdict.failedRetry;
+  }
+  FleetQuestion? q;
+  for (final FleetQuestion e in refreshed.questions) {
+    if (e.questionId == questionId) q = e;
+  }
+  if (q == null) return FleetResolveVerdict.gone;
+  final Object? resolution = q.resolutionRaw;
+  final bool resolved =
+      resolution != null &&
+      !(resolution is String && resolution.trim().isEmpty);
+  if (resolved) return FleetResolveVerdict.resolvedShown;
+  return statusCode == 404
+      ? FleetResolveVerdict.unsupported
+      : FleetResolveVerdict.rejectedRetry;
 }

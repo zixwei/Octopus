@@ -457,6 +457,9 @@ class _FleetBoardPaneState extends State<FleetBoardPane> {
         }
         for (final UnclaimableCard c in views.unclaimable) {
           final String mark = switch (c.reason) {
+            UnclaimableReason.frozen => tr('暂不可领: 领取冻结'),
+            UnclaimableReason.blockingRelease =>
+              trf('暂不可领: 堵版, 等 {0}', <Object?>[c.blockingId]),
             UnclaimableReason.waitingQuestion => tr('暂不可领: 等决议 Q'),
             UnclaimableReason.waitingDependency => c.dependencyKnown
                 ? trf('暂不可领: 等依赖 {0}', <Object?>[c.dependencyId])
@@ -574,16 +577,17 @@ class FleetTaskCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final ThemeData theme = Theme.of(context);
-    final FleetHeartbeat? hb =
-        task.holder == null ? null : board.heartbeatFor(task.holder!);
+    final FleetHeartbeat? hb = fleetHeartbeatFor(board, task);
     final FleetLeaseView lease = fleetLeaseView(
       task,
       now: now,
       backendLeaseExpired: hb?.leaseExpired ?? false,
+      hasHeartbeat: hb != null,
     );
     final Color? leaseColor = switch (lease.state) {
       FleetLeaseState.expired => theme.colorScheme.error,
       FleetLeaseState.dueAwaitingBackend => Colors.amber.shade800,
+      FleetLeaseState.dueNoHeartbeat => Colors.amber.shade800,
       _ => null,
     };
     final String? category = fleetCategoryLabel(task.category);
@@ -645,7 +649,9 @@ class FleetTaskCard extends StatelessWidget {
                       ? trf('心跳: {0} (超时未报)', <Object?>[hb.line])
                       : trf('心跳: {0}', <Object?>[hb.line]),
                   style: theme.textTheme.bodySmall,
-                ),
+                )
+              else if (task.holder != null && task.holder!.isNotEmpty)
+                Text(tr('无心跳记录'), style: theme.textTheme.bodySmall),
               if (task.status == 'pending_handoff') ...<Widget>[
                 Text(
                   trf('交接: {0} -> {1}', <Object?>[

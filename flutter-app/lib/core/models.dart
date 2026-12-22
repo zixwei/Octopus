@@ -2637,6 +2637,8 @@ class FleetTask {
     this.ackStage = 0,
     this.reassignedFrom = const <String>[],
     this.claimFrozen = false,
+    this.priority = 0,
+    this.blockingRelease = false,
     this.conclusionHead,
     this.conclusionVerdict,
     this.conclusionStale = false,
@@ -2687,6 +2689,11 @@ class FleetTask {
   final int ackStage;
   final List<String> reassignedFrom;
   final bool claimFrozen;
+
+  /// B2 v3 堵版判定字段: priority 坏形状归一 0, blocking_release
+  /// 非严格 true 归一 false, 不误判堵版。
+  final int priority;
+  final bool blockingRelease;
   final String? conclusionHead;
   final String? conclusionVerdict;
   final bool conclusionStale;
@@ -2745,7 +2752,12 @@ class FleetTask {
       handoffFrom: readString(json, 'handoff_from'),
       ackStage: readInt(json, 'ack_stage') ?? 0,
       reassignedFrom: strList(json['reassigned_from']),
-      claimFrozen: readBool(json, 'claim_frozen') ?? false,
+      claimFrozen: json['claim_frozen'] == true,
+      priority: json['priority'] is num &&
+              (json['priority'] as num).isFinite
+          ? (json['priority'] as num).toInt()
+          : 0,
+      blockingRelease: json['blocking_release'] == true,
       conclusionHead: readString(conclusion, 'head'),
       conclusionVerdict: readString(conclusion, 'verdict'),
       conclusionStale: readBool(conclusion, 'stale') ?? false,
@@ -2800,7 +2812,7 @@ class FleetQuestion {
     this.options = const <String, String>{},
     this.recommendation,
     this.resolverRaw,
-    this.reversible = true,
+    this.reversible = false,
     this.defaultOption,
     this.defaultAt,
     this.resolutionRaw,
@@ -2843,7 +2855,8 @@ class FleetQuestion {
       options: options,
       recommendation: readString(json, 'recommendation'),
       resolverRaw: json['resolver'],
-      reversible: readBool(json, 'reversible') ?? true,
+      // B4 v3 fail-closed: only strict true skips confirmation.
+      reversible: json['reversible'] == true,
       defaultOption: readString(json, 'default_option'),
       defaultAt: _parseDateTime(json['default_at']),
       resolutionRaw: json['resolution'],
@@ -3064,41 +3077,67 @@ class FleetBoard {
       final Object? taskId = row['task_id'];
       final Object? status = row['status'];
       if (taskId is! String || taskId.isEmpty) throw badFormat();
-      // status 缺失/非字符串/空 = tasks 坏形状整板 stale (既有
-      // B-P1-R2 口径); 未知字符串 status 不丢卡, 落进行中未知
-      // 状态小节 (B1)。
-      if (status is! String || status.isEmpty) throw badFormat();
-      tasks.add(FleetTask.fromJson(asJsonMap(row)));
+      // B7 v3: 单卡 status 坏形状归一未知状态小节不整板 stale;
+      // task_id 是身份字段, 坏形状仍整板 stale 不编造卡。
+      final Map<String, dynamic> card = asJsonMap(row);
+      if (status is! String) card['status'] = '';
+      tasks.add(FleetTask.fromJson(card));
     }
     final Set<String> taskIds = tasks.map((FleetTask t) => t.taskId).toSet();
-    List<String> idList(String key) {
-      if (!json.containsKey(key)) return const <String>[];
+    final Map<String, FleetFieldState> states =
+        <String, FleetFieldState>{};
+
+    // B7 v3: in_review/pending_handoff 缺失或坏形状由 tasks
+    // status 派生兜底加 stale 点, 不标未知不整板 stale; 字段
+    // 正常以字段为准, 与派生不一致以字段为准加 stale 点。
+    List<String> idList(String key, String status) {
+      final List<String> derived = <String>[
+        for (final FleetTask t in tasks)
+          if (t.status == status) t.taskId,
+      ];
       final Object? raw = json[key];
-      if (raw is! List) throw badFormat();
+      if (raw == null) {
+        states[key] = FleetFieldState.bad;
+        return derived;
+      }
+      if (raw is! List) {
+        states[key] = FleetFieldState.bad;
+        return derived;
+      }
       final List<String> out = <String>[];
+      bool dropped = false;
       for (final Object? e in raw) {
-        if (e is! String || !taskIds.contains(e)) throw badFormat();
-        out.add(e);
+        if (e is String && taskIds.contains(e)) {
+          out.add(e);
+        } else {
+          dropped = true;
+        }
+      }
+      if (dropped || out.toSet().length != derived.toSet().length ||
+          !out.toSet().containsAll(derived)) {
+        states[key] = FleetFieldState.bad;
       }
       return out;
     }
-
-    final Map<String, FleetFieldState> states =
-        <String, FleetFieldState>{};
 
     // claimable: 缺失 missing / 非数组或元素非字符串 bad (单字段)。
     List<String> claimable = const <String>[];
     if (!json.containsKey('claimable')) {
       states['claimable'] = FleetFieldState.missing;
-    } else if (json['claimable'] is List &&
-        (json['claimable'] as List).every((Object? e) => e is String)) {
-      // B-1 规范化层去重保首见序: 重复 id 会让待领徽标大于
-      // open 总数, 破 B1 守恒。
+    } else if (json['claimable'] is List) {
+      // B-1 去重保首见序; B7 v3 元素非字符串/id 不在 tasks 集
+      // 丢弃加 stale 点, 其余照常。
       final Set<String> seen = <String>{};
-      claimable = <String>[
-        for (final String id in (json['claimable'] as List).cast<String>())
-          if (seen.add(id)) id,
-      ];
+      bool dropped = false;
+      claimable = <String>[];
+      for (final Object? e in json['claimable'] as List) {
+        if (e is String && taskIds.contains(e)) {
+          if (seen.add(e)) claimable.add(e);
+        } else {
+          dropped = true;
+        }
+      }
+      if (dropped) states['claimable'] = FleetFieldState.bad;
     } else {
       states['claimable'] = FleetFieldState.bad;
     }
@@ -3107,11 +3146,18 @@ class FleetBoard {
     List<FleetQuestion> questions = const <FleetQuestion>[];
     if (!json.containsKey('questions')) {
       states['questions'] = FleetFieldState.missing;
-    } else if (json['questions'] is List &&
-        (json['questions'] as List).every((Object? e) => e is Map)) {
-      questions = (json['questions'] as List)
-          .map((Object? e) => FleetQuestion.fromJson(asJsonMap(e)))
-          .toList();
+    } else if (json['questions'] is List) {
+      // B7 v3 元素非对象丢一留余加 stale 点。
+      bool dropped = false;
+      questions = <FleetQuestion>[];
+      for (final Object? e in json['questions'] as List) {
+        if (e is Map) {
+          questions.add(FleetQuestion.fromJson(asJsonMap(e)));
+        } else {
+          dropped = true;
+        }
+      }
+      if (dropped) states['questions'] = FleetFieldState.bad;
     } else {
       states['questions'] = FleetFieldState.bad;
     }
@@ -3147,32 +3193,49 @@ class FleetBoard {
       states['presence'] = FleetFieldState.missing;
     } else {
       final Object? rawPresence = json['presence'];
-      bool okList(Object? v) =>
-          v is List && v.every((Object? e) => e is Map);
       if (rawPresence is Map &&
-          okList(rawPresence['core']) &&
-          okList(rawPresence['others'])) {
-        presenceCore = (rawPresence['core'] as List)
-            .map((Object? e) => FleetPresenceEntry.fromJson(asJsonMap(e)))
-            .toList();
-        presenceOthers = (rawPresence['others'] as List)
-            .map((Object? e) => FleetPresenceEntry.fromJson(asJsonMap(e)))
-            .toList();
+          rawPresence['core'] is List &&
+          rawPresence['others'] is List) {
+        bool dropped = false;
+        List<FleetPresenceEntry> entries(Object? v) {
+          final List<FleetPresenceEntry> out = <FleetPresenceEntry>[];
+          for (final Object? e in v as List) {
+            if (e is Map) {
+              out.add(FleetPresenceEntry.fromJson(asJsonMap(e)));
+            } else {
+              dropped = true;
+            }
+          }
+          return out;
+        }
+        presenceCore = entries(rawPresence['core']);
+        presenceOthers = entries(rawPresence['others']);
+        if (dropped) states['presence'] = FleetFieldState.bad;
       } else {
         states['presence'] = FleetFieldState.bad;
       }
     }
 
+    // B7 v3: heartbeats/action_cards 缺失缺省空不 stale;
+    // 非数组单区 stale (bad), 元素非对象丢弃加 stale 点。
+    for (final String key in <String>['heartbeats', 'action_cards']) {
+      final Object? raw = json[key];
+      if (raw != null &&
+          (raw is! List || raw.any((Object? e) => e is! Map))) {
+        states[key] = FleetFieldState.bad;
+      }
+    }
     List<T> list<T>(String key, T Function(Map<String, dynamic>) f) =>
         asJsonList(json[key])
-            .map((dynamic e) => f(asJsonMap(e)))
+            .whereType<Map>()
+            .map((Map e) => f(asJsonMap(e)))
             .toList();
     return FleetBoard(
       tasks: tasks,
       heartbeats: list<FleetHeartbeat>('heartbeats', FleetHeartbeat.fromJson),
       actionCards: list<FleetActionCard>('action_cards', FleetActionCard.fromJson),
-      inReview: idList('in_review'),
-      pendingHandoff: idList('pending_handoff'),
+      inReview: idList('in_review', 'in_review'),
+      pendingHandoff: idList('pending_handoff', 'pending_handoff'),
       claimable: claimable,
       questions: questions,
       namedAcksOpen: namedOpen,
