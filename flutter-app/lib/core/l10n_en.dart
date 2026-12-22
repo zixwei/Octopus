@@ -2120,6 +2120,14 @@ const Map<String, String> kEnglishStrings = <String, String>{
   '{0}天{1}小时后重置': 'Resets in {0}d {1}h',
   '{0}小时{1}分后重置': 'Resets in {0}h {1}m',
   '{0}分后重置': 'Resets in {0}m',
+  '远程 Hub 配置读不到': 'Remote Hub config unreadable',
+  '更新后没能读到已保存的远程 Hub 配置, 已停在这里, 没有切换到本地空 Hub。上次连接的 Hub: {0}':
+      'After the update, the saved remote Hub config could not be read. Stopped here instead of switching to an empty local Hub. Last connected Hub: {0}',
+  '更新后没能读到已保存的 Hub 配置, 已停在这里, 没有切换到本地空 Hub。':
+      'After the update, the saved Hub config could not be read. Stopped here instead of switching to an empty local Hub.',
+  '一键恢复上次的远程 Hub': 'Restore last remote Hub',
+  '重试读取配置': 'Retry reading config',
+  '改用本地 Hub': 'Use local Hub instead',
   '已交付': 'Delivered',
   '等待接手 (未到 10 分钟提醒)': 'Waiting for handoff (10 min reminder not reached)',
   '已提醒 (10 分钟档)': 'Reminded (10 min stage)',

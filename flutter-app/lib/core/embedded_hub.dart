@@ -37,7 +37,11 @@ bool isLoopbackHubUrl(String? url) {
 HubMode decideInitialHubMode({String? savedTenantKey, String? savedHubUrl}) {
   final bool hasKey = savedTenantKey != null && savedTenantKey.trim().isNotEmpty;
   final bool hasUrl = savedHubUrl != null && savedHubUrl.trim().isNotEmpty;
-  if (hasKey && hasUrl && !isLoopbackHubUrl(savedHubUrl)) return HubMode.remote;
+  // Non-loopback url alone is remote evidence even if the key was
+  // lost in an update: stay remote and prompt recovery, never
+  // silently fall back to an empty embedded Hub.
+  if (hasUrl && !isLoopbackHubUrl(savedHubUrl)) return HubMode.remote;
+  if (hasKey && hasUrl) return HubMode.embedded;
   return HubMode.embedded;
 }
 

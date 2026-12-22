@@ -115,7 +115,7 @@ void main() {
           HubMode.embedded);
       expect(decideInitialHubMode(savedTenantKey: 'k', savedHubUrl: 'https://hub.example.com'),
           HubMode.remote);
-      expect(decideInitialHubMode(savedHubUrl: 'https://hub.example.com'), HubMode.embedded);
+      expect(decideInitialHubMode(savedHubUrl: 'https://hub.example.com'), HubMode.remote); // url alone = remote evidence, key lost -> recovery not embedded
     });
 
     test('HubRuntimeState.tryParse rejects malformed state', () {

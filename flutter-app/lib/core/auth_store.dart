@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:crypto/crypto.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -11,6 +12,54 @@ final Provider<AuthStore> authStoreProvider = Provider<AuthStore>(
   (ref) => AuthStore(embeddedHub: embeddedHub),
 );
 
+/// Last-known-good remote connection snapshot (NO secret): mode + hub
+/// url + tenant id. Persisted in secure storage AND mirrored to
+/// %APPDATA%\Octopus\hub-connection.json so an app update that loses
+/// or cannot read secure storage can still prove the user was on a
+/// remote Hub and offer one-click restore instead of silently
+/// falling back to an empty embedded Hub (2026-12-22 incident).
+class HubConnectionSnapshot {
+  const HubConnectionSnapshot({required this.mode, this.hubUrl, this.tenantId, this.savedAt});
+  final HubMode mode;
+  final String? hubUrl;
+  final String? tenantId;
+  final String? savedAt;
+  bool get isRemote => mode == HubMode.remote;
+  Map<String, Object?> toJson() => <String, Object?>{
+        'v': 1, 'mode': mode.name, 'hub_url': hubUrl,
+        'tenant_id': tenantId, 'saved_at': savedAt,
+      };
+  String encode() => jsonEncode(toJson());
+  static HubConnectionSnapshot? tryDecode(String? raw) {
+    if (raw == null || raw.trim().isEmpty) return null;
+    try {
+      final Object? d = jsonDecode(raw);
+      if (d is! Map) return null;
+      final HubMode? m = parseHubMode(d['mode'] as String?);
+      if (m == null) return null;
+      return HubConnectionSnapshot(
+        mode: m,
+        hubUrl: (d['hub_url'] as String?)?.trim(),
+        tenantId: (d['tenant_id'] as String?)?.trim(),
+        savedAt: d['saved_at'] as String?,
+      );
+    } catch (_) { return null; }
+  }
+}
+
+/// Startup mode resolution. [configLost] = evidence says remote but
+/// secure config is missing/corrupt/unreadable: caller must show
+/// recovery, never silently start embedded, never persist a guess.
+class HubModeResolution {
+  const HubModeResolution({required this.mode, required this.configLost,
+      required this.confident, this.snapshot, this.storageError = false});
+  final HubMode mode;
+  final bool configLost;
+  final bool confident; // safe to persist mode
+  final HubConnectionSnapshot? snapshot;
+  final bool storageError;
+}
+
 /// 租户凭据与 Hub 地址的唯一读取入口 (ApiClient / EventStream 每次请求现读)。
 ///
 /// 两种连接方式 (hub_mode):
@@ -18,9 +67,20 @@ final Provider<AuthStore> authStoreProvider = Provider<AuthStore>(
 ///   不写安全存储, 也不回落到安全存储里的远程凭据。
 /// - 远程 (高级设置): 沿用原来的安全存储 (tenant_key / hub_url / tenant_id)。
 class AuthStore {
-  AuthStore({FlutterSecureStorage? storage, EmbeddedHubController? embeddedHub})
+  AuthStore({FlutterSecureStorage? storage, EmbeddedHubController? embeddedHub,
+      String? mirrorFilePath, Map<String, String>? environment})
       : _storage = storage ?? const FlutterSecureStorage(),
-        _embedded = embeddedHub;
+        _embedded = embeddedHub,
+        _mirrorFilePath = mirrorFilePath ?? _defaultMirrorPath(environment);
+
+  static String? _defaultMirrorPath(Map<String, String>? environment) {
+    final String? appData =
+        (environment ?? Platform.environment)['APPDATA']?.trim();
+    if (appData == null || appData.isEmpty) return null;
+    return appData + r'\Octopus\hub-connection.json';
+  }
+
+  final String? _mirrorFilePath;
 
   final FlutterSecureStorage _storage;
 
@@ -31,6 +91,7 @@ class AuthStore {
   static const String _keyHubUrl = 'hub_url';
   static const String _keyTenantId = 'tenant_id';
   static const String _keyHubMode = 'hub_mode';
+  static const String _keySnapshot = 'hub_connection_snapshot_v1';
 
   bool get _isEmbedded => _embedded?.mode == HubMode.embedded;
 
@@ -60,20 +121,150 @@ class AuthStore {
         : value;
   }
 
-  /// 已保存的连接方式; 从没保存过时按旧凭据判定 (见 decideInitialHubMode)。
-  Future<HubMode> readHubMode() async {
-    final HubMode? saved = parseHubMode(await _storage.read(key: _keyHubMode));
-    if (saved != null) return saved;
-    return decideInitialHubMode(
-      savedTenantKey: await _storage.read(key: _keyTenantKey),
-      savedHubUrl: await _storage.read(key: _keyHubUrl),
-    );
+  Future<HubConnectionSnapshot?> _readMirror() async {
+    final String? path = _mirrorFilePath;
+    if (path == null) return null;
+    try {
+      final File f = File(path);
+      if (!await f.exists()) return null;
+      return HubConnectionSnapshot.tryDecode(await f.readAsString());
+    } catch (_) { return null; }
   }
+
+  Future<void> _writeSnapshot(HubConnectionSnapshot snap) async {
+    try { await _storage.write(key: _keySnapshot, value: snap.encode()); }
+    catch (_) { /* mirror below is the cross-update copy */ }
+    final String? path = _mirrorFilePath;
+    if (path == null) return;
+    try {
+      final File f = File(path);
+      await f.parent.create(recursive: true);
+      final File tmp = File('$path.tmp');
+      await tmp.writeAsString(snap.encode(), flush: true);
+      await tmp.rename(path);
+    } catch (_) { /* best effort; secure snapshot remains */ }
+  }
+
+  Future<void> _snapshotCurrent(HubMode mode) async {
+    String? url; String? tenantId;
+    if (mode == HubMode.remote) {
+      try {
+        url = await _storage.read(key: _keyHubUrl);
+        tenantId = await _storage.read(key: _keyTenantId);
+      } catch (_) { /* keep nulls; mode alone still proves remote */ }
+    }
+    // Embedded snapshot carries no remote url/tenant: residual
+    // remote credentials must not resurrect remote evidence
+    // after an explicit switch to embedded (B-1).
+    await _writeSnapshot(HubConnectionSnapshot(
+      mode: mode, hubUrl: url, tenantId: tenantId,
+      savedAt: DateTime.now().toUtc().toIso8601String(),
+    ));
+  }
+
+  /// Startup resolution (root fix 2026-12-22): any evidence of a
+  /// remote Hub (saved mode, snapshot/mirror, non-loopback url)
+  /// keeps remote; missing/corrupt/unreadable secure config is
+  /// configLost, NOT a silent embedded fallback. Only a truly
+  /// fresh install (no evidence at all) resolves embedded.
+  Future<HubModeResolution> resolveHubMode() async {
+    final HubConnectionSnapshot? mirror = await _readMirror();
+    String? rawMode; String? key; String? url; String? tenantId;
+    HubConnectionSnapshot? snap;
+    bool storageError = false;
+    try {
+      rawMode = await _storage.read(key: _keyHubMode);
+      key = await _storage.read(key: _keyTenantKey);
+      url = await _storage.read(key: _keyHubUrl);
+      tenantId = await _storage.read(key: _keyTenantId);
+      snap = HubConnectionSnapshot.tryDecode(
+          await _storage.read(key: _keySnapshot)) ?? mirror;
+    } catch (_) {
+      storageError = true;
+      snap = mirror;
+    }
+    final HubMode? saved = parseHubMode(rawMode);
+    // B-1: an explicit embedded choice wins over residual remote
+    // url/key/tenant/snapshot left in storage. Otherwise switching
+    // to embedded loops forever into configLost recovery.
+    if (saved == HubMode.embedded && !storageError) {
+      return HubModeResolution(mode: HubMode.embedded, configLost: false,
+          confident: true, snapshot: snap);
+    }
+    if (saved == null && snap != null && !snap.isRemote) {
+      // Latest snapshot says embedded (mode key lost/corrupt, or
+      // storage unreadable but mirror survives): explicit choice.
+      return HubModeResolution(mode: HubMode.embedded, configLost: false,
+          confident: !storageError, snapshot: snap,
+          storageError: storageError);
+    }
+    bool nonEmpty(String? v) => v != null && v.trim().isNotEmpty;
+    // B-2: a lone residual key or tenant id is remote evidence;
+    // it must not silently resolve embedded and persist a guess.
+    final bool remoteEvidence = saved == HubMode.remote ||
+        (snap?.isRemote ?? false) ||
+        nonEmpty(key) || nonEmpty(tenantId) ||
+        (url != null && url.trim().isNotEmpty && !isLoopbackHubUrl(url));
+    if (remoteEvidence) {
+      final bool complete = saved == HubMode.remote &&
+          key != null && key.trim().isNotEmpty &&
+          url != null && url.trim().isNotEmpty && !isLoopbackHubUrl(url);
+      return HubModeResolution(
+        mode: HubMode.remote, configLost: !complete,
+        confident: complete, snapshot: snap, storageError: storageError,
+      );
+    }
+    if (storageError) {
+      // Cannot prove fresh install: recovery, not embedded guess.
+      return HubModeResolution(mode: HubMode.remote, configLost: true,
+          confident: false, snapshot: snap, storageError: true);
+    }
+    // No evidence at all: fresh install / legacy loopback.
+    final HubMode initial =
+        decideInitialHubMode(savedTenantKey: key, savedHubUrl: url);
+    return HubModeResolution(mode: initial, configLost: false,
+        confident: true, snapshot: snap);
+  }
+
+  /// One-click restore from snapshot/mirror: rewrites mode + url +
+  /// tenant id into secure storage. Returns true when a tenant key
+  /// is still present (fully restored); false = user must re-enter
+  /// the key in the remote form (url prefilled from snapshot).
+  Future<bool> restoreFromSnapshot() async {
+    HubConnectionSnapshot? snap = await _readMirror();
+    try {
+      snap = HubConnectionSnapshot.tryDecode(
+              await _storage.read(key: _keySnapshot)) ?? snap;
+    } catch (_) { /* mirror only */ }
+    if (snap == null || !snap.isRemote) return false;
+    if (snap.hubUrl != null && snap.hubUrl!.isNotEmpty) {
+      await _storage.write(key: _keyHubUrl, value: snap.hubUrl);
+    }
+    if (snap.tenantId != null && snap.tenantId!.isNotEmpty) {
+      await _storage.write(key: _keyTenantId, value: snap.tenantId);
+    }
+    await _storage.write(key: _keyHubMode, value: HubMode.remote.name);
+    _embedded?.mode = HubMode.remote;
+    final String? key = await _storage.read(key: _keyTenantKey);
+    return key != null && key.trim().isNotEmpty;
+  }
+
+  /// 已保存的连接方式 (compat wrapper over resolveHubMode).
+  Future<HubMode> readHubMode() async => (await resolveHubMode()).mode;
 
   Future<void> setHubMode(HubMode mode) async {
     _embedded?.mode = mode;
     await _storage.write(key: _keyHubMode, value: mode.name);
+    await _snapshotCurrent(mode);
   }
+
+  /// Raw remote credentials, for save-failure rollback (never log).
+  Future<({String? key, String? url, String? tenantId})>
+      readRawRemoteCredentials() async => (
+            key: await _storage.read(key: _keyTenantKey),
+            url: await _storage.read(key: _keyHubUrl),
+            tenantId: await _storage.read(key: _keyTenantId),
+          );
 
   /// 远程 Hub 凭据 (高级设置里的"连接远程 Hub"表单)。
   Future<void> saveCredentials({
@@ -86,9 +277,12 @@ class AuthStore {
     if (tenantId != null && tenantId.isNotEmpty) {
       await _storage.write(key: _keyTenantId, value: tenantId);
     } else {
-      // 租户 ID 留空 = 清除旧值, 不能静默保留。
       await _storage.delete(key: _keyTenantId);
     }
+    await _writeSnapshot(HubConnectionSnapshot(
+      mode: HubMode.remote, hubUrl: hubUrl, tenantId: tenantId,
+      savedAt: DateTime.now().toUtc().toIso8601String(),
+    ));
   }
 
   /// 连接码里写的 Hub 地址: 远程模式用远程 Hub 地址 (队员直连云端,
@@ -167,5 +361,10 @@ class AuthStore {
     await _storage.delete(key: _keyTenantKey);
     await _storage.delete(key: _keyHubUrl);
     await _storage.delete(key: _keyTenantId);
+    await _storage.delete(key: _keySnapshot);
+    final String? path = _mirrorFilePath;
+    if (path != null) {
+      try { await File(path).delete(); } catch (_) { /* already gone */ }
+    }
   }
 }

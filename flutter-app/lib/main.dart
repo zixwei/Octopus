@@ -564,6 +564,10 @@ class _RootGateState extends ConsumerState<RootGate> {
   bool _hasCredentials = false;
   HubMode _mode = HubMode.embedded;
 
+  /// Remote config lost/unreadable after update: show recovery,
+  /// never silently start the empty embedded Hub.
+  HubModeResolution? _configLost;
+
   /// 本次运行已同步过绑定的身份 (account_ref_hash), 避免每次重建都请求 Hub。
   String? _identitySyncedFor;
 
@@ -754,13 +758,42 @@ class _RootGateState extends ConsumerState<RootGate> {
   Future<void> _bootstrap() async {
     final AuthStore authStore = ref.read(authStoreProvider);
     HubMode mode = HubMode.embedded;
+    _configLost = null;
     try {
-      mode = await authStore.readHubMode();
-      // 持久化首次判定 (旧版本升级时按旧凭据定), 以后不再猜。
-      await authStore.setHubMode(mode);
-    } catch (_) {
-      // 安全存储不可用: 走默认的内嵌 Hub, 不需要任何已存凭据。
+      final HubModeResolution resolution = await authStore.resolveHubMode();
+      mode = resolution.mode;
       embeddedHub.mode = mode;
+      if (resolution.configLost) {
+        // 配置丢失/读不到: 停在恢复页, 不启动本地空 Hub,
+        // 也不把猜测的模式持久化覆盖掉远程证据。
+        if (mounted) {
+          setState(() {
+            _mode = mode;
+            _configLost = resolution;
+            _hasCredentials = false;
+            _loading = false;
+          });
+        }
+        return;
+      }
+      if (resolution.confident) {
+        // 持久化首次判定 + 快照镜像, 更新后仍可证明远程。
+        await authStore.setHubMode(mode);
+      }
+    } catch (_) {
+      // 安全存储不可用且无镜像证据: 恢复页重试/明确选本地,
+      // 绝不静默回落本地空 Hub。
+      if (mounted) {
+        setState(() {
+          _mode = HubMode.remote;
+          _configLost = const HubModeResolution(
+              mode: HubMode.remote, configLost: true,
+              confident: false, storageError: true);
+          _hasCredentials = false;
+          _loading = false;
+        });
+      }
+      return;
     }
     bool hasCredentials = false;
     embeddedHub.expectProfile(loginController.activeProfile);
@@ -842,6 +875,22 @@ class _RootGateState extends ConsumerState<RootGate> {
     // 首启 / 退出登录后: 先选登录方式。内置 Hub 已在后台启动, 选完通常已就绪。
     if (loginController.showsLoginPage) {
       return LoginPage(controller: loginController);
+    }
+    if (_configLost != null) {
+      return _HubConfigRecoveryPage(
+        snapshot: _configLost!.snapshot,
+        onRestore: () async {
+          final bool restored =
+              await ref.read(authStoreProvider).restoreFromSnapshot();
+          if (restored) {
+            _onCredentialsChanged();
+          } else {
+            await _openRemoteForm();
+          }
+        },
+        onRetry: _onCredentialsChanged,
+        onUseEmbedded: _useEmbedded,
+      );
     }
     if (_mode == HubMode.remote) {
       if (!_hasCredentials) {
@@ -1039,6 +1088,7 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
     final AuthStore authStore = ref.read(authStoreProvider);
     final String tenantId = _tenantIdController.text.trim();
     final HubMode previousMode = await authStore.readHubMode();
+    final previousCreds = await authStore.readRawRemoteCredentials();
     await authStore.saveCredentials(
       tenantKey: tenantKey,
       hubUrl: hubUrl,
@@ -1055,7 +1105,15 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
       }
       widget.onCredentialsSaved?.call();
     } on ApiException catch (error) {
-      await authStore.clear();
+      // Roll back to previous good credentials; never clear() here,
+      // that would destroy a working remote config on a typo.
+      if (previousCreds.key != null && previousCreds.url != null) {
+        await authStore.saveCredentials(
+          tenantKey: previousCreds.key!, hubUrl: previousCreds.url!,
+          tenantId: previousCreds.tenantId);
+      } else {
+        await authStore.clear();
+      }
       await authStore.setHubMode(previousMode);
       if (!mounted) {
         return;
@@ -3212,6 +3270,67 @@ class _ConnectCodeNameDialogState extends State<ConnectCodeNameDialog> {
             child: Text(tr('取消'))),
         FilledButton(onPressed: _submit, child: Text(tr('生成'))),
       ],
+    );
+  }
+}
+
+/// 远程 Hub 配置丢失恢复页: 更新后安全存储读不到/不全时停在这里,
+/// 一键恢复快照或重新填写, 明确点选才用本地 Hub。
+class _HubConfigRecoveryPage extends StatelessWidget {
+  const _HubConfigRecoveryPage({
+    required this.snapshot,
+    required this.onRestore,
+    required this.onRetry,
+    required this.onUseEmbedded,
+  });
+
+  final HubConnectionSnapshot? snapshot;
+  final Future<void> Function() onRestore;
+  final VoidCallback onRetry;
+  final Future<void> Function() onUseEmbedded;
+
+  @override
+  Widget build(BuildContext context) {
+    final String? url = snapshot?.hubUrl;
+    return Scaffold(
+      body: Column(
+        children: <Widget>[
+          AppTopBar(pageTitle: tr('连接远程 Hub')),
+          Expanded(
+            child: Center(
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 480),
+                child: Padding(
+                  padding: const EdgeInsets.all(24),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: <Widget>[
+                      Text(tr('远程 Hub 配置读不到'),
+                          style: Theme.of(context).textTheme.titleLarge),
+                      const SizedBox(height: 12),
+                      SelectableText(url != null && url.isNotEmpty
+                          ? trf('更新后没能读到已保存的远程 Hub 配置, 已停在这里, 没有切换到本地空 Hub。上次连接的 Hub: {0}', <Object?>[url])
+                          : tr('更新后没能读到已保存的 Hub 配置, 已停在这里, 没有切换到本地空 Hub。')),
+                      const SizedBox(height: 20),
+                      FilledButton(
+                        onPressed: () => unawaited(onRestore()),
+                        child: Text(tr('一键恢复上次的远程 Hub')),
+                      ),
+                      const SizedBox(height: 8),
+                      TextButton(onPressed: onRetry, child: Text(tr('重试读取配置'))),
+                      TextButton(
+                        onPressed: () => unawaited(onUseEmbedded()),
+                        child: Text(tr('改用本地 Hub')),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ],
+      ),
     );
   }
 }
