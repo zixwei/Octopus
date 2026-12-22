@@ -106,6 +106,29 @@ try {
   if (-not $task.task_id) { throw 'task creation returned no task_id' }
   Write-Host "agents: $ids; task created"
 
+  # 5a. The agent key in hub-keys.env names orchestrator-a, which the
+  # embedded seed (console/orchestrator/worker) does not register; an
+  # agent credential is live only while its agent is Active, so admit it
+  # through the real flow first (register -> subscription -> verify ->
+  # owner confirmation -> approve), all with the tenant key.
+  $mcpAgent = 'orchestrator-a'
+  $regBody = @{ agent_id = $mcpAgent; name = 'MCP smoke'; endpoint = 'http://127.0.0.1:9/mcp-smoke' } | ConvertTo-Json
+  Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:$port/agents" -Headers $headers -ContentType 'application/json' -Body $regBody | Out-Null
+  $sha256 = [Security.Cryptography.SHA256]::Create()
+  $refHash = ([BitConverter]::ToString($sha256.ComputeHash([Text.Encoding]::UTF8.GetBytes('hub-smoke-mcp-subscription')))).Replace('-', '').ToLower()
+  $subBody = @{ vendor = 'muse'; plan_label = 'Muse Pro'; account_ref_hash = $refHash; reference = 'hub-smoke'; expires_at = '2030-01-01T00:00:00Z'; notes = 'hub smoke' } | ConvertTo-Json
+  Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:$port/agents/$mcpAgent/subscription" -Headers $headers -ContentType 'application/json' -Body $subBody | Out-Null
+  $verifyBody = @{ verified_by = 'hub-smoke'; notes = 'hub smoke' } | ConvertTo-Json
+  Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:$port/agents/$mcpAgent/subscription/verify" -Headers $headers -ContentType 'application/json' -Body $verifyBody | Out-Null
+  $apprBody = @{ operation = 'agent.admit'; target = $mcpAgent; reason = 'hub smoke' } | ConvertTo-Json
+  $approval = Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:$port/approvals" -Headers $headers -ContentType 'application/json' -Body $apprBody
+  $grantBody = @{ reason = 'hub smoke' } | ConvertTo-Json
+  Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:$port/approvals/$($approval.approval_id)/approve" -Headers $headers -ContentType 'application/json' -Body $grantBody | Out-Null
+  $approveBody = @{ approval_id = $approval.approval_id } | ConvertTo-Json
+  $admitted = Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:$port/agents/$mcpAgent/approve" -Headers $headers -ContentType 'application/json' -Body $approveBody
+  if ($admitted.status -ne 'Active') { throw "MCP smoke agent not Active: $($admitted.status)" }
+  Write-Host 'MCP smoke agent admitted Active'
+
   # 5. Embedded MCP facade over stdio, agent key only (never the tenant key).
   $agentKeyLine = Select-String -LiteralPath $keysFile -Pattern '^export FLEET_AGENT_A_KEY=(.+)$' | Select-Object -First 1
   if ($null -eq $agentKeyLine) { throw 'FLEET_AGENT_A_KEY missing from hub-keys.env' }
