@@ -134,4 +134,87 @@ void main() {
     expect(r.mode, HubMode.embedded);
     expect(r.configLost, isFalse);
   });
+
+  // B-1: explicit switch to embedded must be reachable even with
+  // residual remote url/key/tenant still in storage.
+  test('save remote then setHubMode embedded resolves embedded twice',
+      () async {
+    final AuthStore s = newStore();
+    await saveRemote(s);
+    await s.setHubMode(HubMode.embedded);
+    for (int i = 0; i < 2; i++) {
+      final HubModeResolution r = await newStore().resolveHubMode();
+      expect(r.mode, HubMode.embedded);
+      expect(r.configLost, isFalse);
+      expect(r.confident, isTrue);
+    }
+    final String raw = await File(mirror).readAsString();
+    expect(raw, isNot(contains('hub.example.com')));
+    expect(raw, isNot(contains('demo-tenant')));
+  });
+
+  test('embedded snapshot wins when mode key lost, residuals remain',
+      () async {
+    final AuthStore s = newStore();
+    await saveRemote(s);
+    await s.setHubMode(HubMode.embedded);
+    store.remove('hub_mode');
+    final HubModeResolution r = await newStore().resolveHubMode();
+    expect(r.mode, HubMode.embedded);
+    expect(r.configLost, isFalse);
+  });
+
+  test('embedded mirror wins when storage throws', () async {
+    final AuthStore s = newStore();
+    await saveRemote(s);
+    await s.setHubMode(HubMode.embedded);
+    throwOnRead = true;
+    final HubModeResolution r = await newStore().resolveHubMode();
+    expect(r.mode, HubMode.embedded);
+    expect(r.configLost, isFalse);
+    expect(r.confident, isFalse);
+  });
+
+  // B-2: lone residual key/tenant is remote evidence.
+  test('key only residual stays remote configLost not confident',
+      () async {
+    store['tenant_key'] = 'secret-key-123';
+    final HubModeResolution r = await newStore().resolveHubMode();
+    expect(r.mode, HubMode.remote);
+    expect(r.configLost, isTrue);
+    expect(r.confident, isFalse);
+  });
+
+  test('tenant only residual stays remote configLost', () async {
+    store['tenant_id'] = 'demo-tenant';
+    final HubModeResolution r = await newStore().resolveHubMode();
+    expect(r.mode, HubMode.remote);
+    expect(r.configLost, isTrue);
+    expect(r.confident, isFalse);
+  });
+
+  test('corrupt mode + key only stays remote', () async {
+    store['hub_mode'] = 'garbage';
+    store['tenant_key'] = 'secret-key-123';
+    final HubModeResolution r = await newStore().resolveHubMode();
+    expect(r.mode, HubMode.remote);
+    expect(r.configLost, isTrue);
+  });
+
+  test('corrupt mode + tenant only stays remote', () async {
+    store['hub_mode'] = 'garbage';
+    store['tenant_id'] = 'demo-tenant';
+    final HubModeResolution r = await newStore().resolveHubMode();
+    expect(r.mode, HubMode.remote);
+    expect(r.configLost, isTrue);
+  });
+
+  test('empty key/tenant residuals are not evidence', () async {
+    store['tenant_key'] = '  ';
+    store['tenant_id'] = '';
+    final HubModeResolution r = await newStore().resolveHubMode();
+    expect(r.mode, HubMode.embedded);
+    expect(r.configLost, isFalse);
+    expect(r.confident, isTrue);
+  });
 }

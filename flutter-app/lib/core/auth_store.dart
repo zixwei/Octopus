@@ -147,10 +147,15 @@ class AuthStore {
 
   Future<void> _snapshotCurrent(HubMode mode) async {
     String? url; String? tenantId;
-    try {
-      url = await _storage.read(key: _keyHubUrl);
-      tenantId = await _storage.read(key: _keyTenantId);
-    } catch (_) { /* keep nulls; mode alone still proves remote */ }
+    if (mode == HubMode.remote) {
+      try {
+        url = await _storage.read(key: _keyHubUrl);
+        tenantId = await _storage.read(key: _keyTenantId);
+      } catch (_) { /* keep nulls; mode alone still proves remote */ }
+    }
+    // Embedded snapshot carries no remote url/tenant: residual
+    // remote credentials must not resurrect remote evidence
+    // after an explicit switch to embedded (B-1).
     await _writeSnapshot(HubConnectionSnapshot(
       mode: mode, hubUrl: url, tenantId: tenantId,
       savedAt: DateTime.now().toUtc().toIso8601String(),
@@ -163,15 +168,15 @@ class AuthStore {
   /// configLost, NOT a silent embedded fallback. Only a truly
   /// fresh install (no evidence at all) resolves embedded.
   Future<HubModeResolution> resolveHubMode() async {
-    HubConnectionSnapshot? mirror = await _readMirror();
-    String? rawMode; String? key; String? url;
+    final HubConnectionSnapshot? mirror = await _readMirror();
+    String? rawMode; String? key; String? url; String? tenantId;
     HubConnectionSnapshot? snap;
     bool storageError = false;
     try {
       rawMode = await _storage.read(key: _keyHubMode);
       key = await _storage.read(key: _keyTenantKey);
       url = await _storage.read(key: _keyHubUrl);
-      await _storage.read(key: _keyTenantId); // readability probe
+      tenantId = await _storage.read(key: _keyTenantId);
       snap = HubConnectionSnapshot.tryDecode(
           await _storage.read(key: _keySnapshot)) ?? mirror;
     } catch (_) {
@@ -179,8 +184,26 @@ class AuthStore {
       snap = mirror;
     }
     final HubMode? saved = parseHubMode(rawMode);
+    // B-1: an explicit embedded choice wins over residual remote
+    // url/key/tenant/snapshot left in storage. Otherwise switching
+    // to embedded loops forever into configLost recovery.
+    if (saved == HubMode.embedded && !storageError) {
+      return HubModeResolution(mode: HubMode.embedded, configLost: false,
+          confident: true, snapshot: snap);
+    }
+    if (saved == null && snap != null && !snap.isRemote) {
+      // Latest snapshot says embedded (mode key lost/corrupt, or
+      // storage unreadable but mirror survives): explicit choice.
+      return HubModeResolution(mode: HubMode.embedded, configLost: false,
+          confident: !storageError, snapshot: snap,
+          storageError: storageError);
+    }
+    bool nonEmpty(String? v) => v != null && v.trim().isNotEmpty;
+    // B-2: a lone residual key or tenant id is remote evidence;
+    // it must not silently resolve embedded and persist a guess.
     final bool remoteEvidence = saved == HubMode.remote ||
         (snap?.isRemote ?? false) ||
+        nonEmpty(key) || nonEmpty(tenantId) ||
         (url != null && url.trim().isNotEmpty && !isLoopbackHubUrl(url));
     if (remoteEvidence) {
       final bool complete = saved == HubMode.remote &&
@@ -190,10 +213,6 @@ class AuthStore {
         mode: HubMode.remote, configLost: !complete,
         confident: complete, snapshot: snap, storageError: storageError,
       );
-    }
-    if (saved == HubMode.embedded && !storageError) {
-      return HubModeResolution(mode: HubMode.embedded, configLost: false,
-          confident: true, snapshot: snap);
     }
     if (storageError) {
       // Cannot prove fresh install: recovery, not embedded guess.
