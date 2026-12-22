@@ -358,6 +358,9 @@ class _AgentsPageState extends ConsumerState<AgentsPage> {
   String? _selectedProjectId;
   String? _openChatId;
   String _query = '';
+  // 主人 2026-12-22: 可连接的 agent 默认只留一个入口收起,
+  // 点开才看列表, 不全摆开铺在成员列表里。搜索时自动展开命中。
+  bool _connectableExpanded = false;
   /// 全局看板抽屉展开覆盖: null 时宽屏 (>=980) 默认展开, 窄屏默认收起。
   bool? _boardVisibleOverride;
   // 三栏拖动调宽: null = 默认宽度; 拖动后存本地, 重启恢复。
@@ -1290,6 +1293,49 @@ class _AgentsPageState extends ConsumerState<AgentsPage> {
     }
   }
 
+  /// 可连接的 agent 收起入口加展开列表 (主人 2026-12-22)。
+  List<Widget> _connectableSection(bool compact) {
+    final String q = _query.trim().toLowerCase();
+    final List<ConnectableAgentDef> matches = connectableAgentCatalog
+        .where((ConnectableAgentDef d) =>
+            q.isEmpty ||
+            d.name.toLowerCase().contains(q) ||
+            d.vendorLabel.toLowerCase().contains(q) ||
+            d.form.toLowerCase().contains(q))
+        .toList();
+    final bool expanded = _connectableExpanded || q.isNotEmpty;
+    return <Widget>[
+      InkWell(
+        key: const ValueKey<String>('connectable-agents-entry'),
+        onTap: () =>
+            setState(() => _connectableExpanded = !_connectableExpanded),
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(
+              AppSpacing.sm, AppSpacing.sm, AppSpacing.sm, AppSpacing.xs),
+          child: Row(
+            children: <Widget>[
+              Expanded(
+                child: Text(
+                  trf('可连接的 agent ({0})', <Object?>[matches.length]),
+                  style: Theme.of(context).textTheme.labelMedium,
+                ),
+              ),
+              Icon(expanded ? Icons.expand_less : Icons.expand_more,
+                  size: 18),
+            ],
+          ),
+        ),
+      ),
+      if (expanded)
+        for (final ConnectableAgentDef def in matches)
+          _ConnectableAgentRow(
+            def: def,
+            compact: compact,
+            onTap: () => _openConnectableGuide(def),
+          ),
+    ];
+  }
+
   /// 「可连接的 agent」入口: 点开看该家接入指引, 指引里可直接添加成员。
   Future<void> _openConnectableGuide(ConnectableAgentDef def) async {
     final bool? add = await showDialog<bool>(
@@ -1857,26 +1903,11 @@ class _AgentsPageState extends ConsumerState<AgentsPage> {
                           onSecondaryTapDown: (TapDownDetails d) =>
                               _showMemberMenu(a, d.globalPosition),
                         ),
-                    // 可连接的 agent 入口区: agent 产品不在连接器页,
-                    // 在这里按厂商列出, 点开走各自接入指引; 已连接的
-                    // 照常是上面的成员行。
-                    _SectionLabel(tr('可连接的 agent')),
-                    for (final ConnectableAgentDef def
-                        in connectableAgentCatalog.where(
-                      (ConnectableAgentDef d) =>
-                          _query.trim().isEmpty ||
-                          d.name.toLowerCase().contains(
-                              _query.trim().toLowerCase()) ||
-                          d.vendorLabel.toLowerCase().contains(
-                              _query.trim().toLowerCase()) ||
-                          d.form.toLowerCase().contains(
-                              _query.trim().toLowerCase()),
-                    ))
-                      _ConnectableAgentRow(
-                        def: def,
-                        compact: compact,
-                        onTap: () => _openConnectableGuide(def),
-                      ),
+                    // 可连接的 agent 入口 (主人 2026-12-22): 默认
+                    // 收起只留一个入口, 点开才按厂商列出, 点行走
+                    // 各自接入指引; 已连接的照常是上面的成员行。
+                    // 搜索有命中时自动展开, 不藏搜索结果。
+                    ..._connectableSection(compact),
                     if (_fleet.heartbeats.isNotEmpty) ...<Widget>[
                       _SectionLabel(tr('心跳表')),
                       for (final FleetHeartbeat h in _fleet.heartbeats)

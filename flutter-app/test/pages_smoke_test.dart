@@ -877,9 +877,15 @@ void main() {
     await tester.pumpWidget(_wrap(const AgentsPage(), _FakeApiClient()));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 200));
-    // 已连接成员照常成员行; 入口区只显示产品名, 不带公司名。
+    // 已连接成员照常成员行; 可连接的 agent 默认收起只留入口
+    // (主人 2026-12-22), 点开才列各家, 只显示产品名不带公司名。
     expect(find.textContaining('Alice Agent'), findsAtLeastNWidgets(1));
-    expect(find.text('可连接的 agent'), findsOneWidget);
+    expect(find.textContaining('可连接的 agent ('), findsOneWidget);
+    expect(find.text('Gemini'), findsNothing);
+    await tester.tap(
+        find.byKey(const ValueKey<String>('connectable-agents-entry')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 200));
     for (final String label in <String>[
       'Gemini',
       'Antigravity',
@@ -1409,16 +1415,18 @@ void main() {
     await tester.pumpWidget(_wrap(const TasksPage(), _FleetFakeApiClient()));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 200));
-    expect(find.text('待审 (1)'), findsOneWidget);
+    // taskflow 第 3 步五视图 (宽屏五列): 旧四分区口径作废。
+    expect(find.text('待审 1'), findsOneWidget);
     expect(find.text('七工具报告'), findsOneWidget);
-    expect(find.text('租约中'), findsOneWidget);
+    expect(find.text('进行中 1'), findsOneWidget);
     expect(find.text('迁移表'), findsOneWidget);
-    expect(find.textContaining('T-043#1 · 租约剩'), findsOneWidget);
-    expect(find.textContaining('租约到期:'), findsOneWidget);
-    expect(find.text('待接手 (1)'), findsOneWidget);
+    expect(find.textContaining('尝试: T-043#1'), findsOneWidget);
+    expect(find.textContaining('租约剩'), findsOneWidget);
+    expect(find.text('待接手 1'), findsOneWidget);
     expect(find.text('交接卡'), findsOneWidget);
-    expect(find.textContaining('待接手: wuse'), findsOneWidget);
-    expect(find.text('任务卡 (1)'), findsOneWidget);
+    expect(find.textContaining('-> wuse'), findsOneWidget);
+    // fake board 无 claimable 字段: 待领徽标显 ? 不显 0 (B7)。
+    expect(find.text('待领 ?'), findsOneWidget);
     expect(find.text('待领卡'), findsOneWidget);
     expect(find.text('卡点: Q-007'), findsOneWidget);
     // Hub 任务列表照常显示。
