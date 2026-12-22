@@ -178,7 +178,7 @@ void main() {
       expect(byId['T-dep-wait']!.reason, UnclaimableReason.waitingDependency);
       expect(byId['T-dep-wait']!.dependencyKnown, isTrue);
       expect(byId['T-ghost']!.dependencyKnown, isFalse);
-      expect(byId['T-other']!.reason, UnclaimableReason.backendExcluded);
+      expect(byId['T-other']!.reason, UnclaimableReason.frozen);
       expect(byId['T-other']!.task.claimFrozen, isTrue);
     });
   });
@@ -413,6 +413,7 @@ void main() {
         heartbeats: <Map<String, dynamic>>[
           <String, dynamic>{
             'role': 'wuse',
+            'attempt_id': 'T-pay#2',
             'status': 'working',
             'line': 'HB | wuse | 工作中',
             'overdue': true,
