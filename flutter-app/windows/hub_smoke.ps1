@@ -149,7 +149,7 @@ try {
     $reqs = @(
       '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"hub-smoke","version":"0"}}}',
       '{"jsonrpc":"2.0","method":"notifications/initialized"}',
-      '{"jsonrpc":"2.0","id":2,"method":"tools/list"}',
+      '{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}',
       '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"list_agents","arguments":{}}}'
     )
     foreach ($r in $reqs) { $mcp.StandardInput.WriteLine($r) }
@@ -159,6 +159,11 @@ try {
     $byId = @{}
     foreach ($line in ($out -split "`n")) {
       if ($line.Trim()) { $msg = $line | ConvertFrom-Json; if ($msg.id) { $byId[[int]$msg.id] = $msg } }
+    }
+    foreach ($wantId in @(1, 2, 3)) {
+      if (-not $byId.ContainsKey($wantId) -or $null -eq $byId[$wantId].PSObject.Properties['result']) {
+        throw "MCP response $wantId missing result: $out"
+      }
     }
     if ($byId[1].result.serverInfo.name -ne 'fleet-kit') { throw "MCP initialize failed: $out" }
     $toolNames = @($byId[2].result.tools | ForEach-Object { $_.name })
