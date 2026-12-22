@@ -619,6 +619,10 @@ def sweep_tenant(tenant_id):
     result = mutate(tenant_id, apply, sweep=False)
     from app import ledger as ledger_service
     result["deliveries"] = ledger_service.retry_due(tenant_id=tenant_id)
+    # Taskflow step 2: named-ack ladder (30m/60m/7d) on the same sweep.
+    from app import named_acks
+    result["named_acks"] = named_acks.sweep(
+        tenant_id, lead=lead_agent_for(tenant_id), roster=_roster())
     return result
 
 
@@ -745,6 +749,11 @@ def heartbeat_view(hb, now):
     }
 
 
+def _named_board_summary(tenant_id, now):
+    from app import named_acks
+    return named_acks.board_summary(tenant_id, now=now)
+
+
 def board_view(tenant_id):
     board = read_board(tenant_id)
     now = _utc_now()
@@ -783,4 +792,7 @@ def board_view(tenant_id):
         "pending_handoff": [t.id for t in tasks
                             if t.status == TaskStatus.PENDING_HANDOFF],
         "claimable": [t.id for t in board.claimable()],  # priority order
+        # Taskflow step 2: named-ack open count/oldest + presence roster
+        # (registry-grouped, this tenant only).
+        **_named_board_summary(tenant_id, now),
     }
