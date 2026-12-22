@@ -198,17 +198,45 @@ class _ThirdPartyConnectorsSectionState
             ],
           )
         else
-          for (final ThirdPartyConnection connection
-              in _connections) ...<Widget>[
-            _ThirdPartyCard(
-              connection: connection,
-              busy: _busyIds.contains(connection.def.id),
-              onConnect: () => _connect(connection),
-              onDisconnectAccount: (ThirdPartyAccount account) =>
-                  _disconnect(connection, account),
-            ),
-            const SizedBox(height: 8),
-          ],
+          // 按分类分组 (主人 2026-12-22): 分类顺序固定, 组内保持
+          // 目录顺序; 空分类不显示, 每家只出现一次。
+          for (final ThirdPartyCategory category
+              in ThirdPartyCategory.values)
+            if (_connections.any(
+              (ThirdPartyConnection c) => c.def.category == category,
+            )) ...<Widget>[
+              Padding(
+                padding: const EdgeInsets.only(top: 8, bottom: 8),
+                child: Row(
+                  children: <Widget>[
+                    Text(
+                      category.label,
+                      style: Theme.of(context).textTheme.titleSmall,
+                    ),
+                    const SizedBox(width: 8),
+                    Text(
+                      '${_connections.where((ThirdPartyConnection c) => c.def.category == category).length}',
+                      style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                        color:
+                            Theme.of(context).colorScheme.onSurfaceVariant,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              for (final ThirdPartyConnection connection in _connections.where(
+                (ThirdPartyConnection c) => c.def.category == category,
+              )) ...<Widget>[
+                _ThirdPartyCard(
+                  connection: connection,
+                  busy: _busyIds.contains(connection.def.id),
+                  onConnect: () => _connect(connection),
+                  onDisconnectAccount: (ThirdPartyAccount account) =>
+                      _disconnect(connection, account),
+                ),
+                const SizedBox(height: 8),
+              ],
+            ],
         if (!_loading && _error == null) ...<Widget>[
           const SizedBox(height: 16),
           Row(
