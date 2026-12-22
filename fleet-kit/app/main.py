@@ -2883,8 +2883,22 @@ def _validate_task_project(
     return clean_project_id
 
 
+_OUTBOX_UUID_RE = re.compile(
+    r"^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$")
+
+
 @app.post("/tasks")
-def create_task(body: TaskIn, auth=Depends(require_task_auth)):
+def create_task(body: TaskIn, request: Request,
+                auth=Depends(require_task_auth)):
+    # #3 thin-client B1: desktop offline-outbox replay is marked with
+    # X-Octopus-Offline-Replay: 1. Only that entrance requires a canonical
+    # UUIDv4 client_idempotency_key; internal derived keys are unaffected.
+    # Tenant always comes from server auth, never the request body.
+    offline_replay = request.headers.get("x-octopus-offline-replay") == "1"
+    if offline_replay and not _OUTBOX_UUID_RE.match(
+            body.client_idempotency_key or ""):
+        raise HTTPException(status_code=400,
+                            detail="outbox_key_must_be_uuid_v4")
     # #k0v13z dispatch contract (whitepaper v1.1 §7.3): POST /tasks IS the
     # async dispatch. A 200 means the dispatch was accepted and the task is
     # `submitted`; it returns right after validation + the create
@@ -2957,6 +2971,13 @@ def create_task(body: TaskIn, auth=Depends(require_task_auth)):
             tenant_id, body.client_idempotency_key
         )
         if existing is not None:
+            # #3 B1: same key, different content on outbox replay is a
+            # visible conflict (failure zone), never a silent drop/merge.
+            if offline_replay and (
+                    existing.get("agent_id") != body.agent_id
+                    or existing.get("title") != body.title):
+                raise HTTPException(
+                    status_code=409, detail="outbox_key_content_conflict")
             task = dict(existing)
             task["stored"] = False
             _audit_task_create(tenant_id, task, body.agent_id, auth)
