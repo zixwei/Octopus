@@ -135,14 +135,20 @@ class _FleetBoardPaneState extends State<FleetBoardPane> {
   String _badgeText(FleetBoardView view, FleetBoardViews views) {
     final String? field = switch (view) {
       FleetBoardView.claimable => 'claimable',
+      FleetBoardView.pendingHandoff => 'pending_handoff',
+      FleetBoardView.inReview => 'in_review',
       FleetBoardView.owner => 'questions',
-      _ => null,
+      FleetBoardView.inProgress => null,
     };
     if (field == null) return '${views.badgeFor(view)}';
     final FleetFieldState state = widget.board.fieldState(field);
     if (state == FleetFieldState.missing) return '?';
     if (state == FleetFieldState.bad) {
-      return widget.retainedFields.contains(field)
+      // B-2: 保留上次好数据或 tasks 派生兜底的字段显数字加
+      // stale 点; 无兜底才显「!」。
+      final bool derived =
+          field == 'pending_handoff' || field == 'in_review';
+      return (derived || widget.retainedFields.contains(field))
           ? '${views.badgeFor(view)}•'
           : '!';
     }
@@ -229,6 +235,14 @@ class _FleetBoardPaneState extends State<FleetBoardPane> {
           Chip(
             avatar: const Icon(Icons.cloud_off_outlined, size: 16),
             label: Text(tr('任务验收待审没拉到, 可能还有待处理事项')),
+          ),
+        // B-2: action_cards 单区 stale 点渲染在状态条。
+        if (widget.staleFields.contains('action_cards') ||
+            board.fieldState('action_cards') == FleetFieldState.bad)
+          Chip(
+            key: const ValueKey<String>('fleet-stale-action-cards'),
+            avatar: const Icon(Icons.cloud_off_outlined, size: 16),
+            label: Text('${tr('动作卡数据没拉到最新')}•'),
           ),
         if (!widget.clockCalibrated)
           Chip(
@@ -471,6 +485,18 @@ class _FleetBoardPaneState extends State<FleetBoardPane> {
         return items;
       case FleetBoardView.inProgress:
         final List<Widget Function()> items = <Widget Function()>[];
+        // B-2: heartbeats 单区 stale 点渲染在进行中视图顶部。
+        if (widget.staleFields.contains('heartbeats') ||
+            board.fieldState('heartbeats') == FleetFieldState.bad) {
+          items.add(() => Card(
+                key: const ValueKey<String>('fleet-stale-heartbeats'),
+                margin: EdgeInsets.zero,
+                child: Padding(
+                  padding: const EdgeInsets.all(AppSpacing.md),
+                  child: Text('${tr('心跳数据没拉到最新')}•'),
+                ),
+              ));
+        }
         if (views.inProgress.isEmpty && views.unknownStatus.isEmpty) {
           items.add(() => _empty(tr('暂无进行中卡')));
         }

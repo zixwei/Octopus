@@ -159,12 +159,14 @@ class _TasksPageState extends ConsumerState<TasksPage> {
 
   /// 任务板单独拉: 失败保留旧数据并标 stale (界面提示没拉到),
   /// 不挡任务列表 (Hub 未升级 404 时为空板, 不标 stale)。
-  Future<void> _loadFleet() async {
+  /// 返回本代是否真的应用了新板 (B-1: 决议 verdict 只许判
+  /// 新鲜板, 刷新失败/被新代次取代都算不新鲜)。
+  Future<bool> _loadFleet() async {
     final int generation = ++_fleetGeneration;
     try {
       final FleetBoard board =
           await ref.read(apiClientProvider).getFleetBoard();
-      if (!mounted || generation != _fleetGeneration) return;
+      if (!mounted || generation != _fleetGeneration) return false;
       // B7 单字段坏形状保留上次好数据; B6 新 board 重锚时钟。
       final merged = mergeFleetBoard(_fleetLoaded ? _fleet : null, board);
       _clock.anchor(board.serverTime);
@@ -175,9 +177,11 @@ class _TasksPageState extends ConsumerState<TasksPage> {
         _fleetStale = false;
         _fleetLoaded = true;
       });
+      return true;
     } catch (_) {
-      if (!mounted || generation != _fleetGeneration) return;
+      if (!mounted || generation != _fleetGeneration) return false;
       setState(() => _fleetStale = true);
+      return false;
     }
   }
 
@@ -406,12 +410,14 @@ class _TasksPageState extends ConsumerState<TasksPage> {
     } on ApiException catch (e) {
       // B4 v3: 状态码加刷新判别, 不解析英文 detail。
       if (e.statusCode == 409 || e.statusCode == 404) {
-        await _loadFleet();
+        final bool fresh = await _loadFleet();
         if (!mounted) return;
         final FleetResolveVerdict verdict = fleetResolveVerdict(
           statusCode: e.statusCode,
           refreshed: _fleet,
           questionId: question.questionId,
+          refreshFresh: fresh,
+          questionsRetained: _fleetRetainedFields.contains('questions'),
         );
         switch (verdict) {
           case FleetResolveVerdict.unsupported:
@@ -424,8 +430,12 @@ class _TasksPageState extends ConsumerState<TasksPage> {
             ScaffoldMessenger.of(context).showSnackBar(
               SnackBar(content: Text(tr('该决议已不存在'))),
             );
-          case FleetResolveVerdict.resolvedShown:
           case FleetResolveVerdict.failedRetry:
+            // B-1: 刷新不新鲜不断言决议状态, 保留入口可重试。
+            ScaffoldMessenger.of(context).showSnackBar(
+              SnackBar(content: Text(tr('决议提交失败, 请刷新后重试'))),
+            );
+          case FleetResolveVerdict.resolvedShown:
           case FleetResolveVerdict.identityError:
             break;
         }

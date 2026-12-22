@@ -807,25 +807,26 @@ void main() {
           ]));
       expect(
           fleetResolveVerdict(
-              statusCode: 409, refreshed: withQ('a'), questionId: 'Q1'),
+              statusCode: 409, refreshed: withQ('a'), questionId: 'Q1', refreshFresh: true),
           FleetResolveVerdict.resolvedShown);
       expect(
           fleetResolveVerdict(
-              statusCode: 409, refreshed: withQ(null), questionId: 'Q1'),
+              statusCode: 409, refreshed: withQ(null), questionId: 'Q1', refreshFresh: true),
           FleetResolveVerdict.rejectedRetry);
       expect(
           fleetResolveVerdict(
-              statusCode: 404, refreshed: withQ(null), questionId: 'Q1'),
+              statusCode: 404, refreshed: withQ(null), questionId: 'Q1', refreshFresh: true),
           FleetResolveVerdict.unsupported);
       expect(
           fleetResolveVerdict(
               statusCode: 404,
               refreshed: FleetBoard.fromJson(boardJson()),
-              questionId: 'Q1'),
+              questionId: 'Q1',
+              refreshFresh: true),
           FleetResolveVerdict.gone);
       expect(
           fleetResolveVerdict(
-              statusCode: 403, refreshed: withQ(null), questionId: 'Q1'),
+              statusCode: 403, refreshed: withQ(null), questionId: 'Q1', refreshFresh: true),
           FleetResolveVerdict.identityError);
     });
 
@@ -883,6 +884,116 @@ void main() {
           FleetBoardViews.of(FleetBoard.fromJson(json));
       expect(v.unknownStatus.single.taskId, 'T-x');
       expect(v.accountedCards, 1);
+    });
+
+    test('B-1 refresh failure verdict fail-closed, never unsupported/gone',
+        () {
+      final FleetBoard staleUnresolved = FleetBoard.fromJson(
+          boardJson(questions: <Map<String, dynamic>>[questionJson()]));
+      // 刷新失败 + 旧板未决 Q: 404 不得误判 unsupported。
+      expect(
+          fleetResolveVerdict(
+              statusCode: 404,
+              refreshed: staleUnresolved,
+              questionId: 'Q1',
+              refreshFresh: false),
+          FleetResolveVerdict.failedRetry);
+      // 刷新失败 + 旧板无 Q: 409/404 不得误判 gone。
+      final FleetBoard staleNoQ = FleetBoard.fromJson(boardJson());
+      for (final int code in <int>[409, 404]) {
+        expect(
+            fleetResolveVerdict(
+                statusCode: code,
+                refreshed: staleNoQ,
+                questionId: 'Q1',
+                refreshFresh: false),
+            FleetResolveVerdict.failedRetry);
+      }
+    });
+
+    test('B-1 retained questions verdict fail-closed, not resolved/gone',
+        () {
+      final FleetBoard good = FleetBoard.fromJson(boardJson(
+          questions: <Map<String, dynamic>>[
+            questionJson(resolution: 'a'),
+          ]));
+      final Map<String, dynamic> badJson = boardJson();
+      badJson['questions'] = 'nope';
+      final merged = mergeFleetBoard(good, FleetBoard.fromJson(badJson));
+      expect(merged.retainedFields, contains('questions'));
+      expect(merged.board.questions.single.resolutionRaw, 'a');
+      // 保留的旧 questions 即使刷新成功也不得判 resolved。
+      expect(
+          fleetResolveVerdict(
+              statusCode: 409,
+              refreshed: merged.board,
+              questionId: 'Q1',
+              refreshFresh: true,
+              questionsRetained: true),
+          FleetResolveVerdict.failedRetry);
+      // questions 字段 bad 本身同样 fail-closed (无 retained 标记)。
+      expect(
+          fleetResolveVerdict(
+              statusCode: 404,
+              refreshed: merged.board,
+              questionId: 'Q1',
+              refreshFresh: true),
+          FleetResolveVerdict.failedRetry);
+      // questions 缺失 (missing) 不得误判 gone。
+      final FleetBoard missingQ = FleetBoard.fromJson(
+          <String, dynamic>{'tasks': <dynamic>[]});
+      expect(
+          fleetResolveVerdict(
+              statusCode: 404,
+              refreshed: missingQ,
+              questionId: 'Q1',
+              refreshFresh: true),
+          FleetResolveVerdict.failedRetry);
+    });
+
+    testWidgets('B-2 four-field stale dot rendered, staleFields complete',
+        (tester) async {
+      final FleetBoard good = FleetBoard.fromJson(boardJson(
+        tasks: <Map<String, dynamic>>[
+          taskJson('T-r', 'in_review'),
+          taskJson('T-h', 'pending_handoff'),
+        ],
+      ));
+      final Map<String, dynamic> json = boardJson(
+        tasks: <Map<String, dynamic>>[
+          taskJson('T-r', 'in_review'),
+          taskJson('T-h', 'pending_handoff'),
+        ],
+      );
+      json.remove('in_review');
+      json.remove('pending_handoff');
+      json['heartbeats'] = 'nope';
+      json['action_cards'] = 42;
+      final merged = mergeFleetBoard(good, FleetBoard.fromJson(json));
+      expect(
+          merged.staleFields,
+          containsAll(<String>[
+            'in_review',
+            'pending_handoff',
+            'heartbeats',
+            'action_cards',
+          ]));
+      await tester.pumpWidget(wrapPane(
+        merged.board,
+        initialView: FleetBoardView.inProgress,
+        staleFields: merged.staleFields,
+        retainedFields: merged.retainedFields,
+      ));
+      // 待接手/待审徽标数字加 stale 点 (派生兜底)。
+      expect(find.textContaining('待接手 1•'), findsOneWidget);
+      expect(find.textContaining('待审 1•'), findsOneWidget);
+      // heartbeats 区与 action_cards 区 stale 点真渲染。
+      expect(find.byKey(const ValueKey<String>('fleet-stale-heartbeats')),
+          findsOneWidget);
+      expect(find.textContaining('心跳数据没拉到最新•'), findsOneWidget);
+      expect(find.byKey(const ValueKey<String>('fleet-stale-action-cards')),
+          findsOneWidget);
+      expect(find.textContaining('动作卡数据没拉到最新•'), findsOneWidget);
     });
   });
 }

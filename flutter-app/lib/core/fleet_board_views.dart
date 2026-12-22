@@ -451,6 +451,17 @@ String fleetWaitingText(DateTime since, DateTime now) {
     }
     stale.add('presence');
   }
+  // B-2: 派生/单区字段坏形状同样进 stale 集, 界面据此渲染
+  // stale 点 (in_review/pending_handoff 派生兜底, heartbeats/
+  // action_cards 单区 stale), 不只写 fieldState。
+  for (final String key in <String>[
+    'in_review',
+    'pending_handoff',
+    'heartbeats',
+    'action_cards',
+  ]) {
+    if (next.fieldState(key) == FleetFieldState.bad) stale.add(key);
+  }
   return (board: board, staleFields: stale, retainedFields: retained);
 }
 
@@ -469,11 +480,25 @@ FleetResolveVerdict fleetResolveVerdict({
   required int? statusCode,
   required FleetBoard refreshed,
   required String questionId,
+
+  /// 刷新是否真的拿到并应用了新板 (拉取失败保留旧板 = false)。
+  required bool refreshFresh,
+
+  /// questions 是否为保留的上次好数据 (新板该字段坏形状)。
+  bool questionsRetained = false,
 }) {
   if (statusCode == 401 || statusCode == 403) {
     return FleetResolveVerdict.identityError;
   }
   if (statusCode != 409 && statusCode != 404) {
+    return FleetResolveVerdict.failedRetry;
+  }
+  // B-1: 只许在新鲜且 questions 字段完好的板上判 verdict;
+  // 刷新失败的旧板/保留的旧 questions 一律 failedRetry,
+  // 不误判 unsupported 关掉决议入口, 不误判 gone/resolved。
+  if (!refreshFresh ||
+      questionsRetained ||
+      refreshed.fieldState('questions') != FleetFieldState.ok) {
     return FleetResolveVerdict.failedRetry;
   }
   FleetQuestion? q;
