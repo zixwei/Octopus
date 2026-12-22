@@ -437,6 +437,7 @@ TABLES_WITHOUT_TENANT_ID = {
     "group_shared_context_ops": "parent group_shared_context (tenant-owned)",
     "hub_jobs": "system job queue, tenant carried in payload",
     "memory_revisions": "parent memories (tenant-owned)",
+    "entitlement_sync_state": "global Neon sync cursor/health, no tenant data",
     "oauth_clients": "global client registry, no tenant data",
     "workflow_steps": "parent workflow_runs (tenant-owned)",
 }
@@ -468,6 +469,10 @@ ROUTES_WITHOUT_AUTH_DEPENDENCY = frozenset({
     ("POST", "/a2a/push/{task_id}"),
     ("POST", "/webhooks/github"),
     ("POST", "/webhooks/platform"),
+    # 1b entitlement webhook: Neon-side push authenticated by its own
+    # HMAC-SHA256 signature over the raw body (fail closed when the
+    # secret is unset), like the other webhook routes above.
+    ("POST", "/internal/entitlement/webhook"),
     ("GET", "/mcp"),
     ("POST", "/mcp"),
     # P2 (#q4hrx1) session routes authenticating by the session cookie

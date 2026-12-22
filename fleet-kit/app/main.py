@@ -340,6 +340,7 @@ from app import storage as db
 from app import events as events_service
 from app import outbox as outbox_service
 from app import subscriptions
+from app import entitlement as entitlement_service
 from app import workflows as workflow_service
 from app import group_chats as group_chat_service
 from app import group_collab as group_collab_service
@@ -693,6 +694,9 @@ app.add_middleware(_TenantIsolationMiddleware)
 # the cloud Hub: a sync write from a too-old client gets 426
 # before routing/auth (inside the oauth-headers layer only).
 app.add_middleware(thin_client_service.ThinClientGateMiddleware)
+# 1a entitlement gate (app/entitlement.py): per-request
+# subscription decision, default off until public beta.
+app.add_middleware(entitlement_service.EntitlementGateMiddleware)
 
 
 # P1 #szsi4m: security headers are installed OUTERMOST at the end
@@ -855,6 +859,21 @@ async def _start_subscription_review():
     if _REVIEW_TASK is not None and not _REVIEW_TASK.done():
         _REVIEW_TASK.cancel()
     _REVIEW_TASK = asyncio.create_task(subscriptions.review_loop())
+
+
+_ENTITLEMENT_SYNC_TASK: asyncio.Task | None = None
+
+
+@app.on_event("startup")
+async def _start_entitlement_sync():
+    """1b: Neon->Hub entitlement pull every minute + daily reconcile.
+    Idle when Neon is unconfigured (local records only). Same restart
+    shape as _start_subscription_review."""
+    global _ENTITLEMENT_SYNC_TASK
+    if _ENTITLEMENT_SYNC_TASK is not None and not _ENTITLEMENT_SYNC_TASK.done():
+        _ENTITLEMENT_SYNC_TASK.cancel()
+    _ENTITLEMENT_SYNC_TASK = asyncio.create_task(
+        entitlement_service.sync_loop())
 
 
 _FLEET_SWEEP_TASK: asyncio.Task | None = None
@@ -2121,6 +2140,8 @@ def verify_agent_subscription(agent_id: str, body: SubscriptionVerifyIn,
         if str(e) == "subscription_bound":
             raise HTTPException(status_code=403, detail="subscription_bound")
         raise
+    entitlement_service.invalidate(tenant_id, agent_id)
+    entitlement_service.invalidate(tenant_id, None)
     audit.record(tenant_id, "subscription.verified", agent_id, {
         "agent_id": agent_id,
         "verified_by": body.verified_by,
@@ -2151,6 +2172,8 @@ def revoke_agent_subscription(agent_id: str, body: SubscriptionRevokeIn,
         raise HTTPException(status_code=409, detail="subscription_not_active")
     if outcome == "race":
         raise HTTPException(status_code=409, detail="agent_status_race")
+    entitlement_service.invalidate(tenant_id, agent_id)
+    entitlement_service.invalidate(tenant_id, None)
     audit.record(tenant_id, "subscription.revoked", agent_id, {
         "agent_id": agent_id,
         "subscription_id": row["subscription_id"],
@@ -2187,6 +2210,53 @@ def get_agent_subscription(agent_id: str, auth=Depends(require_api_key)):
         ),
         "subscription_status": db.subscription_status_for_agent(tenant_id, agent_id),
     }
+
+
+@app.get("/entitlement/status")
+def entitlement_status(auth=Depends(require_api_key)):
+    """1a: the caller's entitlement state + 1b sync health. Allowlisted
+    in every state so a refused client can always read its reason.
+    payment_ref and credentials are never returned."""
+    state = entitlement_service.sync_state()
+    return {
+        "tenant_id": auth["tenant_id"],
+        "agent_id": auth.get("agent_id"),
+        "state": entitlement_service.entitlement_state(
+            auth["tenant_id"], auth.get("agent_id")),
+        "gate_enabled": config.ENTITLEMENT_GATE_ENABLED,
+        "sync": {
+            "last_success_at": state["last_success_at"],
+            "last_reconcile_at": state["last_reconcile_at"],
+            "consecutive_failures": state["consecutive_failures"],
+        },
+    }
+
+
+@app.post("/internal/entitlement/webhook")
+async def entitlement_webhook(request: Request):
+    """1b push path (webhook first, minute pull is the backstop):
+    Neon-side changes land immediately and invalidate the decision
+    cache, so revocation refuses within 5 minutes. HMAC-SHA256 over
+    the raw body; unset secret disables the endpoint (fail closed)."""
+    body = await request.body()
+    signature = request.headers.get("x-entitlement-signature") or ""
+    if not entitlement_service.verify_webhook_signature(body, signature):
+        raise HTTPException(status_code=401, detail="bad_signature")
+    try:
+        payload = json.loads(body or b"{}")
+    except ValueError:
+        raise HTTPException(status_code=400, detail="bad_json")
+    records = payload.get("records") if isinstance(payload, dict) else None
+    if records is None and isinstance(payload, dict) and payload.get("tenant_id"):
+        records = [payload]
+    if not isinstance(records, list):
+        raise HTTPException(status_code=400, detail="bad_records")
+    try:
+        result = await run_in_threadpool(
+            entitlement_service.apply_records, records, "neon-webhook")
+    except entitlement_service.EntitlementSyncError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    return {"ok": True, **result}
 
 
 # --- Google sign-in identity binding (docs/google-login.md) ---

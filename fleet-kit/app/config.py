@@ -66,6 +66,31 @@ SUBSCRIPTION_GRACE_DAYS = _int_env("AI_FLEET_SUBSCRIPTION_GRACE_DAYS", 3, 0)
 SUBSCRIPTION_ENFORCE_UNRECORDED = _bool_env(
     "AI_FLEET_SUBSCRIPTION_ENFORCE_UNRECORDED", False)
 
+# 1a entitlement gate + 1b Neon sync (app/entitlement.py). The gate is
+# default OFF: enabling it is a public-beta launch step (1a/4a landing
+# is a go/no-go item) and the current fleet tenant would be refused as
+# demo/unrecorded. Inside the gate, unrecorded principals are refused
+# by default (ENFORCE_UNRECORDED on before public beta); the exempt
+# list is explicit only (comma-separated tenant ids or tenant/agent).
+ENTITLEMENT_GATE_ENABLED = _bool_env(
+    "AI_FLEET_ENTITLEMENT_GATE_ENABLED", False)
+ENTITLEMENT_ENFORCE_UNRECORDED = _bool_env(
+    "AI_FLEET_ENTITLEMENT_ENFORCE_UNRECORDED", True)
+ENTITLEMENT_EXEMPT = frozenset(
+    item.strip() for item in
+    os.environ.get("AI_FLEET_ENTITLEMENT_EXEMPT", "").split(",")
+    if item.strip())
+# Neon source of truth (1b). Connection string and webhook secret are
+# environment/vault only, never committed or logged; unset = sync and
+# webhook disabled (fail closed), local subscription records only.
+NEON_SQL_URL = os.environ.get("AI_FLEET_NEON_SQL_URL", "")
+NEON_CONNECTION_STRING = os.environ.get(
+    "AI_FLEET_NEON_CONNECTION_STRING", "")
+NEON_ENTITLEMENT_TABLE = os.environ.get(
+    "AI_FLEET_NEON_ENTITLEMENT_TABLE", "entitlement_subscriptions")
+ENTITLEMENT_WEBHOOK_SECRET = os.environ.get(
+    "AI_FLEET_ENTITLEMENT_WEBHOOK_SECRET", "")
+
 # Brute-force backoff (app/identity/attempts.py). Unlike the denial settings
 # above, these DO refuse requests (429 + Retry-After) - but only for keys that
 # keep failing, and only unproven keys from a noisy source; keys that have
