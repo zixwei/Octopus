@@ -22,7 +22,7 @@ final Provider<ApiClient> apiClientProvider = Provider<ApiClient>(
 /// sync writes from clients below these floors with 426. Keep
 /// [kOctopusClientVersion] in sync with pubspec.yaml `version`
 /// (0.1.90+90 at introduction); bump both together.
-const String kOctopusClientVersion = '0.1.93';
+const String kOctopusClientVersion = '0.1.94';
 const String kOctopusSyncProtocol = '2';
 
 /// /bootstrap 首屏快照: 任一分区可为 null (服务端降级或形状
