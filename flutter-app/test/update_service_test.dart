@@ -1,9 +1,12 @@
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:crypto/crypto.dart';
 import 'package:octopus/main.dart'
     show
         UpdateService,
+        installerSha256Error,
+        isValidSha256,
         kUpdateAutoRetryAfter,
         kUpdateCheckInterval,
         shouldAutoDownloadUpdate,
@@ -138,6 +141,38 @@ void main() {
         await File(path).writeAsString('garbage');
         expect(await takeUpdateErrorSentinel(path: path), contains('安装失败'));
         expect(await File(path).exists(), isFalse);
+      } finally {
+        await dir.delete(recursive: true);
+      }
+    });
+  });
+
+  group('manifest sha256 必填 (无大小兜底)', () {
+    test('isValidSha256: 64 hex 才有效', () {
+      expect(isValidSha256('a' * 64), isTrue);
+      expect(isValidSha256('A' * 64), isTrue);
+      expect(isValidSha256(null), isFalse);
+      expect(isValidSha256(''), isFalse);
+      expect(isValidSha256('a' * 63), isFalse);
+      expect(isValidSha256('g' * 64), isFalse);
+    });
+
+    test('installerSha256Error: 缺失/格式错/不一致拒, 一致过', () async {
+      final Directory dir =
+          await Directory.systemTemp.createTemp('octo-sha-test');
+      try {
+        final File f = File('${dir.path}/setup.exe');
+        await f.writeAsBytes(<int>[1, 2, 3, 4]);
+        final String good = sha256.convert(<int>[1, 2, 3, 4]).toString();
+        expect(await installerSha256Error(f, good), isNull);
+        expect(await installerSha256Error(f, good.toUpperCase()), isNull);
+        expect(await installerSha256Error(f, null), isNotNull);
+        expect(await installerSha256Error(f, ''), isNotNull);
+        expect(await installerSha256Error(f, 'xyz'), isNotNull);
+        expect(await installerSha256Error(f, 'b' * 64), isNotNull);
+        // pending 复验同判定: 文件被替换后旧 sha 不再通过。
+        await f.writeAsBytes(<int>[9, 9, 9]);
+        expect(await installerSha256Error(f, good), isNotNull);
       } finally {
         await dir.delete(recursive: true);
       }

@@ -68,10 +68,14 @@ class HubModeResolution {
 /// - 远程 (高级设置): 沿用原来的安全存储 (tenant_key / hub_url / tenant_id)。
 class AuthStore {
   AuthStore({FlutterSecureStorage? storage, EmbeddedHubController? embeddedHub,
-      String? mirrorFilePath, Map<String, String>? environment})
+      String? mirrorFilePath, Map<String, String>? environment,
+      bool embeddedDisabled = kEmbeddedHubDisabled})
       : _storage = storage ?? const FlutterSecureStorage(),
         _embedded = embeddedHub,
+        _embeddedDisabled = embeddedDisabled,
         _mirrorFilePath = mirrorFilePath ?? _defaultMirrorPath(environment);
+
+  final bool _embeddedDisabled;
 
   static String? _defaultMirrorPath(Map<String, String>? environment) {
     final String? appData =
@@ -162,11 +166,15 @@ class AuthStore {
     ));
   }
 
-  /// Startup resolution (root fix 2026-12-22): any evidence of a
-  /// remote Hub (saved mode, snapshot/mirror, non-loopback url)
-  /// keeps remote; missing/corrupt/unreadable secure config is
-  /// configLost, NOT a silent embedded fallback. Only a truly
-  /// fresh install (no evidence at all) resolves embedded.
+  /// Startup resolution (root fix 2026-12-22, default-cloud
+  /// 2026-12-23): any evidence of a remote Hub (saved mode,
+  /// snapshot/mirror, non-loopback url) keeps remote;
+  /// missing/corrupt/unreadable secure config is configLost, NOT
+  /// a silent embedded fallback. A truly fresh install (no
+  /// evidence at all) resolves remote cloud; only explicit
+  /// embedded choice / legacy loopback evidence stays embedded,
+  /// and under the public-build kill switch even that resolves
+  /// remote + configLost (recovery), never starts embedded.
   Future<HubModeResolution> resolveHubMode() async {
     final HubConnectionSnapshot? mirror = await _readMirror();
     String? rawMode; String? key; String? url; String? tenantId;
@@ -188,17 +196,39 @@ class AuthStore {
     // url/key/tenant/snapshot left in storage. Otherwise switching
     // to embedded loops forever into configLost recovery.
     if (saved == HubMode.embedded && !storageError) {
+      if (_embeddedDisabled) {
+        return HubModeResolution(mode: HubMode.remote, configLost: true,
+            confident: false, snapshot: snap);
+      }
       return HubModeResolution(mode: HubMode.embedded, configLost: false,
           confident: true, snapshot: snap);
     }
     if (saved == null && snap != null && !snap.isRemote) {
       // Latest snapshot says embedded (mode key lost/corrupt, or
       // storage unreadable but mirror survives): explicit choice.
+      if (_embeddedDisabled) {
+        return HubModeResolution(mode: HubMode.remote, configLost: true,
+            confident: false, snapshot: snap, storageError: storageError);
+      }
       return HubModeResolution(mode: HubMode.embedded, configLost: false,
           confident: !storageError, snapshot: snap,
           storageError: storageError);
     }
     bool nonEmpty(String? v) => v != null && v.trim().isNotEmpty;
+    // Legacy loopback key+url =存量本地用户证据, 非远程残留:
+    // 保持内嵌 (公开版关停时转远程恢复)。
+    final bool legacyLoopback = nonEmpty(key) && nonEmpty(url) &&
+        isLoopbackHubUrl(url) &&
+        saved == null && !(snap?.isRemote ?? false);
+    if (legacyLoopback) {
+      if (_embeddedDisabled) {
+        return HubModeResolution(mode: HubMode.remote, configLost: true,
+            confident: false, snapshot: snap, storageError: storageError);
+      }
+      return HubModeResolution(mode: HubMode.embedded, configLost: false,
+          confident: !storageError, snapshot: snap,
+          storageError: storageError);
+    }
     // B-2: a lone residual key or tenant id is remote evidence;
     // it must not silently resolve embedded and persist a guess.
     final bool remoteEvidence = saved == HubMode.remote ||
@@ -219,9 +249,10 @@ class AuthStore {
       return HubModeResolution(mode: HubMode.remote, configLost: true,
           confident: false, snapshot: snap, storageError: true);
     }
-    // No evidence at all: fresh install / legacy loopback.
-    final HubMode initial =
-        decideInitialHubMode(savedTenantKey: key, savedHubUrl: url);
+    // No evidence at all: fresh install defaults to cloud.
+    final HubMode initial = decideInitialHubMode(
+        savedTenantKey: key, savedHubUrl: url,
+        embeddedDisabled: _embeddedDisabled);
     return HubModeResolution(mode: initial, configLost: false,
         confident: true, snapshot: snap);
   }
