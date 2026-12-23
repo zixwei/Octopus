@@ -108,7 +108,8 @@ void main() {
     });
 
     test('decideInitialHubMode keeps self-hosted remote users on remote', () {
-      expect(decideInitialHubMode(), HubMode.embedded);
+      // 默认云端: fresh 无证据走远程, 不启内置 Hub。
+      expect(decideInitialHubMode(), HubMode.remote);
       expect(decideInitialHubMode(savedTenantKey: 'k', savedHubUrl: 'http://127.0.0.1:8000'),
           HubMode.embedded);
       expect(decideInitialHubMode(savedTenantKey: 'k', savedHubUrl: 'http://localhost:9000'),
@@ -116,6 +117,15 @@ void main() {
       expect(decideInitialHubMode(savedTenantKey: 'k', savedHubUrl: 'https://hub.example.com'),
           HubMode.remote);
       expect(decideInitialHubMode(savedHubUrl: 'https://hub.example.com'), HubMode.remote); // url alone = remote evidence, key lost -> recovery not embedded
+      // 公开版关停内置 Hub: legacy loopback 也转远程。
+      expect(
+          decideInitialHubMode(
+              savedTenantKey: 'k',
+              savedHubUrl: 'http://127.0.0.1:8000',
+              embeddedDisabled: true),
+          HubMode.remote);
+      expect(decideInitialHubMode(savedHubUrl: 'http://127.0.0.1:8000'),
+          HubMode.remote); // loopback url alone is not local evidence
     });
 
     test('HubRuntimeState.tryParse rejects malformed state', () {

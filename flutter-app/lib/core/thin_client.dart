@@ -121,6 +121,26 @@ HubDestination decideHubDestination(HubModeState mode, ProbeResult probe) {
   }
 }
 
+/// Map a startup resolution onto the matrix input. configLost is
+/// fail-closed (unknownOrCorrupt); fresh cloud without credentials
+/// is unset (cloud login form); embedded explicit choice is local.
+HubModeState hubModeStateForResolution({
+  required bool isEmbedded,
+  required bool configLost,
+  required bool hasCredentials,
+}) {
+  if (configLost) return HubModeState.unknownOrCorrupt;
+  if (isEmbedded) return HubModeState.local;
+  return hasCredentials ? HubModeState.cloud : HubModeState.unset;
+}
+
+/// Only a local destination may start the embedded Hub; every
+/// cloud/offline/login destination stops it and never downgrades
+/// a cloud failure to a local empty Hub.
+bool shouldStartEmbeddedHub(HubDestination destination) =>
+    destination == HubDestination.local ||
+    destination == HubDestination.localWithUpgradeNotice;
+
 /// Parse persisted hubMode; anything unrecognized is fail-closed input.
 HubModeState parseHubMode(String? raw, {required bool localDataComplete}) {
   switch (raw) {

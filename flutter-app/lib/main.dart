@@ -27,6 +27,7 @@ import 'core/identity_binding.dart';
 import 'core/login_controller.dart';
 import 'core/models.dart';
 import 'core/subscription_status.dart';
+import 'core/thin_client.dart';
 import 'core/tunnel.dart';
 import 'core/window_bounds.dart';
 import 'pages/agents_page.dart';
@@ -102,6 +103,7 @@ class PrefsStore {
   static const String _key = 'app_prefs';
   static const String _keyPendingInstaller = 'pending_installer';
   static const String _keyPendingInstallerVersion = 'pending_installer_version';
+  static const String _keyPendingInstallerSha256 = 'pending_installer_sha256';
   static const String _keyLastLaunchedUpdate = 'last_launched_update_version';
   static const String _keyLastLaunchedUpdateAt = 'last_launched_update_at';
   static const String _keyLastUpdateError = 'last_update_error';
@@ -143,25 +145,40 @@ class PrefsStore {
     }
   }
 
-  static Future<void> writePendingInstaller(String? path, [String? version]) async {
+  static Future<void> writePendingInstaller(String? path,
+      [String? version, String? sha256]) async {
     if (path == null) {
-      await _storage.delete(key: _keyPendingInstaller);
-      await _storage.delete(key: _keyPendingInstallerVersion);
+      await clearPendingInstaller();
       return;
     }
     await _storage.write(key: _keyPendingInstaller, value: path);
     if (version != null) {
       await _storage.write(key: _keyPendingInstallerVersion, value: version);
     }
+    if (sha256 != null) {
+      await _storage.write(
+          key: _keyPendingInstallerSha256, value: sha256.toLowerCase());
+    } else {
+      await _storage.delete(key: _keyPendingInstallerSha256);
+    }
   }
 
   static Future<void> clearPendingInstaller() async {
     await _storage.delete(key: _keyPendingInstaller);
     await _storage.delete(key: _keyPendingInstallerVersion);
+    await _storage.delete(key: _keyPendingInstallerSha256);
   }
 
   static Future<String?> readPendingInstallerVersion() =>
       _storage.read(key: _keyPendingInstallerVersion);
+
+  static Future<String?> readPendingInstallerSha256() async {
+    try {
+      return await _storage.read(key: _keyPendingInstallerSha256);
+    } catch (_) {
+      return null;
+    }
+  }
 
   static Future<void> markUpdateLaunched(String version) async {
     await _storage.write(key: _keyLastLaunchedUpdate, value: version);
@@ -363,6 +380,8 @@ Future<void> main() async {
   final String? pending = await PrefsStore.readPendingInstaller();
   final String? pendingVersion =
       await PrefsStore.readPendingInstallerVersion();
+  final String? pendingSha256 =
+      await PrefsStore.readPendingInstallerSha256();
   if (pending != null && pending.isNotEmpty) {
     final bool newer = pendingVersion == null || pendingVersion.isEmpty
         ? true
@@ -373,6 +392,16 @@ Future<void> main() async {
       await PrefsStore.clearPendingInstaller();
       await PrefsStore.writeLastUpdateError(
           tr('已下载的更新包不见了 (可能被清理软件删掉), 请在设置里重新检查更新'));
+    } else if (await installerSha256Error(File(pending), pendingSha256) !=
+        null) {
+      // 下载后到重启前文件可能被替换: 启动复验哈希, 不一致/
+      // 缺失/格式错一律删文件清 pending, 不 launch (fail-closed)。
+      try {
+        await File(pending).delete();
+      } catch (_) {}
+      await PrefsStore.clearPendingInstaller();
+      await PrefsStore.writeLastUpdateError(
+          tr('已下载的更新包哈希校验失败, 已删除, 请在设置里重新检查更新'));
     } else {
       try {
         if (pendingVersion != null && pendingVersion.isNotEmpty) {
@@ -757,7 +786,8 @@ class _RootGateState extends ConsumerState<RootGate> {
 
   Future<void> _bootstrap() async {
     final AuthStore authStore = ref.read(authStoreProvider);
-    HubMode mode = HubMode.embedded;
+    // 默认云端: 解析前不预设内嵌, 失败也停恢复页不降本地。
+    HubMode mode = HubMode.remote;
     _configLost = null;
     try {
       final HubModeResolution resolution = await authStore.resolveHubMode();
@@ -799,6 +829,21 @@ class _RootGateState extends ConsumerState<RootGate> {
     embeddedHub.expectProfile(loginController.activeProfile);
     _lastSeenProfile = loginController.activeProfile;
     if (mode == HubMode.remote) {
+      hasCredentials = await authStore.hasCredentials();
+    }
+    // thin-client destination 门: 只有 local 才启内置 Hub;
+    // cloud/unset/configLost 一律 stop, 云端失败不自动降本地。
+    // 启动时尚未 probe 云端, 用 success 只作本地门判定输入,
+    // 远程分支本身不依赖它决定去向。
+    final HubDestination destination = decideHubDestination(
+      hubModeStateForResolution(
+        isEmbedded: mode == HubMode.embedded,
+        configLost: false,
+        hasCredentials: hasCredentials,
+      ),
+      ProbeResult.success,
+    );
+    if (!shouldStartEmbeddedHub(destination)) {
       unawaited(embeddedHub.stop());
       // 远程首启也先记录旧数据归属 (不搬移), 免得之后第一个
       // 登录的账号把旧数据认领走 (F1 remote 首 apply)。
@@ -809,7 +854,6 @@ class _RootGateState extends ConsumerState<RootGate> {
           owner: loginController.legacyHubOwner,
         );
       }
-      hasCredentials = await authStore.hasCredentials();
     } else {
       // 先按活跃账号档案定数据目录再拉 Hub, 免得先在旧目录
       // 启动又切换。loginController.restore() 已在 main() 完成。
@@ -850,6 +894,9 @@ class _RootGateState extends ConsumerState<RootGate> {
   }
 
   Future<void> _useEmbedded() async {
+    // 公开版无此入口; 本地自托管切内嵌须二次确认。
+    if (kEmbeddedHubDisabled) return;
+    if (!await confirmUseEmbeddedHub(context)) return;
     await ref.read(authStoreProvider).setHubMode(HubMode.embedded);
     _onCredentialsChanged();
   }
@@ -1016,6 +1063,30 @@ class _EmbeddedHubErrorPage extends StatelessWidget {
   }
 }
 
+/// 切到本地内置 Hub 的二次确认 (高级自托管): 本地数据与云端
+/// 不互通, 确认后才切换。公开版入口隐藏, 不会走到这里。
+Future<bool> confirmUseEmbeddedHub(BuildContext context) async {
+  final bool? ok = await showDialog<bool>(
+    context: context,
+    builder: (BuildContext ctx) => AlertDialog(
+      title: Text(tr('改用本地 Hub?')),
+      content: Text(tr(
+          '本地 Hub 是高级自托管方式: 数据只存在这台电脑上, 与云端不互通, 云上的成员和任务不会出现在这里。确定要切换吗?')),
+      actions: <Widget>[
+        TextButton(
+          onPressed: () => Navigator.of(ctx).pop(false),
+          child: Text(tr('取消')),
+        ),
+        FilledButton(
+          onPressed: () => Navigator.of(ctx).pop(true),
+          child: Text(tr('确定改用本地 Hub')),
+        ),
+      ],
+    ),
+  );
+  return ok ?? false;
+}
+
 /// 连接远程 Hub (高级设置, 给自托管远程 Hub 的用户): 填写 Hub 地址与租户密钥,
 /// 保存后切到远程模式并用带密钥的 /agents 校验, 失败则恢复原连接方式; 支持清除凭据。
 /// 默认的内置 Hub 不经过这个表单。
@@ -1157,7 +1228,7 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
                     children: <Widget>[
                       Text(tr('连接远程 Hub'), style: Theme.of(context).textTheme.titleLarge),
                       const SizedBox(height: 4),
-                      Text(tr('高级: 连接自托管的远程 Hub。默认使用本机内置 Hub, 无需填写。')),
+                      Text(tr('默认连接云端 Hub。高级自托管可填写自己的 Hub 地址与租户密钥。')),
                       const SizedBox(height: 16),
                       TextField(
                         controller: _hubUrlController,
@@ -1201,10 +1272,11 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
                         onPressed: _verifying ? null : _clear,
                         child: Text(tr('清除凭据')),
                       ),
-                      if (widget.onUseEmbedded != null)
+                      if (!kEmbeddedHubDisabled &&
+                          widget.onUseEmbedded != null)
                         TextButton(
                           onPressed: _verifying ? null : widget.onUseEmbedded,
-                          child: Text(tr('使用内置 Hub (默认)')),
+                          child: Text(tr('高级: 改用本地 Hub')),
                         ),
                     ],
                   ),
@@ -1575,11 +1647,17 @@ class _MainShellState extends ConsumerState<MainShell> {
             ),
           ));
         },
-        onUseEmbedded: () async {
-          Navigator.of(context, rootNavigator: true).pop();
-          await ref.read(authStoreProvider).setHubMode(HubMode.embedded);
-          widget.onCredentialsCleared?.call();
-        },
+        onUseEmbedded: kEmbeddedHubDisabled
+            ? null
+            : () async {
+                if (!await confirmUseEmbeddedHub(context)) return;
+                if (!context.mounted) return;
+                Navigator.of(context, rootNavigator: true).pop();
+                await ref
+                    .read(authStoreProvider)
+                    .setHubMode(HubMode.embedded);
+                widget.onCredentialsCleared?.call();
+              },
         onRestartEmbedded: () {
           Navigator.of(context, rootNavigator: true).pop();
           unawaited(embeddedHub.restart());
@@ -2170,6 +2248,26 @@ Future<void> launchInstallerAfterExit(String installerPath) async {
       mode: ProcessStartMode.detached);
 }
 
+/// manifest sha256 必须是 64 位 hex; 缺失/格式错一律拒绝安装,
+/// 不再用大小兜底放行。
+bool isValidSha256(String? value) =>
+    value != null &&
+    RegExp(r'^[0-9a-fA-F]{64}$').hasMatch(value.trim());
+
+/// 校验安装器文件与期望 sha256: 通过返回 null, 否则返回原因。
+/// 下载后与 pending 启动复验共用同一判定。
+Future<String?> installerSha256Error(File file, String? expected) async {
+  if (!isValidSha256(expected)) {
+    return tr('更新清单缺少有效的 sha256 校验信息, 拒绝安装');
+  }
+  if (!await file.exists()) return tr('下载的文件不存在');
+  final String actual = sha256.convert(await file.readAsBytes()).toString();
+  if (actual.toLowerCase() != expected!.trim().toLowerCase()) {
+    return tr('安装器哈希校验失败, 文件可能被篡改或下载不完整');
+  }
+  return null;
+}
+
 class UpdateService extends ChangeNotifier {
   UpdateState state = UpdateState.idle;
   UpdateInfo? available;
@@ -2333,7 +2431,7 @@ class UpdateService extends ChangeNotifier {
         }
         exit(0);
       }
-      await PrefsStore.writePendingInstaller(path, info.version);
+      await PrefsStore.writePendingInstaller(path, info.version, info.sha256);
       _set(UpdateState.ready);
     } on DioException catch (e) {
       await _deleteQuietly(path);
@@ -2358,9 +2456,9 @@ class UpdateService extends ChangeNotifier {
     } catch (_) {}
   }
 
-  /// 校验下载的安装器: 内容类型不得是 text/html; 有 sha256 时必须一致;
-  /// 无 sha256 时用 windows_size_mb 校验 (±0.1 MB); 两者都没有就拒绝安装。
-  /// 返回 null 表示通过, 否则返回失败原因。
+  /// 校验下载的安装器: 内容类型不得是 text/html; sha256 必填
+  /// 且须 64 位 hex 并与文件一致, 缺失/格式错/不一致一律拒绝,
+  /// 不再用大小兜底。返回 null 表示通过, 否则返回失败原因。
   Future<String?> _verifyInstaller(
       File file, UpdateInfo info, Response<dynamic> res) async {
     final String? contentType =
@@ -2369,26 +2467,7 @@ class UpdateService extends ChangeNotifier {
         contentType.toLowerCase().contains('text/html')) {
       return tr('下载的文件是网页不是安装器, 请检查更新地址');
     }
-    if (!await file.exists()) return tr('下载的文件不存在');
-    final int bytes = await file.length();
-    if (info.sha256 != null && info.sha256!.isNotEmpty) {
-      final String actual = sha256.convert(await file.readAsBytes()).toString();
-      if (actual.toLowerCase() != info.sha256!.toLowerCase()) {
-        return tr('安装器哈希校验失败, 文件可能被篡改或下载不完整');
-      }
-      return null;
-    }
-    if (info.sizeMb != null) {
-      final double? expected = double.tryParse(info.sizeMb!);
-      if (expected != null) {
-        final double actualMb = bytes / 1000 / 1000;
-        if ((actualMb - expected).abs() > 0.1) {
-          return trf('安装器大小校验失败 (期望 {0} MB, 实际 {1} MB)', <Object?>[expected.toStringAsFixed(1), actualMb.toStringAsFixed(1)]);
-        }
-        return null;
-      }
-    }
-    return tr('更新清单缺少校验信息 (sha256 / 大小), 拒绝安装');
+    return installerSha256Error(file, info.sha256);
   }
 }
 
@@ -2876,7 +2955,7 @@ class _SettingsPanelState extends ConsumerState<SettingsPanel> {
   Widget _advancedGroup() {
     final bool embedded = widget.hubMode == HubMode.embedded;
     return _group(tr('高级设置'), <Widget>[
-      Text(embedded ? tr('连接方式: 本机内置 Hub (默认, 无需配置)') : tr('连接方式: 远程 Hub (自托管)')),
+      Text(embedded ? tr('连接方式: 本机内置 Hub (高级自托管)') : tr('连接方式: 云端 Hub (默认)')),
       if (embedded)
         ListenableBuilder(
           listenable: embeddedHub,
@@ -2909,10 +2988,12 @@ class _SettingsPanelState extends ConsumerState<SettingsPanel> {
             onPressed: widget.onRepair,
             child: Text(embedded ? tr('连接远程 Hub…') : tr('重新配对')),
           ),
-          if (!embedded && widget.onUseEmbedded != null)
+          if (!kEmbeddedHubDisabled &&
+              !embedded &&
+              widget.onUseEmbedded != null)
             FilledButton(
               onPressed: widget.onUseEmbedded,
-              child: Text(tr('切换回内置 Hub')),
+              child: Text(tr('高级: 改用本地 Hub')),
             ),
         ],
       ),
@@ -3321,10 +3402,11 @@ class _HubConfigRecoveryPage extends StatelessWidget {
                       ),
                       const SizedBox(height: 8),
                       TextButton(onPressed: onRetry, child: Text(tr('重试读取配置'))),
-                      TextButton(
-                        onPressed: () => unawaited(onUseEmbedded()),
-                        child: Text(tr('改用本地 Hub')),
-                      ),
+                      if (!kEmbeddedHubDisabled)
+                        TextButton(
+                          onPressed: () => unawaited(onUseEmbedded()),
+                          child: Text(tr('高级: 改用本地 Hub')),
+                        ),
                     ],
                   ),
                 ),

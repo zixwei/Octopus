@@ -15,7 +15,14 @@ const String kEmbeddedTenantId = 'demo-tenant';
 /// 同一数据目录已有 Hub 在跑, 新启动器什么都不做直接退出。
 const int kHubExitAlreadyRunning = 75;
 
-/// Hub 连接方式: 内嵌 (默认, 零配置) 或 远程 (高级设置, 自托管 Hub)。
+/// 公开版关停内置 Hub: CI 构建带
+/// --dart-define=OCTOPUS_DISABLE_EMBEDDED_HUB=true 时为 true,
+/// 内置 Hub 不启动、切换入口不显示; 本地自托管构建不带此
+/// define, 入口只在高级设置里 (二次确认)。
+const bool kEmbeddedHubDisabled =
+    bool.fromEnvironment('OCTOPUS_DISABLE_EMBEDDED_HUB');
+
+/// Hub 连接方式: 远程云端 (默认) 或内嵌 (高级自托管)。
 enum HubMode { embedded, remote }
 
 HubMode? parseHubMode(String? value) => switch (value) {
@@ -31,18 +38,28 @@ bool isLoopbackHubUrl(String? url) {
   return host == 'localhost' || host == '127.0.0.1' || host == '::1';
 }
 
-/// 首次运行 (还没存过连接方式) 的判定, 兼顾旧版本升级:
-/// 已保存的凭据指向非本机地址 = 用户在用自托管远程 Hub, 保持远程;
-/// 其余 (全新安装 / 以前手动跑 start_hub.py 连 127.0.0.1) 一律走内嵌。
-HubMode decideInitialHubMode({String? savedTenantKey, String? savedHubUrl}) {
+/// 首次运行 (还没存过连接方式) 的判定 (2026-12-23 主人定版:
+/// 默认云端, 本地 Hub 藏进高级自托管):
+/// - 非本机地址 = 自托管远程证据, 保持远程;
+/// - legacy loopback key+url = 存量本地用户, 保持内嵌
+///   (公开版关停内置 Hub 时除外, 转远程恢复);
+/// - 其余 (全新安装无证据) 一律远程云端, 落云端表单,
+///   不启动内置 Hub。
+HubMode decideInitialHubMode({
+  String? savedTenantKey,
+  String? savedHubUrl,
+  bool embeddedDisabled = kEmbeddedHubDisabled,
+}) {
   final bool hasKey = savedTenantKey != null && savedTenantKey.trim().isNotEmpty;
   final bool hasUrl = savedHubUrl != null && savedHubUrl.trim().isNotEmpty;
   // Non-loopback url alone is remote evidence even if the key was
   // lost in an update: stay remote and prompt recovery, never
   // silently fall back to an empty embedded Hub.
   if (hasUrl && !isLoopbackHubUrl(savedHubUrl)) return HubMode.remote;
-  if (hasKey && hasUrl) return HubMode.embedded;
-  return HubMode.embedded;
+  if (hasKey && hasUrl && isLoopbackHubUrl(savedHubUrl)) {
+    return embeddedDisabled ? HubMode.remote : HubMode.embedded;
+  }
+  return HubMode.remote;
 }
 
 /// 解析 scripts/gen_keys.py export_lines 写出的 `export NAME=value` 行
@@ -310,6 +327,8 @@ class EmbeddedHubController extends ChangeNotifier {
   }
 
   Future<void> start() async {
+    // 公开版关停: 内置 Hub 永不启动 (入口亦隐藏)。
+    if (kEmbeddedHubDisabled) return;
     // 切账号期间不许抢跑: 等切换完成再按新档案的目录启动,
     // 免得请求落到上一个账号的 Hub / 数据目录上。
     final Future<void>? switching = _switching;

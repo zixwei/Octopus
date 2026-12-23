@@ -121,9 +121,9 @@ void main() {
     expect(r.configLost, isTrue);
   });
 
-  test('fresh install resolves embedded confidently', () async {
+  test('fresh install resolves remote cloud confidently', () async {
     final HubModeResolution r = await newStore().resolveHubMode();
-    expect(r.mode, HubMode.embedded);
+    expect(r.mode, HubMode.remote);
     expect(r.configLost, isFalse);
     expect(r.confident, isTrue);
   });
@@ -213,8 +213,40 @@ void main() {
     store['tenant_key'] = '  ';
     store['tenant_id'] = '';
     final HubModeResolution r = await newStore().resolveHubMode();
+    expect(r.mode, HubMode.remote); // fresh defaults to cloud
+    expect(r.configLost, isFalse);
+    expect(r.confident, isTrue);
+  });
+
+  test('legacy loopback key+url stays embedded', () async {
+    store['tenant_key'] = 'local-key';
+    store['hub_url'] = 'http://127.0.0.1:8000';
+    final HubModeResolution r = await newStore().resolveHubMode();
     expect(r.mode, HubMode.embedded);
     expect(r.configLost, isFalse);
     expect(r.confident, isTrue);
+  });
+
+  test('kill switch: explicit embedded resolves remote recovery',
+      () async {
+    await newStore().setHubMode(HubMode.embedded);
+    final HubModeResolution r =
+        await AuthStore(mirrorFilePath: mirror, embeddedDisabled: true)
+            .resolveHubMode();
+    expect(r.mode, HubMode.remote);
+    expect(r.configLost, isTrue);
+    expect(r.confident, isFalse);
+  });
+
+  test('kill switch: legacy loopback resolves remote recovery',
+      () async {
+    store['tenant_key'] = 'local-key';
+    store['hub_url'] = 'http://localhost:8000';
+    final HubModeResolution r =
+        await AuthStore(mirrorFilePath: mirror, embeddedDisabled: true)
+            .resolveHubMode();
+    expect(r.mode, HubMode.remote);
+    expect(r.configLost, isTrue);
+    expect(r.confident, isFalse);
   });
 }

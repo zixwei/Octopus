@@ -124,7 +124,7 @@ jobs:
             Write-Host "::warning::Google OAuth secrets not set; installer keeps placeholder config (login button disabled)"
           }
       - name: Build Windows
-        run: flutter build windows --release --dart-define=APP_VERSION=${{ steps.version.outputs.version }}
+        run: flutter build windows --release --dart-define=APP_VERSION=${{ steps.version.outputs.version }} --dart-define=OCTOPUS_DISABLE_EMBEDDED_HUB=true
         working-directory: flutter-app
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         # 只给 pip 下 wheel 用 (与内嵌运行时同为 3.12); 用户机器不需要 Python。
