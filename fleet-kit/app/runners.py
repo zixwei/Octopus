@@ -11,6 +11,8 @@ import uuid
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 
+from app import config
+from app import device_limit
 from app import storage as db
 from app.identity import require_api_key
 
@@ -69,12 +71,45 @@ def register_runner_record(
     branch: str = "",
     commit_sha: str = "",
     takeover: bool = True,
+    device_token: str = "",
+    confirm_with_runner_id: str = "",
+    confirm_with_token: str = "",
+    account_confirmed: bool = False,
 ) -> dict:
     agent = db.get_agent(agent_id, tenant_id=tenant_id)
     if not agent:
         raise HTTPException(status_code=404, detail="agent not found")
     now = _now_iso()
     rid = _clean(runner_id, 128) or f"runner-{uuid.uuid4().hex[:12]}"
+    if config.DEVICE_LIMIT_ENABLED:
+        try:
+            decision = device_limit.register_device(
+                tenant_id=tenant_id, agent_id=agent_id, runner_id=rid,
+                device_name=_clean(device_name, 128),
+                os_name=_clean(os_name, 64),
+                workspace_path=_clean(workspace_path, 512),
+                repo=_clean(repo, 256), branch=_clean(branch, 256),
+                commit_sha=_clean(commit_sha, 64),
+                takeover=bool(takeover),
+                device_token=device_token or "",
+                confirm_with_runner_id=_clean(confirm_with_runner_id, 128),
+                confirm_with_token=confirm_with_token or "",
+                account_confirmed=account_confirmed)
+        except ValueError as exc:
+            raise HTTPException(status_code=409, detail=str(exc))
+        if decision["decision"] == "refused":
+            raise HTTPException(
+                status_code=403,
+                detail={"reason_code": decision["reason_code"]})
+        db.set_agent_last_seen(agent_id, now, tenant_id=tenant_id)
+        handoffs = db.list_task_handoffs(tenant_id, agent_id=agent_id, limit=1)
+        out = {"runner": decision["runner"],
+               "latest_handoff": handoffs[0] if handoffs else None,
+               "device_decision": decision["decision"],
+               "reason_code": decision["reason_code"]}
+        if decision.get("device_token"):
+            out["device_token"] = decision["device_token"]
+        return out
     try:
         runner = db.upsert_agent_runner(
             tenant_id=tenant_id,
@@ -195,6 +230,9 @@ class RunnerRegisterIn(BaseModel):
     branch: str = ""
     commit_sha: str = ""
     takeover: bool = True
+    device_token: str = ""
+    confirm_with_runner_id: str = ""
+    confirm_with_token: str = ""
 
 
 class RunnerHeartbeatIn(BaseModel):
@@ -230,6 +268,10 @@ def register_runner(body: RunnerRegisterIn, auth=Depends(require_api_or_bearer))
         branch=body.branch,
         commit_sha=body.commit_sha,
         takeover=body.takeover,
+        device_token=body.device_token,
+        confirm_with_runner_id=body.confirm_with_runner_id,
+        confirm_with_token=body.confirm_with_token,
+        account_confirmed=auth.get("agent_id") is None,
     )
 
 
@@ -330,3 +372,81 @@ def get_agent_latest_handoff(
         "latest": rows[0] if rows else None,
         "handoffs": rows,
     }
+
+
+class DeviceActionIn(BaseModel):
+    agent_id: str | None = None
+    confirm_with_runner_id: str = ""
+    confirm_with_token: str = ""
+
+
+def _device_action(auth, runner_id, body, fn):
+    existing = db.get_agent_runner(auth["tenant_id"], runner_id)
+    if not existing:
+        raise HTTPException(status_code=404, detail="runner not found")
+    agent_id = _resolve_target_agent(
+        auth, body.agent_id or existing["agent_id"])
+    result = fn(
+        tenant_id=auth["tenant_id"], agent_id=agent_id,
+        runner_id=runner_id,
+        account_confirmed=auth.get("agent_id") is None,
+        confirm_with_runner_id=_clean(body.confirm_with_runner_id, 128),
+        confirm_with_token=body.confirm_with_token or "")
+    if result["decision"] == "refused":
+        raise HTTPException(
+            status_code=403,
+            detail={"reason_code": result["reason_code"]})
+    return result
+
+
+@router.post("/runners/{runner_id}/confirm")
+def confirm_runner(runner_id: str, body: DeviceActionIn,
+                   auth=Depends(require_api_or_bearer)):
+    return _device_action(auth, runner_id, body,
+                          device_limit.confirm_device)
+
+
+@router.post("/runners/{runner_id}/unbind")
+def unbind_runner(runner_id: str, body: DeviceActionIn,
+                  auth=Depends(require_api_or_bearer)):
+    return _device_action(auth, runner_id, body,
+                          device_limit.unbind_device)
+
+
+@router.post("/runners/{runner_id}/suspend")
+def suspend_runner(runner_id: str, body: DeviceActionIn,
+                   auth=Depends(require_api_or_bearer)):
+    return _device_action(
+        auth, runner_id, body,
+        lambda **kw: device_limit.set_suspended(suspended=True, **{
+            k: v for k, v in kw.items()
+            if k in ("tenant_id", "agent_id", "runner_id",
+                     "account_confirmed")}))
+
+
+@router.post("/runners/{runner_id}/unfreeze")
+def unfreeze_runner(runner_id: str, body: DeviceActionIn,
+                    auth=Depends(require_api_or_bearer)):
+    return _device_action(
+        auth, runner_id, body,
+        lambda **kw: device_limit.set_suspended(suspended=False, **{
+            k: v for k, v in kw.items()
+            if k in ("tenant_id", "agent_id", "runner_id",
+                     "account_confirmed")}))
+
+
+@router.post("/runners/{runner_id}/unfreeze-request")
+def unfreeze_request_runner(runner_id: str, body: DeviceActionIn,
+                            auth=Depends(require_api_or_bearer)):
+    return _device_action(auth, runner_id, body,
+                          device_limit.request_unfreeze)
+
+
+@router.get("/runners/devices/status")
+def devices_status(agent_id: str | None = Query(default=None),
+                   auth=Depends(require_api_or_bearer)):
+    target = _resolve_target_agent(auth, agent_id) \
+        if auth.get("agent_id") or agent_id else None
+    if not target:
+        raise HTTPException(status_code=400, detail="agent_id is required")
+    return device_limit.device_status(auth["tenant_id"], target)

@@ -91,6 +91,26 @@ NEON_ENTITLEMENT_TABLE = os.environ.get(
 ENTITLEMENT_WEBHOOK_SECRET = os.environ.get(
     "AI_FLEET_ENTITLEMENT_WEBHOOK_SECRET", "")
 
+# Anti-crack 4a device limit (app/device_limit.py). Default OFF, same
+# launch pattern as 1a; enabling is a public-beta step.
+DEVICE_LIMIT_ENABLED = _bool_env("AI_FLEET_DEVICE_LIMIT_ENABLED", False)
+DEVICE_LIMIT_MAX = _int_env("AI_FLEET_DEVICE_LIMIT_MAX", 3, 1)
+DEVICE_ANOMALY_WARN_24H = _int_env("AI_FLEET_DEVICE_ANOMALY_WARN_24H", 2, 0)
+DEVICE_ANOMALY_LIMIT_24H = _int_env(
+    "AI_FLEET_DEVICE_ANOMALY_LIMIT_24H", 3, 0)
+# muse定版三数 (2026-12-22): 90d inactive release (tunable), legacy
+# exemption explicit list expiring 2027-01-21 ET, unfreeze appeal SLA 24h.
+DEVICE_INACTIVE_RELEASE_DAYS = _int_env(
+    "AI_FLEET_DEVICE_INACTIVE_RELEASE_DAYS", 90, 1)
+DEVICE_LEGACY_EXEMPT_UNTIL = os.environ.get(
+    "AI_FLEET_DEVICE_LEGACY_EXEMPT_UNTIL", "2027-01-21")
+DEVICE_LEGACY_EXEMPT_RUNNERS = tuple(
+    item.strip() for item in os.environ.get(
+        "AI_FLEET_DEVICE_LEGACY_EXEMPT_RUNNERS", "").split(",")
+    if item.strip())
+DEVICE_UNFREEZE_SLA_HOURS = _int_env(
+    "AI_FLEET_DEVICE_UNFREEZE_SLA_HOURS", 24, 1)
+
 # Brute-force backoff (app/identity/attempts.py). Unlike the denial settings
 # above, these DO refuse requests (429 + Retry-After) - but only for keys that
 # keep failing, and only unproven keys from a noisy source; keys that have
