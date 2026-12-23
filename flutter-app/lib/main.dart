@@ -3129,30 +3129,70 @@ class _SettingsPanelState extends ConsumerState<SettingsPanel> {
                       else if (_agents == null)
                         const LinearProgressIndicator()
                       else ...<Widget>[
-                        Text(trf('成员数 (Active 且订阅有效): {0}', <Object?>[members])),
-                        for (final Agent a in agents)
-                          ListTile(
-                            contentPadding: EdgeInsets.zero,
-                            dense: true,
-                            title: Text(a.name.isEmpty ? a.agentId : a.name,
-                                overflow: TextOverflow.ellipsis),
-                            trailing: Builder(builder: (BuildContext _) {
-                              final SubscriptionReminder r = subscriptionReminder(
-                                  a.subscriptionStatus, a.subscriptionExpiresAt);
-                              final Color? c = switch (r.level) {
-                                SubscriptionReminderLevel.expiringSoon =>
-                                  Colors.amber,
-                                SubscriptionReminderLevel.expired => Colors.red,
-                                _ => null,
-                              };
-                              return Text(
-                                  r.text.isEmpty
-                                      ? subscriptionStatusLabel(a.subscriptionStatus)
-                                      : r.text,
-                                  style: TextStyle(color: c));
-                            }),
-                            onTap: () => _showSubscription(a),
-                          ),
+                        // 用户视角: 我的套餐 / 到期日 / 成员上限已用 / 续费入口。
+                        // 成员上限 Hub 未下发时显示未知, 不编数。
+                        Builder(builder: (BuildContext _) {
+                          final List<Agent> valid = agents
+                              .where((Agent a) => a.subscriptionStatus == 'valid')
+                              .toList();
+                          DateTime? expiry;
+                          for (final Agent a in valid) {
+                            final DateTime? e = a.subscriptionExpiresAt;
+                            if (e != null && (expiry == null || e.isBefore(expiry))) {
+                              expiry = e;
+                            }
+                          }
+                          return Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: <Widget>[
+                              Text(trf('我的套餐: {0}', <Object?>[
+                                valid.isEmpty ? tr('无有效订阅') : tr('有效')
+                              ])),
+                              Text(trf('到期日: {0}', <Object?>[
+                                expiry == null ? tr('未知') : formatEt(expiry)
+                              ])),
+                              Text(trf('成员数: 已用 {0} / 上限 {1}',
+                                  <Object?>[members, tr('未知')])),
+                              const SizedBox(height: AppSpacing.sm),
+                              FilledButton(
+                                onPressed: agents.isEmpty
+                                    ? null
+                                    : () => _showSubscription(
+                                        valid.isEmpty ? agents.first : valid.first),
+                                child: Text(tr('续费')),
+                              ),
+                            ],
+                          );
+                        }),
+                        ExpansionTile(
+                          tilePadding: EdgeInsets.zero,
+                          title: Text(tr('高级: 成员订阅明细')),
+                          children: <Widget>[
+                            for (final Agent a in agents)
+                              ListTile(
+                                contentPadding: EdgeInsets.zero,
+                                dense: true,
+                                title: Text(a.name.isEmpty ? a.agentId : a.name,
+                                    overflow: TextOverflow.ellipsis),
+                                trailing: Builder(builder: (BuildContext _) {
+                                  final SubscriptionReminder r = subscriptionReminder(
+                                      a.subscriptionStatus, a.subscriptionExpiresAt);
+                                  final Color? c = switch (r.level) {
+                                    SubscriptionReminderLevel.expiringSoon =>
+                                      Colors.amber,
+                                    SubscriptionReminderLevel.expired => Colors.red,
+                                    _ => null,
+                                  };
+                                  return Text(
+                                      r.text.isEmpty
+                                          ? subscriptionStatusLabel(a.subscriptionStatus)
+                                          : r.text,
+                                      style: TextStyle(color: c));
+                                }),
+                                onTap: () => _showSubscription(a),
+                              ),
+                          ],
+                        ),
                       ],
                     ]),
                     ListenableBuilder(
