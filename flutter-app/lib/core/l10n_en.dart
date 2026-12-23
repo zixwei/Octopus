@@ -1,6 +1,12 @@
 // 英文字典: 键为中文原文 (含 {0} 占位符模板), 由中国旗舰模型批量翻译生成。
 // 缺译回退中文并记 missingTranslations, 清单见 docs/i18n-missing.md。
 const Map<String, String> kEnglishStrings = <String, String>{
+  '我的套餐: {0}': 'My plan: {0}',
+  '无有效订阅': 'No active subscription',
+  '到期日: {0}': 'Expires: {0}',
+  '成员数: 已用 {0} / 上限 {1}': 'Members: {0} used / {1} limit',
+  '续费': 'Renew',
+  '高级: 成员订阅明细': 'Advanced: member subscription details',
   '确认启用连接器「{0}」({1}) 吗?': 'Enable connector “{0}” ({1})?',
   '确认停用连接器「{0}」({1}) 吗?': 'Disable connector “{0}” ({1})?',
   '添加连接器后, 队员就能用第三方应用; 连接器不会回复, 只能被队员调用': 'Add a connector so teammates can use third-party apps; connectors never reply, they are only called by teammates',
