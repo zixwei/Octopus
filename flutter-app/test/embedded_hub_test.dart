@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:octopus/core/account_profile.dart';
 import 'package:octopus/core/auth_store.dart';
 import 'package:octopus/core/embedded_hub.dart';
 
@@ -152,8 +153,10 @@ void main() {
       int exitImmediately = 0,
       Duration startTimeout = const Duration(seconds: 5),
       bool writeFiles = true,
+      bool embeddedDisabled = false,
     }) {
       final EmbeddedHubController c = EmbeddedHubController(
+        embeddedDisabled: embeddedDisabled,
         resolvePaths: () => _TestPaths(dir.path),
         starter: (String exe, List<String> args, {String? workingDirectory}) async {
           final _FakeProcess p = _FakeProcess();
@@ -244,6 +247,40 @@ void main() {
       expect(c.phase, EmbeddedHubPhase.failed);
       expect(c.error, contains('超时'));
       expect(await spawned.single.exitCode, -1); // killed
+    });
+
+    // #409 变体矩阵: 门在根层, 所有启动入口同一道门。
+    test('disabled gate: start and restart never spawn', () async {
+      final EmbeddedHubController c = controller(embeddedDisabled: true);
+      await c.start();
+      await c.restart();
+      expect(spawned, isEmpty);
+      expect(c.credentials, isNull);
+      expect(c.error, isNull);
+    });
+
+    test('disabled gate: profile switch after ready never respawns', () async {
+      final EmbeddedHubController c = controller();
+      await c.start();
+      expect(c.phase, EmbeddedHubPhase.ready);
+      expect(spawned, hasLength(1));
+      // 模拟公开版 define 开: 切账号走 _switchProfileOnce
+      // 直调 _startOnce, 根层门必须拦住第二次 spawn。
+      c.embeddedDisabled = true;
+      await c.switchProfile(AccountProfileId.local);
+      expect(spawned, hasLength(1));
+      expect(c.profile, AccountProfileId.local);
+      expect(c.phase, EmbeddedHubPhase.stopped);
+      expect(c.credentials, isNull);
+      expect(c.isSwitchingProfile, isFalse);
+    });
+
+    test('disabled gate: switch from idle never spawns', () async {
+      final EmbeddedHubController c = controller(embeddedDisabled: true);
+      await c.switchProfile(AccountProfileId.local);
+      expect(spawned, isEmpty);
+      expect(c.profile, AccountProfileId.local);
+      expect(c.credentials, isNull);
     });
 
     test('a launcher failure is reported with the log location', () async {
