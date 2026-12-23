@@ -235,6 +235,7 @@ class EmbeddedHubController extends ChangeNotifier {
     this.stopTimeout = const Duration(seconds: 8),
     this.alreadyRunningWait = const Duration(seconds: 10),
     this.adoptedHealthInterval = const Duration(seconds: 5),
+    this.embeddedDisabled = kEmbeddedHubDisabled,
   })  : _customResolvePaths = resolvePaths,
         _starter = starter ?? _startProcess,
         _dio = dio ??
@@ -259,6 +260,12 @@ class EmbeddedHubController extends ChangeNotifier {
 
   /// 当前连接方式; AuthStore.setHubMode 同步更新。
   HubMode mode = HubMode.embedded;
+
+  /// 公开版关停内置 Hub 的门 (#409): 生产只在构造时由
+  /// [kEmbeddedHubDisabled] 定值; 可写仅为测试模拟 define 开
+  /// 后切账号。门下沉在 [_startOnce] 根层, start / restart /
+  /// 自动重启 / switchProfile 所有启动路径同一道门。
+  bool embeddedDisabled;
 
   EmbeddedHubPhase _phase = EmbeddedHubPhase.idle;
   EmbeddedHubCredentials? _credentials;
@@ -328,7 +335,7 @@ class EmbeddedHubController extends ChangeNotifier {
 
   Future<void> start() async {
     // 公开版关停: 内置 Hub 永不启动 (入口亦隐藏)。
-    if (kEmbeddedHubDisabled) return;
+    if (embeddedDisabled) return;
     // 切账号期间不许抢跑: 等切换完成再按新档案的目录启动,
     // 免得请求落到上一个账号的 Hub / 数据目录上。
     final Future<void>? switching = _switching;
@@ -426,6 +433,10 @@ class EmbeddedHubController extends ChangeNotifier {
   }
 
   Future<void> _startOnce() async {
+    // #409 门下沉根层: _starter 唯一调用点在此函数内,
+    // _switchProfileOnce 直调本函数也过同一道门, 公开版
+    // (define 开) 任何入口都不 spawn 内置 Hub。
+    if (embeddedDisabled) return;
     _stopping = false;
     _error = null;
     _setPhase(_credentials == null ? EmbeddedHubPhase.starting : EmbeddedHubPhase.restarting);
