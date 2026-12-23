@@ -37,6 +37,16 @@ import mcp_server
     ("exa mple.com", ""),
     (",,", ""),
     ("  ", ""),
+    # B1 (wuse PR #410): legal httpx forms must keep bypass semantics.
+    ("*", "*"),
+    ("10.0.0.0/8", "10.0.0.0/8"),
+    ("2001:db8::/32", "2001:db8::/32"),
+    ("example.com.", "example.com."),
+    ("*.example.com.", "*.example.com."),
+    ("[127.0.0.1]", "127.0.0.1"),
+    ("[127.0.0.1]:8000", "127.0.0.1"),
+    ("10.0.0.0/33", ""),
+    ("10.0.0.0/abc", ""),
 ])
 def test_clean_no_proxy_variants(raw, expected):
     assert clean_no_proxy(raw) == expected
@@ -70,3 +80,18 @@ def test_mcp_local_client_stays_direct(monkeypatch):
     monkeypatch.setenv("no_proxy", "[::1]")
     client = mcp_server._client()
     client.close()
+
+
+def test_star_keeps_bypass_all_mounts_empty(monkeypatch):
+    # NO_PROXY=* means bypass every proxy; cleaning must not flip
+    # remote requests back onto the system proxy (B1).
+    monkeypatch.setenv("NO_PROXY", "*")
+    monkeypatch.setenv("no_proxy", "*")
+    monkeypatch.setenv("HTTPS_PROXY", "http://127.0.0.1:9")
+    monkeypatch.setenv("https_proxy", "http://127.0.0.1:9")
+    with sanitized_no_proxy_env():
+        client = httpx.Client(base_url="https://example.com", trust_env=True)
+    try:
+        assert client._mounts == {}
+    finally:
+        client.close()

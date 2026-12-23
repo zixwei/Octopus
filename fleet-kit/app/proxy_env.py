@@ -8,10 +8,12 @@ constructing the client, so every remote call fails before it starts
 ``::1`` parses fine.
 
 Cleaning rules, per comma-separated entry:
-- ``[addr]`` / ``[addr]:port`` with an IPv6 addr -> bare ``addr``
+- ``[addr]`` / ``[addr]:port`` with an IPv4/IPv6 addr -> bare ``addr``
   (httpx matches no_proxy by host; the port is dropped).
-- Bare IPv6, hostname, ``*.domain``, IPv4, optional ``:digits`` port
-  -> kept as-is.
+- ``*`` (bypass-all), CIDR ranges, bare IPv6, hostname (trailing dot
+  included), ``*.domain``, IPv4, optional ``:digits`` port -> kept
+  as-is: these are legal forms httpx parses, and dropping them would
+  silently flip bypass semantics (wuse review B1, PR #410).
 - Anything else (bad port, scheme, spaces inside, junk) -> dropped,
   so one malformed entry cannot take down the whole client.
 """
@@ -22,13 +24,21 @@ import os
 import re
 from contextlib import contextmanager
 
-_HOST_RE = re.compile(r"^\*?\.?[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)*$")
+_HOST_RE = re.compile(r"^\*?\.?[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)*\.?$")
 
 
 def _clean_entry(entry: str) -> str | None:
     entry = entry.strip()
     if not entry:
         return None
+    if entry == "*":
+        return entry
+    if "/" in entry:  # CIDR range, IPv4 or IPv6
+        try:
+            ipaddress.ip_network(entry, strict=False)
+        except ValueError:
+            return None
+        return entry
     if entry.startswith("["):
         end = entry.find("]")
         if end < 0:
@@ -37,8 +47,7 @@ def _clean_entry(entry: str) -> str | None:
         if rest and not re.fullmatch(r":\d+", rest):
             return None
         try:
-            if ipaddress.ip_address(addr).version != 6:
-                return None
+            ipaddress.ip_address(addr)
         except ValueError:
             return None
         return addr
