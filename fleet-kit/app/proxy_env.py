@@ -8,12 +8,15 @@ constructing the client, so every remote call fails before it starts
 ``::1`` parses fine.
 
 Cleaning rules, per comma-separated entry:
-- ``[addr]`` / ``[addr]:port`` with an IPv4/IPv6 addr -> bare ``addr``
-  (httpx matches no_proxy by host; the port is dropped).
-- ``*`` (bypass-all), CIDR ranges, bare IPv6, hostname (trailing dot
-  included), ``*.domain``, IPv4, optional ``:digits`` port -> kept
-  as-is: these are legal forms httpx parses, and dropping them would
-  silently flip bypass semantics (wuse review B1, PR #410).
+- ``*`` (bypass-all) -> kept as-is; dropping it would silently send
+  traffic through the system proxy, inverting the user's intent.
+- ``[addr]`` / ``[addr]:port`` with an IPv4 or IPv6 addr -> bare
+  ``addr`` (httpx matches no_proxy by host; the port is dropped).
+- IPv4 CIDR (``10.0.0.0/8``) validated with ``ipaddress.ip_network``
+  -> kept as-is. IPv6 CIDR crashes httpx raw, so it is dropped.
+- Bare IPv6, hostname (single trailing dot allowed, e.g.
+  ``example.com.``), ``*.domain``, IPv4, optional ``:digits`` port
+  -> kept as-is.
 - Anything else (bad port, scheme, spaces inside, junk) -> dropped,
   so one malformed entry cannot take down the whole client.
 """
@@ -25,19 +28,14 @@ import re
 from contextlib import contextmanager
 
 _HOST_RE = re.compile(r"^\*?\.?[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)*\.?$")
+_CIDR4_RE = re.compile(r"^\d+\.\d+\.\d+\.\d+/\d+$")
 
 
 def _clean_entry(entry: str) -> str | None:
     entry = entry.strip()
     if not entry:
         return None
-    if entry == "*":
-        return entry
-    if "/" in entry:  # CIDR range, IPv4 or IPv6
-        try:
-            ipaddress.ip_network(entry, strict=False)
-        except ValueError:
-            return None
+    if entry == "*":  # bypass-all; must survive cleaning
         return entry
     if entry.startswith("["):
         end = entry.find("]")
@@ -47,10 +45,18 @@ def _clean_entry(entry: str) -> str | None:
         if rest and not re.fullmatch(r":\d+", rest):
             return None
         try:
-            ipaddress.ip_address(addr)
+            ipaddress.ip_address(addr)  # IPv4 and IPv6 alike
         except ValueError:
             return None
         return addr
+    if "/" in entry:  # CIDR; only IPv4 parses in httpx
+        if not _CIDR4_RE.match(entry):
+            return None
+        try:
+            ipaddress.ip_network(entry, strict=False)
+        except ValueError:
+            return None
+        return entry
     if entry.count(":") >= 2:  # bare IPv6
         try:
             ipaddress.ip_address(entry)

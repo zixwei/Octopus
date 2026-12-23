@@ -40,7 +40,17 @@ import mcp_server
     # B1 (wuse PR #410): legal httpx forms must keep bypass semantics.
     ("*", "*"),
     ("10.0.0.0/8", "10.0.0.0/8"),
-    ("2001:db8::/32", "2001:db8::/32"),
+    ("2001:db8::/32", ""),  # IPv6 CIDR crashes httpx raw; drop
+    ("*,localhost", "*,localhost"),
+    ("0.0.0.0/0", "0.0.0.0/0"),
+    ("192.168.0.0/16", "192.168.0.0/16"),
+    ("10.0.0.1/8", "10.0.0.1/8"),
+    ("999.0.0.0/8", ""),
+    ("example.com.:8080", "example.com.:8080"),
+    (".example.com.", ".example.com."),
+    ("localhost.", "localhost."),
+    ("example.com..", ""),
+    ("[10.0.0.5]", "10.0.0.5"),
     ("example.com.", "example.com."),
     ("*.example.com.", "*.example.com."),
     ("[127.0.0.1]", "127.0.0.1"),
@@ -54,6 +64,8 @@ def test_clean_no_proxy_variants(raw, expected):
 
 @pytest.mark.parametrize("raw", [
     "[::1]", "::1", "localhost,127.0.0.1,[::1]", "", "example.com:abc",
+    "*", "10.0.0.0/8", "2001:db8::/32", "example.com.",
+    "[127.0.0.1]", "[127.0.0.1]:8000",
 ])
 def test_httpx_client_constructs_after_cleaning(raw, monkeypatch):
     monkeypatch.setenv("NO_PROXY", raw)
