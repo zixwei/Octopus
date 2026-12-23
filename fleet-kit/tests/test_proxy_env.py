@@ -1,0 +1,72 @@
+"""NO_PROXY cleaning: bracketed [::1] must not kill httpx clients.
+
+Regression for the 2026-12-23 MCP real-account evidence: NO_PROXY
+containing "[::1]" made httpx (trust_env=True) raise
+InvalidURL: Invalid port: ':1]' while constructing the client, so
+every remote Hub call failed. Variants: [::1] / ::1 / normal / empty,
+plus the sibling shapes that break the same parser.
+"""
+import os
+import sys
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
+
+import httpx
+import pytest
+
+from app.proxy_env import clean_no_proxy, sanitized_no_proxy_env
+import mcp_server
+
+
+@pytest.mark.parametrize("raw,expected", [
+    ("[::1]", "::1"),
+    ("::1", "::1"),
+    ("localhost,127.0.0.1", "localhost,127.0.0.1"),
+    ("", ""),
+    (None, ""),
+    ("localhost, 127.0.0.1 , [::1]", "localhost,127.0.0.1,::1"),
+    ("[::1]:8000", "::1"),
+    ("[2001:db8::1]", "2001:db8::1"),
+    ("*.example.com", "*.example.com"),
+    (".example.com", ".example.com"),
+    ("example.com:8080", "example.com:8080"),
+    ("example.com:abc", ""),
+    ("http://example.com", ""),
+    ("[not-an-ip]", ""),
+    ("[::1", ""),
+    ("exa mple.com", ""),
+    (",,", ""),
+    ("  ", ""),
+])
+def test_clean_no_proxy_variants(raw, expected):
+    assert clean_no_proxy(raw) == expected
+
+
+@pytest.mark.parametrize("raw", [
+    "[::1]", "::1", "localhost,127.0.0.1,[::1]", "", "example.com:abc",
+])
+def test_httpx_client_constructs_after_cleaning(raw, monkeypatch):
+    monkeypatch.setenv("NO_PROXY", raw)
+    monkeypatch.setenv("no_proxy", raw)
+    with sanitized_no_proxy_env():
+        client = httpx.Client(base_url="https://example.com", trust_env=True)
+    client.close()
+    # Original env restored untouched.
+    assert os.environ["NO_PROXY"] == raw
+    assert os.environ["no_proxy"] == raw
+
+
+def test_mcp_remote_client_survives_bracketed_ipv6(monkeypatch):
+    monkeypatch.setattr(mcp_server, "HUB_URL", "https://hub.example.com")
+    monkeypatch.setenv("NO_PROXY", "localhost,127.0.0.1,[::1]")
+    monkeypatch.setenv("no_proxy", "localhost,127.0.0.1,[::1]")
+    client = mcp_server._client()
+    client.close()
+
+
+def test_mcp_local_client_stays_direct(monkeypatch):
+    monkeypatch.setattr(mcp_server, "HUB_URL", "http://127.0.0.1:8000")
+    monkeypatch.setenv("NO_PROXY", "[::1]")
+    monkeypatch.setenv("no_proxy", "[::1]")
+    client = mcp_server._client()
+    client.close()

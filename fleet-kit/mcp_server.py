@@ -37,6 +37,8 @@ from typing import Any
 import httpx
 from mcp.server.fastmcp import FastMCP
 
+from app.proxy_env import sanitized_no_proxy_env
+
 HUB_URL = os.environ.get("FLEET_HUB_URL", "http://127.0.0.1:8000").rstrip("/")
 AGENT_KEY = os.environ.get("FLEET_AGENT_API_KEY", "")
 AGENT_ID = os.environ.get("FLEET_AGENT_ID", "")
@@ -87,11 +89,12 @@ def _is_local_hub(url: str) -> bool:
 def _client() -> httpx.Client:
     # Local Hub stays direct (trust_env=False); remote/cloud Hub honours
     # system proxy env vars so agents behind a proxy can reach it.
-    return httpx.Client(
-        base_url=HUB_URL,
-        timeout=30.0,
-        trust_env=not _is_local_hub(HUB_URL),
-    )
+    # NO_PROXY is cleaned first: a bracketed "[::1]" entry makes httpx
+    # raise InvalidURL while constructing the client (2026-12-23).
+    if _is_local_hub(HUB_URL):
+        return httpx.Client(base_url=HUB_URL, timeout=30.0, trust_env=False)
+    with sanitized_no_proxy_env():
+        return httpx.Client(base_url=HUB_URL, timeout=30.0, trust_env=True)
 
 
 def _json(resp: httpx.Response) -> Any:

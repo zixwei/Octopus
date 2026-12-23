@@ -52,6 +52,7 @@ import time
 from datetime import datetime, timedelta, timezone
 
 from app import config
+from app.proxy_env import sanitized_no_proxy_env
 from app import observability as audit
 from app import storage as db
 from app.messaging import now_iso
@@ -541,10 +542,13 @@ def neon_fetcher(cursor):
         f" expires_at, updated_at, version, source, payment_ref"
         f" FROM {table} WHERE updated_at > $1"
         f" ORDER BY updated_at LIMIT 500")
-    response = httpx.post(
-        url, json={"query": query, "params": [cursor or ""]},
-        headers={"Neon-Connection-String": connection_string},
-        timeout=15.0)
+    # Clean NO_PROXY first: "[::1]" makes httpx (trust_env default)
+    # raise InvalidURL before the request is even sent.
+    with sanitized_no_proxy_env():
+        response = httpx.post(
+            url, json={"query": query, "params": [cursor or ""]},
+            headers={"Neon-Connection-String": connection_string},
+            timeout=15.0)
     response.raise_for_status()
     payload = response.json()
     rows = payload.get("rows", payload if isinstance(payload, list) else [])
