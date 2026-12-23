@@ -1,7 +1,7 @@
 {
-  "notes": "0.1.93: #398 connector/storage/task UI, #399 entitlement gate, #400/#401 internal A2A, #402 embedded MCP facade. Reconnect cloud Hub after update.",
-  "version": "0.1.93",
-  "windows_sha256": "032ccbc6bee71b5ac7927b8b3e0c27b953972234b3bd66398bc78cd37710d060",
+  "notes": "0.1.94: anti-crack 4a per-account device limit (#405), thin client default cloud with embedded Hub advanced-only and required update sha256 (#408), MCP NO_PROXY [::1] fix so remote Hub calls no longer crash on httpx trust_env parsing (#410). Entitlement/device gates default off. Reconnect cloud Hub after update.",
+  "version": "0.1.94",
+  "windows_sha256": "94ff4df589e938b0bca75d3f1b37d782879c5abe17237bf6300180b38c245cbc",
   "windows_size_mb": 52.3,
-  "windows_url": "https://github.com/zixwei/Octopus/releases/download/v0.1.93/octopus-setup-0.1.93.exe"
+  "windows_url": "https://github.com/zixwei/Octopus/releases/download/v0.1.94/octopus-setup-0.1.94.exe"
 }
