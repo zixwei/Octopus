@@ -9,6 +9,7 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'account_profile.dart';
 import 'google_oauth.dart';
 import 'l10n.dart';
+import 'app_log.dart';
 
 /// App 首启登录 (docs/google-login.md): 登录页 -> Google 登录 / 跳过先本地使用。
 ///
@@ -416,7 +417,7 @@ class LoginController extends ChangeNotifier {
           } else {
             await _storage.write(key, prev);
           }
-        } catch (_) {
+        } catch (_swE, _swSt) { logSwallowed('login_controller.dart', _swE, _swSt);
           // 回滚尽力而为: 指针未提交, 重启仍以旧指针为准。
         }
       }
@@ -435,7 +436,7 @@ class LoginController extends ChangeNotifier {
         return false;
       }
       await _storage.write(keyActiveProfile, profile.value); // 提交点。
-    } catch (_) {
+    } catch (_swE, _swSt) { logSwallowed('login_controller.dart', _swE, _swSt);
       await rollback();
       rethrow;
     }
@@ -443,7 +444,7 @@ class LoginController extends ChangeNotifier {
     _knownProfiles = nextKnown;
     try {
       await _storage.write(keyIdentity, raw); // 降级兼容, 最佳努力。
-    } catch (_) {
+    } catch (_swE, _swSt) { logSwallowed('login_controller.dart', _swE, _swSt);
       // 指针已提交; 旧单键滞后只影响降级版读取, 下次落盘再双写。
     }
     return true;
@@ -460,7 +461,7 @@ class LoginController extends ChangeNotifier {
         if (p != null && !p.isLocal && !out.contains(p)) out.add(p);
       }
       return out.take(32).toList();
-    } catch (_) {
+    } catch (_swE, _swSt) { logSwallowed('login_controller.dart', _swE, _swSt);
       return <AccountProfileId>[];
     }
   }
@@ -470,7 +471,7 @@ class LoginController extends ChangeNotifier {
   Future<void> _restore() async {
     try {
       _configured = await _flow.isConfigured();
-    } catch (_) {
+    } catch (_swE, _swSt) { logSwallowed('login_controller.dart', _swE, _swSt);
       _configured = false;
     }
     LoginPhase next = LoginPhase.needsChoice;
@@ -485,12 +486,12 @@ class LoginController extends ChangeNotifier {
       bool ownerReadFailed = false;
       try {
         knownRaw = await _storage.read(keyKnownProfiles);
-      } catch (_) {
+      } catch (_swE, _swSt) { logSwallowed('login_controller.dart', _swE, _swSt);
         ownerReadFailed = true;
       }
       try {
         legacyRaw = await _storage.read(keyIdentity);
-      } catch (_) {
+      } catch (_swE, _swSt) { logSwallowed('login_controller.dart', _swE, _swSt);
         ownerReadFailed = true;
       }
       _knownProfiles = _parseKnownProfiles(knownRaw);
@@ -533,7 +534,7 @@ class LoginController extends ChangeNotifier {
             _activeProfile = profile;
             try {
               await _persistIdentity(identity);
-            } catch (_) {
+            } catch (_swE, _swSt) { logSwallowed('login_controller.dart', _swE, _swSt);
               // 认领写不进去不影响本次登录态, 下次启动再认领。
               // 指针仍不存在且旧单键仍在, 重启仍认领同一账号。
               _activeProfile = profile;
@@ -550,7 +551,7 @@ class LoginController extends ChangeNotifier {
       } else {
         _activeProfile = AccountProfileId.local;
       }
-    } catch (_) {
+    } catch (_swE, _swSt) { logSwallowed('login_controller.dart', _swE, _swSt);
       // 安全存储不可用: 显示登录页, "跳过"仍可用 (只是不能记住)。
       if (!ownerDerived) _legacyHubOwner = null;
       identity = null;
@@ -585,7 +586,7 @@ class LoginController extends ChangeNotifier {
         await _storage.write(keySkipped, '1');
         try {
           await _storage.write(keyActiveProfile, target.value); // 提交点。
-        } catch (_) {
+        } catch (_swE, _swSt) { logSwallowed('login_controller.dart', _swE, _swSt);
           // 指针未提交: skipped 回滚, 重启仍是旧账号会话。
           try {
             if (prevSkipped == null) {
@@ -593,7 +594,7 @@ class LoginController extends ChangeNotifier {
             } else {
               await _storage.write(keySkipped, prevSkipped);
             }
-          } catch (_) {}
+          } catch (_swE, _swSt) { logSwallowed('login_controller.dart', _swE, _swSt);}
           rethrow;
         }
         _sessionGeneration++;
@@ -613,7 +614,7 @@ class LoginController extends ChangeNotifier {
       await _persistIdentity(identity);
       try {
         await _storage.delete(keySkipped);
-      } catch (_) {}
+      } catch (_swE, _swSt) { logSwallowed('login_controller.dart', _swE, _swSt);}
       _sessionGeneration++;
       _identity = identity;
       _message = null;
@@ -622,7 +623,7 @@ class LoginController extends ChangeNotifier {
       unawaited(_backfillAvatar(identity));
       unawaited(syncIdentity());
       return true;
-    } catch (_) {
+    } catch (_swE, _swSt) { logSwallowed('login_controller.dart', _swE, _swSt);
       return false;
     }
   }
@@ -656,7 +657,7 @@ class LoginController extends ChangeNotifier {
               _identity?.accountRefHash == identity.accountRefHash,
         ),
       );
-    } catch (_) {
+    } catch (_swE, _swSt) { logSwallowed('login_controller.dart', _swE, _swSt);
       // 存不下只影响下次启动, 本次显示已用上。
     }
   }
@@ -693,7 +694,7 @@ class LoginController extends ChangeNotifier {
       _message = e.message;
       notifyListeners();
       return;
-    } catch (_) {
+    } catch (_swE, _swSt) { logSwallowed('login_controller.dart', _swE, _swSt);
       _phase = _phaseBeforeSignIn;
       _message = tr('Google 登录失败, 请重试');
       notifyListeners();
@@ -708,9 +709,9 @@ class LoginController extends ChangeNotifier {
         await _persistIdentity(identity);
         try {
           await _storage.delete(keySkipped);
-        } catch (_) {}
+        } catch (_swE, _swSt) { logSwallowed('login_controller.dart', _swE, _swSt);}
       });
-    } catch (_) {
+    } catch (_swE, _swSt) { logSwallowed('login_controller.dart', _swE, _swSt);
       // F4a: 保存失败不翻会话。持久化指针仍指向旧账号, 内存
       // 就保留旧档案/旧阶段, 不能让新账号会话写进新目录而
       // 重启后静默回到旧账号、数据成孤儿。
@@ -740,7 +741,7 @@ class LoginController extends ChangeNotifier {
     try {
       await _storage.write(keySkipped, '1');
       await _storage.write(keyActiveProfile, AccountProfileId.local.value);
-    } catch (_) {
+    } catch (_swE, _swSt) { logSwallowed('login_controller.dart', _swE, _swSt);
       // 记不住只是下次再问一次。
     }
     _sessionGeneration++;
@@ -757,7 +758,7 @@ class LoginController extends ChangeNotifier {
     if (_phase != LoginPhase.localOnly) return;
     try {
       await _storage.delete(keySkipped);
-    } catch (_) {
+    } catch (_swE, _swSt) { logSwallowed('login_controller.dart', _swE, _swSt);
       // 忽略: 只影响下次启动是否直接进主壳。
     }
     _message = null;
@@ -780,7 +781,7 @@ class LoginController extends ChangeNotifier {
     // restore 当成旧版本升级认领复活。
     try {
       await _storage.write(keyActiveProfile, AccountProfileId.local.value);
-    } catch (_) {
+    } catch (_swE, _swSt) { logSwallowed('login_controller.dart', _swE, _swSt);
       _message = tr('退出登录失败, 已保留登录状态, 请重试');
       notifyListeners();
       return;
@@ -790,7 +791,7 @@ class LoginController extends ChangeNotifier {
     Future<void> bestEffort(Future<void> Function() op) async {
       try {
         await op();
-      } catch (_) {
+      } catch (_swE, _swSt) { logSwallowed('login_controller.dart', _swE, _swSt);
         cleanupFailed = true;
       }
     }
@@ -829,7 +830,7 @@ class LoginController extends ChangeNotifier {
     if (!isSignedIn || identity == null || hook == null) return;
     try {
       await hook(identity);
-    } catch (_) {
+    } catch (_swE, _swSt) { logSwallowed('login_controller.dart', _swE, _swSt);
       // 尽力而为。
     }
   }

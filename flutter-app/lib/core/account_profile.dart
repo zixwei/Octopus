@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
+import 'app_log.dart';
 
 /// Windows 多账号隔离 (借鉴思路, 独立实现): 每个账号一份独立的
 /// 数据目录, 形如 WebView2 给每个账号单独的 UserDataFolder ——
@@ -316,7 +317,7 @@ Future<bool> recordLegacyHubOwner({
       separator: separator,
     );
     return recorded != null;
-  } catch (_) {
+  } catch (_swE, _swSt) { logSwallowed('account_profile.dart', _swE, _swSt);
     return false;
   }
 }
@@ -449,7 +450,7 @@ Future<LegacyAdoption> adoptLegacyHubDataDir({
       ),
     );
     return LegacyAdoption.ready;
-  } catch (_) {
+  } catch (_swE, _swSt) { logSwallowed('account_profile.dart', _swE, _swSt);
     return LegacyAdoption.deferred;
   }
 }

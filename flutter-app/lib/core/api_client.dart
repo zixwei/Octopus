@@ -13,6 +13,7 @@ import 'config.dart';
 import 'errors.dart';
 import 'models.dart';
 import 'l10n.dart';
+import 'app_log.dart';
 
 final Provider<ApiClient> apiClientProvider = Provider<ApiClient>(
   (ref) => ApiClient(authStore: ref.watch(authStoreProvider)),
@@ -131,7 +132,7 @@ class ApiClient {
   dynamic _deepCopy(dynamic data) {
     try {
       return jsonDecode(jsonEncode(data));
-    } catch (_) {
+    } catch (_swE, _swSt) { logSwallowed('api_client.dart', _swE, _swSt);
       return null;
     }
   }
@@ -167,7 +168,7 @@ class ApiClient {
           for (final String k in qkeys) k: queryParameters![k],
         },
       });
-    } catch (_) {
+    } catch (_swE, _swSt) { logSwallowed('api_client.dart', _swE, _swSt);
       // Unencodable query value bypasses cache, snapshot still applies.
       return load(_snapshotOptions(hubUrl, tenantKey));
     }
@@ -386,7 +387,7 @@ class ApiClient {
         final dynamic raw = data[name];
         if (raw is! List) return null;
         return raw.map((dynamic e) => parse(_asListItem(e))).toList();
-      } catch (_) {
+      } catch (_swE, _swSt) { logSwallowed('api_client.dart', _swE, _swSt);
         return null;
       }
     }
@@ -536,7 +537,7 @@ class ApiClient {
           .whereType<Map<String, dynamic>>()
           .map(SecretExpiryReminder.fromJson)
           .toList();
-    } catch (_) {
+    } catch (_swE, _swSt) { logSwallowed('api_client.dart', _swE, _swSt);
       return const <SecretExpiryReminder>[];
     }
   }
@@ -1193,7 +1194,7 @@ class ApiClient {
       if (dateHeader is String && dateHeader.isNotEmpty) {
         try {
           serverTime = HttpDate.parse(dateHeader).toUtc();
-        } catch (_) {
+        } catch (_swE, _swSt) { logSwallowed('api_client.dart', _swE, _swSt);
           serverTime = null;
         }
       }
@@ -1789,13 +1790,13 @@ class ApiClient {
         if (rawBody is List<int>) {
           try {
             rawBody = jsonDecode(utf8.decode(rawBody));
-          } catch (_) {
+          } catch (_swE, _swSt) { logSwallowed('api_client.dart', _swE, _swSt);
             rawBody = null;
           }
         } else if (rawBody is String && rawBody.trim().startsWith('{')) {
           try {
             rawBody = jsonDecode(rawBody);
-          } catch (_) {
+          } catch (_swE, _swSt) { logSwallowed('api_client.dart', _swE, _swSt);
             // 保留字符串, _readBackendMessage 读不到就走默认文案。
           }
         }

@@ -1,6 +1,7 @@
 import 'errors.dart';
 import 'login_controller.dart';
 import 'models.dart';
+import 'app_log.dart';
 
 /// 把登录身份绑到成员订阅 (Hub: POST /agents/{id}/identity)。
 ///
@@ -36,7 +37,7 @@ Future<IdentityBindingReport> bindIdentityToMembers(
   final List<Agent> agents;
   try {
     agents = await listAgents();
-  } catch (_) {
+  } catch (_swE, _swSt) { logSwallowed('identity_binding.dart', _swE, _swSt);
     report.listFailed = true;
     return report;
   }
@@ -68,7 +69,7 @@ Future<IdentityBindingReport> bindIdentityToMembers(
       } else {
         report.failed++;
       }
-    } catch (_) {
+    } catch (_swE, _swSt) { logSwallowed('identity_binding.dart', _swE, _swSt);
       report.failed++;
     }
   }

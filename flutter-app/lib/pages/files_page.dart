@@ -14,6 +14,7 @@ import '../theme/app_theme.dart';
 import '../widgets/app_top_bar.dart';
 import 'agents_page.dart' show uploadMimeFor;
 import '../core/l10n.dart';
+import '../core/app_log.dart';
 
 /// 共享文件库页: 本租户的文件列表 / 上传 / 下载 / 删除。
 /// 程序端用租户 key, agent 用 agent key, 同一个库; 上限以 Hub
@@ -82,7 +83,7 @@ class _FilesPageState extends ConsumerState<FilesPage> {
               : e.message;
         }
       });
-    } catch (_) {
+    } catch (_swE, _swSt) { logSwallowed('files_page.dart', _swE, _swSt);
       if (!mounted || seq != _loadSeq) return;
       setState(() {
         _loading = false;
@@ -101,7 +102,7 @@ class _FilesPageState extends ConsumerState<FilesPage> {
     try {
       picked = await FilePicker.platform
           .pickFiles(allowMultiple: false, withData: true);
-    } catch (_) {
+    } catch (_swE, _swSt) { logSwallowed('files_page.dart', _swE, _swSt);
       if (mounted) _snack(tr('上传失败: 无法打开文件选择'));
       return;
     }
@@ -130,7 +131,7 @@ class _FilesPageState extends ConsumerState<FilesPage> {
       await _load();
     } on ApiException catch (e) {
       if (mounted) _snack(trf('上传失败: {0}', <Object?>[e.message]));
-    } catch (_) {
+    } catch (_swE, _swSt) { logSwallowed('files_page.dart', _swE, _swSt);
       if (mounted) _snack(tr('上传失败, 请重试'));
     } finally {
       if (mounted) setState(() => _uploading = false);
@@ -157,7 +158,7 @@ class _FilesPageState extends ConsumerState<FilesPage> {
       if (mounted) _snack(trf('已保存到 {0}', <Object?>[path]));
     } on ApiException catch (e) {
       if (mounted) _snack(trf('下载失败: {0}', <Object?>[e.message]));
-    } catch (_) {
+    } catch (_swE, _swSt) { logSwallowed('files_page.dart', _swE, _swSt);
       if (mounted) _snack(tr('下载失败, 请重试'));
     } finally {
       if (mounted) setState(() => _busyIds.remove(file.fileId));
@@ -191,7 +192,7 @@ class _FilesPageState extends ConsumerState<FilesPage> {
       await _load();
     } on ApiException catch (e) {
       if (mounted) _snack(trf('删除失败: {0}', <Object?>[e.message]));
-    } catch (_) {
+    } catch (_swE, _swSt) { logSwallowed('files_page.dart', _swE, _swSt);
       if (mounted) _snack(tr('删除失败, 请重试'));
     } finally {
       if (mounted) setState(() => _busyIds.remove(file.fileId));

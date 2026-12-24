@@ -7,6 +7,7 @@ import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
 import 'account_profile.dart';
 import 'l10n.dart';
+import 'app_log.dart';
 
 /// 内嵌 Hub 预置的租户, 与 fleet-kit/start_hub.py 的 TENANT 一致。
 const String kEmbeddedTenantId = 'demo-tenant';
@@ -342,7 +343,7 @@ class EmbeddedHubController extends ChangeNotifier {
     if (switching != null) {
       try {
         await switching;
-      } catch (_) {
+      } catch (_swE, _swSt) { logSwallowed('embedded_hub.dart', _swE, _swSt);
         // 上一次切换失败不堵本次启动 (M-switch-queue)。
       }
     }
@@ -387,7 +388,7 @@ class EmbeddedHubController extends ChangeNotifier {
     if (inFlight != null) {
       try {
         await inFlight;
-      } catch (_) {
+      } catch (_swE, _swSt) { logSwallowed('embedded_hub.dart', _swE, _swSt);
         // 被 stop 打断的旧启动失败不阻止换档案。
       }
     }
@@ -419,7 +420,7 @@ class EmbeddedHubController extends ChangeNotifier {
     if (process != null) {
       try {
         await process.stdin.close();
-      } catch (_) {
+      } catch (_swE, _swSt) { logSwallowed('embedded_hub.dart', _swE, _swSt);
         // 管道已断: Hub 已经在退出。
       }
       await process.exitCode.timeout(stopTimeout, onTimeout: () {

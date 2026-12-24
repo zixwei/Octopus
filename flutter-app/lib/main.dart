@@ -43,6 +43,7 @@ import 'widgets/nav_badge.dart';
 import 'widgets/password_field.dart';
 import 'widgets/window_controls.dart';
 import 'core/l10n.dart';
+import 'core/app_log.dart';
 
 final GlobalKey<ScaffoldMessengerState> rootScaffoldMessengerKey =
     GlobalKey<ScaffoldMessengerState>();
@@ -128,7 +129,7 @@ class PrefsStore {
           });
         }
       }
-    } catch (_) {
+    } catch (_swE, _swSt) { logSwallowed('main.dart', _swE, _swSt);
       // 损坏按默认值处理。
     }
     return out;
@@ -140,7 +141,7 @@ class PrefsStore {
   static Future<String?> readPendingInstaller() async {
     try {
       return await _storage.read(key: _keyPendingInstaller);
-    } catch (_) {
+    } catch (_swE, _swSt) { logSwallowed('main.dart', _swE, _swSt);
       return null;
     }
   }
@@ -175,7 +176,7 @@ class PrefsStore {
   static Future<String?> readPendingInstallerSha256() async {
     try {
       return await _storage.read(key: _keyPendingInstallerSha256);
-    } catch (_) {
+    } catch (_swE, _swSt) { logSwallowed('main.dart', _swE, _swSt);
       return null;
     }
   }
@@ -197,7 +198,7 @@ class PrefsStore {
       final String? version = await _storage.read(key: _keyLastLaunchedUpdate);
       final String? at = await _storage.read(key: _keyLastLaunchedUpdateAt);
       return (version: version, at: at == null ? null : DateTime.tryParse(at));
-    } catch (_) {
+    } catch (_swE, _swSt) { logSwallowed('main.dart', _swE, _swSt);
       return (version: null, at: null);
     }
   }
@@ -212,7 +213,7 @@ class PrefsStore {
       final String? v = await _storage.read(key: _keyLastUpdateError);
       if (v != null) await _storage.delete(key: _keyLastUpdateError);
       return v;
-    } catch (_) {
+    } catch (_swE, _swSt) { logSwallowed('main.dart', _swE, _swSt);
       return null;
     }
   }
@@ -220,7 +221,7 @@ class PrefsStore {
   static Future<WindowBounds?> readWindowBounds() async {
     try {
       return WindowBounds.decode(await _storage.read(key: _keyWindowBounds));
-    } catch (_) {
+    } catch (_swE, _swSt) { logSwallowed('main.dart', _swE, _swSt);
       return null;
     }
   }
@@ -244,7 +245,7 @@ void syncWindowFrameTheme(bool dark) {
       await _windowFrameChannel.invokeMethod<void>('setDark', dark);
       await windowManager.setBackgroundColor(
           dark ? AppColors.darkBackground : AppColors.lightBackground);
-    } catch (_) {
+    } catch (_swE, _swSt) { logSwallowed('main.dart', _swE, _swSt);
       // 无原生实现 (测试) 不影响界面; 清掉标记, 下次 build 再试,
       // 免得通道瞬时失败后边框颜色永远停在旧值。
       if (_lastFrameDark == dark) _lastFrameDark = null;
@@ -270,11 +271,11 @@ Future<WindowBounds?> readValidatedWindowBounds() async {
     Rect? primaryArea;
     try {
       primaryArea = visibleAreaOf(await screenRetriever.getPrimaryDisplay());
-    } catch (_) {
+    } catch (_swE, _swSt) { logSwallowed('main.dart', _swE, _swSt);
       // 主屏拿不到就钳进第一块可见区 (clampToVisibleAreas 内回退)。
     }
     return saved.clampToVisibleAreas(areas, primaryArea: primaryArea);
-  } catch (_) {
+  } catch (_swE, _swSt) { logSwallowed('main.dart', _swE, _swSt);
     return null;
   }
 }
@@ -305,7 +306,7 @@ class _RememberWindowBounds with WindowListener {
       if (rect == null) return;
       await PrefsStore.writeWindowBounds(
           WindowBounds(rect: rect, maximized: maximized));
-    } catch (_) {
+    } catch (_swE, _swSt) { logSwallowed('main.dart', _swE, _swSt);
       // 存不上不影响使用, 下次回退默认尺寸。
     }
   }
@@ -336,7 +337,7 @@ Future<void> updatePref(String key, dynamic value) async {
   if (key == 'language') appLanguage.value = value as String;
   try {
     await PrefsStore.write(next);
-  } catch (_) {
+  } catch (_swE, _swSt) { logSwallowed('main.dart', _swE, _swSt);
     final Map<String, dynamic> restored = Map<String, dynamic>.of(appPrefs.value);
     if (hadOld) {
       restored[key] = old;
@@ -398,7 +399,7 @@ Future<void> main() async {
       // 缺失/格式错一律删文件清 pending, 不 launch (fail-closed)。
       try {
         await File(pending).delete();
-      } catch (_) {}
+      } catch (_swE, _swSt) { logSwallowed('main.dart', _swE, _swSt);}
       await PrefsStore.clearPendingInstaller();
       await PrefsStore.writeLastUpdateError(
           tr('已下载的更新包哈希校验失败, 已删除, 请在设置里重新检查更新'));
@@ -434,7 +435,7 @@ Future<void> main() async {
         await windowManager.focus();
       },
     );
-  } catch (_) {
+  } catch (_swE, _swSt) { logSwallowed('main.dart', _swE, _swSt);
     // 通知通道不可用不影响主流程。
   }
   // 默认 16:9 (1280x720); 有上次尺寸/位置就恢复, 最大化状态一并恢复。
@@ -482,7 +483,7 @@ class _StopHubOnClose with WindowListener {
     try {
       await tunnel.stop();
       await embeddedHub.stop();
-    } catch (_) {
+    } catch (_swE, _swSt) { logSwallowed('main.dart', _swE, _swSt);
       // 停不掉也要退出: Hub 会因 stdin EOF / 父进程退出自行停止。
     }
     await windowManager.destroy();
@@ -810,7 +811,7 @@ class _RootGateState extends ConsumerState<RootGate> {
         // 持久化首次判定 + 快照镜像, 更新后仍可证明远程。
         await authStore.setHubMode(mode);
       }
-    } catch (_) {
+    } catch (_swE, _swSt) { logSwallowed('main.dart', _swE, _swSt);
       // 安全存储不可用且无镜像证据: 恢复页重试/明确选本地,
       // 绝不静默回落本地空 Hub。
       if (mounted) {
@@ -1536,7 +1537,7 @@ class _MainShellState extends ConsumerState<MainShell> {
       final Future<int?> countFuture = () async {
         try {
           return await api.pendingApprovalCount();
-        } catch (_) {
+        } catch (_swE, _swSt) { logSwallowed('main.dart', _swE, _swSt);
           return null;
         }
       }();
@@ -1544,7 +1545,7 @@ class _MainShellState extends ConsumerState<MainShell> {
         if (!fetchList) return null;
         try {
           return await api.listApprovals(status: 'pending', limit: 100);
-        } catch (_) {
+        } catch (_swE, _swSt) { logSwallowed('main.dart', _swE, _swSt);
           return null;
         }
       }();
@@ -1567,7 +1568,7 @@ class _MainShellState extends ConsumerState<MainShell> {
       for (final Approval a in pending.where((Approval a) => !seen.contains(a.approvalId))) {
         await _notify(tr('新的待批准项'), '${a.operation} · ${a.target}', 'approvals');
       }
-    } catch (_) {
+    } catch (_swE, _swSt) { logSwallowed('main.dart', _swE, _swSt);
       // 角标拉取失败: 保留旧值, 不弹错。
     }
   }
@@ -1587,7 +1588,7 @@ class _MainShellState extends ConsumerState<MainShell> {
         if (mounted && _badgeGate.accept(generation)) {
           setState(() => _unreadCount = unreadTotalCount(unread));
         }
-      } catch (_) {}
+      } catch (_swE, _swSt) { logSwallowed('main.dart', _swE, _swSt);}
     }();
     final Future<void> taskFuture = () async {
       try {
@@ -1595,7 +1596,7 @@ class _MainShellState extends ConsumerState<MainShell> {
         if (mounted && _badgeGate.accept(generation)) {
           setState(() => _taskCount = count);
         }
-      } catch (_) {}
+      } catch (_swE, _swSt) { logSwallowed('main.dart', _swE, _swSt);}
     }();
     await Future.wait(<Future<void>>[unreadFuture, taskFuture]);
   }
@@ -1622,7 +1623,7 @@ class _MainShellState extends ConsumerState<MainShell> {
         notificationDetails: const NotificationDetails(),
         payload: payload,
       );
-    } catch (_) {
+    } catch (_swE, _swSt) { logSwallowed('main.dart', _swE, _swSt);
       // 通知通道不可用: 静默, 角标仍在。
     }
   }
@@ -2179,10 +2180,10 @@ Future<String?> takeUpdateErrorSentinel({String? path}) async {
     final String code = match?.group(1) ?? tr('未知');
     return trf('上次自动安装失败 (安装器退出码 {0}), 已保留当前版本, 请在设置里重新检查更新',
         <Object?>[code]);
-  } catch (_) {
+  } catch (_swE, _swSt) { logSwallowed('main.dart', _swE, _swSt);
     try {
       await file.delete();
-    } catch (_) {}
+    } catch (_swE, _swSt) { logSwallowed('main.dart', _swE, _swSt);}
     return tr('上次自动安装失败, 已保留当前版本, 请在设置里重新检查更新');
   }
 }
@@ -2235,7 +2236,7 @@ Future<void> launchInstallerAfterExit(String installerPath) async {
   try {
     final File stale = File(updateErrorSentinelPath());
     if (await stale.exists()) await stale.delete();
-  } catch (_) {}
+  } catch (_swE, _swSt) { logSwallowed('main.dart', _swE, _swSt);}
   final String bat =
       '${Directory.systemTemp.path}${Platform.pathSeparator}' +
       'octopus-update-${DateTime.now().millisecondsSinceEpoch}.bat';
@@ -2423,7 +2424,7 @@ class UpdateService extends ChangeNotifier {
         try {
           // 等本进程退出、AppMutex 释放后再起安装器 (#jfkinx)。
           await launchInstallerAfterExit(path);
-        } catch (_) {
+        } catch (_swE, _swSt) { logSwallowed('main.dart', _swE, _swSt);
           if (embeddedHub.mode == HubMode.embedded) {
             unawaited(embeddedHub.start());
           }
@@ -2453,7 +2454,7 @@ class UpdateService extends ChangeNotifier {
     try {
       final File f = File(path);
       if (await f.exists()) await f.delete();
-    } catch (_) {}
+    } catch (_swE, _swSt) { logSwallowed('main.dart', _swE, _swSt);}
   }
 
   /// 校验下载的安装器: 内容类型不得是 text/html; sha256 必填
@@ -2643,7 +2644,7 @@ class _SettingsPanelState extends ConsumerState<SettingsPanel> {
       onChanged: (bool v) async {
         try {
           await updatePref(key, v);
-        } catch (_) {
+        } catch (_swE, _swSt) { logSwallowed('main.dart', _swE, _swSt);
           showGlobalError(tr('保存设置失败, 已恢复原值'));
         }
         // 刚打开自动更新就立刻查一次, 不等下个定时复查 (#jfkinx)。
@@ -2669,7 +2670,7 @@ class _SettingsPanelState extends ConsumerState<SettingsPanel> {
             if (v == null) return;
             try {
               await updatePref(key, v);
-            } catch (_) {
+            } catch (_swE, _swSt) { logSwallowed('main.dart', _swE, _swSt);
               showGlobalError(tr('保存设置失败, 已恢复原值'));
             }
             if (mounted) setState(() {});
@@ -2735,7 +2736,7 @@ class _SettingsPanelState extends ConsumerState<SettingsPanel> {
     if (dir == null) return;
     try {
       await Process.start('explorer.exe', <String>[dir]);
-    } catch (_) {
+    } catch (_swE, _swSt) { logSwallowed('main.dart', _swE, _swSt);
       showGlobalError(trf('无法打开日志文件夹: {0}', <Object?>[dir]));
     }
   }

@@ -17,6 +17,7 @@ import 'agents_page.dart' show kSeedAgentIds;
 import '../theme/app_theme.dart';
 import '../widgets/app_top_bar.dart';
 import '../core/l10n.dart';
+import '../core/app_log.dart';
 
 enum _ApprovalFilter { all, pending, granted, denied }
 
@@ -180,7 +181,7 @@ class _ApprovalsPageState extends ConsumerState<ApprovalsPage> {
           if (mounted && generation == _loadGeneration) {
             setState(() => _serverPendingCount = n);
           }
-        } catch (_) {}
+        } catch (_swE, _swSt) { logSwallowed('approvals_page.dart', _swE, _swSt);}
       }());
       final List<Approval> rest = await client.listApprovals(limit: 200);
       final Set<String> seen = pending.map((Approval a) => a.approvalId).toSet();
@@ -237,7 +238,7 @@ class _ApprovalsPageState extends ConsumerState<ApprovalsPage> {
         _membersState = _MembersState.loaded;
         _membersStale = false;
       });
-    } catch (_) {
+    } catch (_swE, _swSt) { logSwallowed('approvals_page.dart', _swE, _swSt);
       if (!mounted || generation != _membersGeneration) return;
       // 成员列表拿不到时仍显示审批记录, 不整页报错; 但未 settled
       // 不得宣称全部处理完。已 settled 的刷新失败保留成员卡,
@@ -316,7 +317,7 @@ class _ApprovalsPageState extends ConsumerState<ApprovalsPage> {
         _fleetLoadedOnce = true;
         _fleetStale = false;
       });
-    } catch (_) {
+    } catch (_swE, _swSt) { logSwallowed('approvals_page.dart', _swE, _swSt);
       if (!mounted || generation != _fleetGeneration) return;
       // P1: 失败标陈旧, 保留已渲染分组, 阻断 all-done 宣称。
       setState(() => _fleetStale = true);
@@ -490,7 +491,7 @@ class _ApprovalsPageState extends ConsumerState<ApprovalsPage> {
           ),
         );
       }
-    } catch (_) {
+    } catch (_swE, _swSt) { logSwallowed('approvals_page.dart', _swE, _swSt);
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(content: Text(tr('批准失败'))),
@@ -522,7 +523,7 @@ class _ApprovalsPageState extends ConsumerState<ApprovalsPage> {
               .toList();
         });
         ok++;
-      } catch (_) {
+      } catch (_swE, _swSt) { logSwallowed('approvals_page.dart', _swE, _swSt);
         failed.add('${approval.operation} · ${approval.requestedBy} · '
             '${approval.approvalId.length > 8 ? approval.approvalId.substring(0, 8) : approval.approvalId}');
       } finally {
@@ -625,7 +626,7 @@ class _ApprovalsPageState extends ConsumerState<ApprovalsPage> {
             .read(apiClientProvider)
             .reviewFleetTask(task.taskId, true);
         done++;
-      } catch (_) {
+      } catch (_swE, _swSt) { logSwallowed('approvals_page.dart', _swE, _swSt);
         failed.add(task.taskId);
       }
     }
@@ -738,7 +739,7 @@ class _ApprovalsPageState extends ConsumerState<ApprovalsPage> {
         _grants = grants;
         _grantsStale = false;
       });
-    } catch (_) {
+    } catch (_swE, _swSt) { logSwallowed('approvals_page.dart', _swE, _swSt);
       if (!mounted) return;
       setState(() => _grantsStale = true);
     }
