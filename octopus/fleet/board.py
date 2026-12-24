@@ -1136,20 +1136,40 @@ class Board:
             self._event(t, role, "resume", t.id)
             return t
 
-    def void(self, task_id, role, reason="") -> Task:
+    def void(self, task_id, role, reason="", actor=None) -> Task:
+        """Void allowlist: TASK_TRANSITIONS states that may move to VOID
+        (open/pending_handoff/claimed/in_progress/blocked/in_review/
+        suspended). DONE/VOID are terminal and refused, not idempotent.
+        Dispatcher/reviewer keep the original path. LEAD_ROLE (mapped
+        server-side only, fleet.transition) may void a card it does not
+        hold -- the dispatcher == holder + reviewer unavailable
+        deadlock -- with a required reason; the event records
+        actor/role/reason/prev_state. The holder never voids its own
+        card, lead included."""
         with self._lock:
             role = self._norm(role)
             t = self._task(task_id)
             self.check_transition(t, TaskStatus.VOID)
-            if not self._can_close(t, role) and role != t.holder:
-                raise FleetError(f"only dispatcher/reviewer may void {task_id}")
-            if role == t.holder and (t.dispatcher or t.reviewer):
-                raise FleetError("executor may not void own task; dispatcher/reviewer decides")
+            prev_state = t.status.value
+            if role == LEAD_ROLE:
+                if t.holder is not None and self._norm(actor) == t.holder:
+                    raise FleetError(
+                        "executor may not void own task; lead holder included")
+                if not (reason or "").strip():
+                    raise FleetError("lead void requires a reason")
+                detail = (f"actor={self._norm(actor) or LEAD_ROLE} role={LEAD_ROLE} "
+                          f"prev_state={prev_state} reason={reason.strip()}")
+            else:
+                if not self._can_close(t, role) and role != t.holder:
+                    raise FleetError(f"only dispatcher/reviewer may void {task_id}")
+                if role == t.holder and (t.dispatcher or t.reviewer):
+                    raise FleetError("executor may not void own task; dispatcher/reviewer decides")
+                detail = reason
             self._end_attempt(t, AttemptStatus.RELEASED, reason or "void")
             t.status, t.holder, t.current_attempt, t.lease_expires = \
                 TaskStatus.VOID, None, None, None
             t.assignee = None
-            self._event(t, role, "void", t.id, reason)
+            self._event(t, role, "void", t.id, detail)
             return t
 
     def transition(self, task_id, target, role, reason="") -> Task:
