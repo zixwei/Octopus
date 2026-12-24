@@ -10,6 +10,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import 'auth_store.dart';
 import 'badge_refresh.dart';
+import 'billing_purchase.dart';
 import 'config.dart';
 import 'errors.dart';
 import 'models.dart';
@@ -728,6 +729,39 @@ class ApiClient {
   /// 原样返回整个响应体 (含顶层 subscription_status), 不当 404 处理。
   Future<Map<String, dynamic>> getAgentSubscription(String agentId) async {
     return get('/agents/${_enc(agentId)}/subscription');
+  }
+
+  /// GET /billing/plans: 收款门 enabled + 套餐列表。门关时客户端
+  /// 禁用购买按钮; 服务端仍须自校验门与套餐, 不信客户端。
+  Future<Map<String, dynamic>> getBillingPlans() async {
+    return get('/billing/plans');
+  }
+
+  /// POST /billing/checkout-session: 只创建支付会话, 本端不真收款。
+  /// 请求体按服务端 CheckoutIn: plan/success_url/cancel_url/
+  /// idempotency_key; 回跳址由 Hub https 地址拼, Hub 非 https
+  /// fail-closed 不发请求。idempotency_key 按购买尝试持久,
+  /// 同尝试重试复用同键防重复会话。
+  Future<Map<String, dynamic>> createBillingCheckoutSession(
+    String plan,
+    String idempotencyKey,
+  ) async {
+    final String hubUrl = await _authStore.readHubUrl();
+    final ({String successUrl, String cancelUrl})? urls =
+        billingReturnUrls(hubUrl);
+    if (urls == null) {
+      throw ApiException(
+          statusCode: null, message: tr('Hub 地址非 https, 无法创建支付会话'));
+    }
+    return post(
+      '/billing/checkout-session',
+      data: buildCheckoutRequest(
+        plan: plan,
+        successUrl: urls.successUrl,
+        cancelUrl: urls.cancelUrl,
+        idempotencyKey: idempotencyKey,
+      ),
+    );
   }
 
   /// POST /agents/{id}/identity: 把登录身份 (vendor + SHA-256 账号哈希) 绑到
