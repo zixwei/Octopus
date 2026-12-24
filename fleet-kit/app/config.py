@@ -93,6 +93,21 @@ ENTITLEMENT_WEBHOOK_SECRET = os.environ.get(
 
 # Anti-crack 4a device limit (app/device_limit.py). Default OFF, same
 # launch pattern as 1a; enabling is a public-beta step.
+# Payment entry (app/billing.py): US Stripe primary + PayPal
+# supplementary, Neon entitlement source of truth. Real collection
+# stays closed until the owner explicitly opens it: kill switch
+# default OFF and mode default disabled, both checked per call.
+# Provider secrets are environment/vault only, never committed.
+BILLING_ENABLED = _bool_env("AI_FLEET_BILLING_ENABLED", False)
+BILLING_MODE = os.environ.get("AI_FLEET_BILLING_MODE", "disabled")
+STRIPE_SECRET_KEY = os.environ.get("AI_FLEET_STRIPE_SECRET_KEY", "")
+STRIPE_WEBHOOK_SECRET = os.environ.get(
+    "AI_FLEET_STRIPE_WEBHOOK_SECRET", "")
+STRIPE_PRICE_MONTHLY = os.environ.get("AI_FLEET_STRIPE_PRICE_MONTHLY", "")
+STRIPE_PRICE_YEARLY = os.environ.get("AI_FLEET_STRIPE_PRICE_YEARLY", "")
+PAYPAL_CLIENT_ID = os.environ.get("AI_FLEET_PAYPAL_CLIENT_ID", "")
+PAYPAL_CLIENT_SECRET = os.environ.get("AI_FLEET_PAYPAL_CLIENT_SECRET", "")
+
 DEVICE_LIMIT_ENABLED = _bool_env("AI_FLEET_DEVICE_LIMIT_ENABLED", False)
 DEVICE_LIMIT_MAX = _int_env("AI_FLEET_DEVICE_LIMIT_MAX", 3, 1)
 DEVICE_ANOMALY_WARN_24H = _int_env("AI_FLEET_DEVICE_ANOMALY_WARN_24H", 2, 0)

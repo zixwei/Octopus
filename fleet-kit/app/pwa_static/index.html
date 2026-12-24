@@ -250,11 +250,23 @@
         </div>
       </section>
 
+      <section id="tab-billing" class="tab-panel">
+        <div style="margin:14px;">
+          <strong style="font-size:13px;">订阅</strong>
+          <div id="billing-status" style="font-size:12px;color:var(--muted);margin:8px 0;">加载中...</div>
+          <div id="billing-plans" class="cards-grid"></div>
+          <div style="font-size:12px;color:var(--muted);margin-top:8px;">
+            Windows / Mac 官网版: Stripe 主通道 (信用卡 / Apple Pay / Google Pay), PayPal 独立按钮补充. iOS 走 App Store 内购. 权益以订阅有效期为准.
+          </div>
+        </div>
+      </section>
+
       <nav class="bottom-nav">
         <button data-tab="chats" class="active" type="button">群聊</button>
         <button data-tab="tasks" type="button">任务</button>
         <button data-tab="fleet" type="button">成员与设备</button>
         <button data-tab="secrets" type="button">密钥库</button>
+        <button data-tab="billing" type="button">订阅</button>
       </nav>
     </div>
   </main>
@@ -955,6 +967,40 @@
     }
   };
   $("refresh-secrets-btn").onclick = loadSecrets;
+  async function loadBilling() {
+    const status = $("billing-status"), wrap = $("billing-plans");
+    try {
+      const data = await api("/billing/plans");
+      status.textContent = data.billing_enabled
+        ? "收款已开放 (" + data.mode + ")"
+        : "收款未开放, 暂不能购买";
+      wrap.innerHTML = "";
+      for (const p of data.plans) {
+        const card = document.createElement("div");
+        const btn = document.createElement("button");
+        btn.className = "btn primary"; btn.type = "button";
+        btn.textContent = p.plan === "monthly" ? "月付" : "年付";
+        btn.disabled = !data.billing_enabled || !p.stripe_price_configured;
+        btn.onclick = async () => {
+          btn.disabled = true;
+          try {
+            const out = await api("/billing/checkout-session", {
+              method: "POST",
+              body: JSON.stringify({plan: p.plan,
+                success_url: location.origin + "/?billing=success",
+                cancel_url: location.origin + "/?billing=cancel",
+                idempotency_key: crypto.randomUUID()}),
+            });
+            if (out.url) location.href = out.url;
+            else status.textContent = "下单失败: 无跳转地址";
+          } catch (e) { status.textContent = "下单失败: " + e.message; }
+          btn.disabled = false;
+        };
+        card.appendChild(btn); wrap.appendChild(card);
+      }
+    } catch (e) { status.textContent = "加载失败: " + e.message; }
+  }
+
 
   $("refresh-chats-btn").onclick = loadChats;
   $("refresh-tasks-btn").onclick = loadTasks;
@@ -967,6 +1013,7 @@
       document.querySelectorAll(".tab-panel").forEach((p) => p.classList.remove("active"));
       btn.classList.add("active");
       $("tab-" + btn.dataset.tab).classList.add("active");
+      if (btn.dataset.tab === "billing") loadBilling();
       if (btn.dataset.tab === "secrets") {
         if (agentsCache.length === 0) loadAgentsAndRunners().then(renderSecretAgents);
         else renderSecretAgents();
