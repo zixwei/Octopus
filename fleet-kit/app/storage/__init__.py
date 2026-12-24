@@ -938,9 +938,25 @@ CREATE TABLE IF NOT EXISTS deliveries (
     acked_at TEXT,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL,
+    -- Item 6 (msg reliability): reply closure state machine, separate
+    -- from status. awaiting -> acked -> replied | escalated (late
+    -- reply still flips escalated -> replied). sender_agent_id is who
+    -- may correct a misjudged reply_state and who gets the escalation
+    -- notice. repush/second_channel/escalated _at are once-only CAS
+    -- claim stamps for the urgent 20s/40s/60s ladder.
+    sender_agent_id TEXT NOT NULL DEFAULT '',
+    reply_state TEXT NOT NULL DEFAULT 'awaiting',
+    reply_deadline TEXT,
+    replied_at TEXT,
+    reply_ref_id TEXT NOT NULL DEFAULT '',
+    repush_at TEXT,
+    second_channel_at TEXT,
+    escalated_at TEXT,
     UNIQUE (tenant_id, kind, ref_id, recipient_agent_id)
 );
 CREATE INDEX IF NOT EXISTS idx_deliveries_due ON deliveries (status, next_retry_at);
+CREATE INDEX IF NOT EXISTS idx_deliveries_reply_due
+    ON deliveries (level, reply_state, reply_deadline);
 CREATE INDEX IF NOT EXISTS idx_deliveries_recipient ON deliveries (tenant_id, recipient_agent_id, status);
 -- Realtime step 4 (0.1.68): API adapter + identity feeding
 -- (app/api_adapter.py). The agent identity (memory summary / static
@@ -1630,6 +1646,24 @@ def init_db() -> None:
                 "ALTER TABLE deliveries ADD COLUMN level TEXT "
                 "NOT NULL DEFAULT 'normal'"
             )
+        # Item 6: reply closure columns on pre-existing deliveries.
+        for _col, _ddl in (
+                ("sender_agent_id",
+                 "TEXT NOT NULL DEFAULT ''"),
+                ("reply_state", "TEXT NOT NULL DEFAULT 'awaiting'"),
+                ("reply_deadline", "TEXT"),
+                ("replied_at", "TEXT"),
+                ("reply_ref_id", "TEXT NOT NULL DEFAULT ''"),
+                ("repush_at", "TEXT"),
+                ("second_channel_at", "TEXT"),
+                ("escalated_at", "TEXT")):
+            if delivery_cols and _col not in delivery_cols:
+                conn.execute(
+                    f"ALTER TABLE deliveries ADD COLUMN {_col} {_ddl}")
+        if delivery_cols:
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_deliveries_reply_due "
+                "ON deliveries (level, reply_state, reply_deadline)")
         cost_cols = {
             r[1] for r in conn.execute(
                 "PRAGMA table_info(cost_ledger)").fetchall()
@@ -4966,8 +5000,13 @@ def normalize_level(level):
     return level
 
 
+REPLY_DEADLINE_SECONDS = {"urgent": 60, "normal": 900}
+REPLY_STATES = ("awaiting", "acked", "replied", "escalated")
+
+
 def create_delivery_in_txn(conn, *, tenant_id, task_id, recipient_agent_id,
-                           kind, ref_id, created_at=None, level="normal"):
+                           kind, ref_id, created_at=None, level="normal",
+                           sender_agent_id=""):
     """Create (or fold into) the delivery for one push. Attempt 1 is the
     original push; the first retry is due after one backoff. A notice
     delivery is ledger-only: status 'notice', no retry is ever due and
@@ -4978,14 +5017,18 @@ def create_delivery_in_txn(conn, *, tenant_id, task_id, recipient_agent_id,
     status = "notice" if level == "notice" else "pending"
     next_retry = None if level == "notice" else _plus_seconds(
         now, ack_backoff_seconds(1))
+    reply_deadline = None if level == "notice" else _plus_seconds(
+        now, REPLY_DEADLINE_SECONDS[level])
     conn.execute(
         "INSERT OR IGNORE INTO deliveries "
         "(delivery_id, tenant_id, task_id, recipient_agent_id, kind, ref_id, "
         "level, status, attempts, max_attempts, next_retry_at, "
-        "last_attempt_at, created_at, updated_at) "
-        "VALUES (?,?,?,?,?,?,?,?,1,?,?,?,?,?)",
+        "last_attempt_at, created_at, updated_at, sender_agent_id, "
+        "reply_state, reply_deadline) "
+        "VALUES (?,?,?,?,?,?,?,?,1,?,?,?,?,?,?,?,?)",
         (did, tenant_id, task_id, recipient_agent_id, kind, ref_id, level,
-         status, ack_max_attempts(), next_retry, now, now, now))
+         status, ack_max_attempts(), next_retry, now, now, now,
+         sender_agent_id or "", "awaiting", reply_deadline))
     if status == "pending":
         # Wake the recipient's long-poll once this row is visible:
         # after commit when the connection supports it, else now
@@ -5097,8 +5140,14 @@ def watch_deliveries(tenant_id, recipient_agent_id, since=0, limit=50):
     un-ACKed batch is not re-delivered by the next watch, while the
     delivery itself stays pending until ACK (at-least-once)."""
     with connect() as conn:
+        # Explicit legacy column set: item-6 reply columns stay off the
+        # long-poll wire so watch traffic does not grow (sender reads
+        # reply_state via the ETag-cached list endpoint instead).
         rows = conn.execute(
-            "SELECT rowid AS cursor, * FROM deliveries "
+            "SELECT rowid AS cursor, delivery_id, tenant_id, task_id, "
+            "recipient_agent_id, kind, ref_id, level, status, attempts, "
+            "max_attempts, next_retry_at, last_attempt_at, acked_at, "
+            "created_at, updated_at FROM deliveries "
             "WHERE tenant_id = ? AND recipient_agent_id = ? "
             "AND status = 'pending' AND rowid > ? "
             "ORDER BY rowid LIMIT ?",
@@ -5135,7 +5184,9 @@ def ack_delivery(tenant_id, delivery_id, recipient_agent_id, now=None):
             return dict(row), False
         cur = conn.execute(
             "UPDATE deliveries SET status = 'acked', acked_at = ?, "
-            "next_retry_at = NULL, updated_at = ? "
+            "next_retry_at = NULL, updated_at = ?, "
+            "reply_state = CASE WHEN reply_state IN "
+            "('awaiting', 'escalated') THEN 'acked' ELSE reply_state END "
             "WHERE delivery_id = ? AND status != 'acked'",
             (now, now, delivery_id))
         if cur.rowcount == 0:
@@ -5177,7 +5228,9 @@ def ack_deliveries_for_task_in_txn(conn, *, tenant_id, task_id,
     for row in rows:
         cur = conn.execute(
             "UPDATE deliveries SET status = 'acked', acked_at = ?, "
-            "next_retry_at = NULL, updated_at = ? "
+            "next_retry_at = NULL, updated_at = ?, "
+            "reply_state = CASE WHEN reply_state IN "
+            "('awaiting', 'escalated') THEN 'acked' ELSE reply_state END "
             "WHERE delivery_id = ? AND status = 'pending'",
             (now, now, row["delivery_id"]))
         if cur.rowcount == 0:
@@ -5233,6 +5286,208 @@ def mark_delivery_undelivered(delivery_id, now):
             "next_retry_at = NULL, updated_at = ? "
             "WHERE delivery_id = ? AND status = 'pending'",
             (now, delivery_id))
+        conn.commit()
+        return cur.rowcount > 0
+
+
+def mark_replied_for_task(tenant_id, task_id, recipient_agent_id,
+                          reply_ref_id, now=None):
+    """Substantive reply from recipient_agent_id on this task closes
+    every open delivery addressed to them on it (awaiting/acked/
+    escalated -> replied, CAS per row; late reply counts). Returns
+    flipped delivery ids. Auto-ack text never reaches here (caller
+    classifies); a misjudge is correctable via correct_reply_state."""
+    now = now or _ledger_now()
+    flipped = []
+    with connect() as conn:
+        rows = conn.execute(
+            "SELECT delivery_id FROM deliveries WHERE tenant_id = ? "
+            "AND task_id = ? AND recipient_agent_id = ? "
+            "AND reply_state IN ('awaiting', 'acked', 'escalated')",
+            (tenant_id, task_id, recipient_agent_id)).fetchall()
+        for row in rows:
+            cur = conn.execute(
+                "UPDATE deliveries SET reply_state = 'replied', "
+                "replied_at = ?, reply_ref_id = ?, updated_at = ? "
+                "WHERE delivery_id = ? AND reply_state IN "
+                "('awaiting', 'acked', 'escalated')",
+                (now, reply_ref_id or "", now, row["delivery_id"]))
+            if cur.rowcount:
+                flipped.append(row["delivery_id"])
+                insert_ledger_in_txn(
+                    conn, tenant_id=tenant_id, task_id=task_id,
+                    event_type="delivery_replied",
+                    actor=recipient_agent_id, recipient=recipient_agent_id,
+                    detail={"delivery_id": row["delivery_id"],
+                            "reply_ref_id": reply_ref_id or ""},
+                    idempotency_key=f"replied:{row['delivery_id']}",
+                    created_at=now)
+        conn.commit()
+    return flipped
+
+
+def correct_reply_state(tenant_id, delivery_id, new_state, actor,
+                        now=None):
+    """Sender/manual correction of a misjudged reply_state (guse
+    condition). Legal moves only: replied -> acked/awaiting (false
+    positive), awaiting/acked/escalated -> replied (false negative),
+    escalated -> acked. Idempotent: same state is a no-op success.
+    Returns (delivery, changed) or (None, False) unknown delivery.
+    Every real change lands in the ledger with the actor."""
+    if new_state not in REPLY_STATES:
+        raise ValueError(f"invalid reply_state {new_state!r}")
+    now = now or _ledger_now()
+    legal = {
+        "replied": ("acked", "awaiting"),
+        "awaiting": ("replied",),
+        "acked": ("replied",),
+        "escalated": ("replied", "acked"),
+    }
+    with connect() as conn:
+        row = conn.execute(
+            "SELECT * FROM deliveries WHERE tenant_id = ? "
+            "AND delivery_id = ?", (tenant_id, delivery_id)).fetchone()
+        if row is None:
+            return None, False
+        if row["reply_state"] == new_state:
+            return dict(row), False
+        if new_state not in legal.get(row["reply_state"], ()):
+            raise ValueError(
+                f"illegal reply_state move {row['reply_state']} -> "
+                f"{new_state}")
+        cur = conn.execute(
+            "UPDATE deliveries SET reply_state = ?, updated_at = ?, "
+            "replied_at = CASE WHEN ? = 'replied' THEN ? "
+            "ELSE replied_at END "
+            "WHERE delivery_id = ? AND reply_state = ?",
+            (new_state, now, new_state, now, delivery_id,
+             row["reply_state"]))
+        if not cur.rowcount:
+            fresh = conn.execute(
+                "SELECT * FROM deliveries WHERE delivery_id = ?",
+                (delivery_id,)).fetchone()
+            return dict(fresh), False
+        insert_ledger_in_txn(
+            conn, tenant_id=tenant_id, task_id=row["task_id"],
+            event_type="delivery_reply_corrected", actor=actor,
+            recipient=row["recipient_agent_id"],
+            detail={"delivery_id": delivery_id,
+                    "from": row["reply_state"], "to": new_state},
+            idempotency_key=(
+                f"reply-corrected:{delivery_id}:{row['reply_state']}"
+                f":{new_state}:{now}"),
+            created_at=now)
+        conn.commit()
+        fresh = conn.execute(
+            "SELECT * FROM deliveries WHERE delivery_id = ?",
+            (delivery_id,)).fetchone()
+        return dict(fresh), True
+
+
+def urgent_reply_candidates(now_iso_str, limit=200):
+    """Fast-sweep input: urgent deliveries still awaiting a reply
+    whose deadline window has started (created <= now-20s is checked
+    by the caller per stage). Indexed on (level, reply_state,
+    reply_deadline); empty result = zero outbound traffic."""
+    with connect() as conn:
+        rows = conn.execute(
+            "SELECT * FROM deliveries WHERE level = 'urgent' "
+            "AND reply_state IN ('awaiting', 'acked') "
+            "AND reply_deadline IS NOT NULL AND reply_deadline <= ? "
+            "ORDER BY reply_deadline LIMIT ?",
+            (_plus_seconds(now_iso_str, 40), limit)).fetchall()
+    return [dict(r) for r in rows]
+
+
+def delivery_cursor_gone(tenant_id, recipient_agent_id, since):
+    """True when `since` can no longer be caught up incrementally:
+    ahead of everything retained, or behind the oldest retained row
+    for this recipient (pruned gap). Caller answers 410 -> client
+    does one full reconcile. since=0 is always catchable."""
+    since = int(since or 0)
+    if since == 0:
+        return False
+    with connect() as conn:
+        row = conn.execute(
+            "SELECT MIN(rowid) AS mn, MAX(rowid) AS mx FROM deliveries "
+            "WHERE tenant_id = ? AND recipient_agent_id = ?",
+            (tenant_id, recipient_agent_id)).fetchone()
+    if row["mx"] is None:
+        return True
+    return since > row["mx"] or since < row["mn"] - 1
+
+
+def delivery_health(tenant_id, recipient_agent_id=None):
+    """Hub-side reply-closure health: counts by reply_state plus the
+    oldest still-awaiting deadline. One indexed aggregate, no scan
+    of message bodies."""
+    sql = ("SELECT reply_state, COUNT(*) AS n, "
+           "MIN(reply_deadline) AS oldest_deadline FROM deliveries "
+           "WHERE tenant_id = ?")
+    params = [tenant_id]
+    if recipient_agent_id:
+        sql += " AND recipient_agent_id = ?"
+        params.append(recipient_agent_id)
+    sql += " GROUP BY reply_state"
+    with connect() as conn:
+        rows = conn.execute(sql, params).fetchall()
+    return {r["reply_state"]: {"count": r["n"],
+                               "oldest_deadline": r["oldest_deadline"]}
+            for r in rows}
+
+
+def dual_run_reconcile(tenant_id, recipient_agent_id, since=0):
+    """Phase-A dual-run evidence: push path (watch rows past cursor)
+    vs poll path (list since_cursor) must agree on the pending set.
+    Returns missing/extra/duplicates; all empty = safe to retire
+    this agent's old listener (per-person, with this as evidence)."""
+    push = watch_deliveries(tenant_id, recipient_agent_id,
+                            since=since, limit=500)
+    poll = [r for r in list_deliveries(
+        tenant_id, recipient_agent_id=recipient_agent_id,
+        status="pending", limit=500, since_cursor=since)]
+    push_ids = [r["delivery_id"] for r in push]
+    poll_ids = [r["delivery_id"] for r in poll]
+    return {
+        "since": int(since or 0),
+        "push_count": len(push_ids),
+        "poll_count": len(poll_ids),
+        "missing_in_push": sorted(set(poll_ids) - set(push_ids)),
+        "extra_in_push": sorted(set(push_ids) - set(poll_ids)),
+        "duplicates_in_push": sorted(
+            {i for i in push_ids if push_ids.count(i) > 1}),
+        "next_cursor": max([int(since or 0)]
+                           + [r["cursor"] for r in push]),
+    }
+
+
+def claim_delivery_stage(delivery_id, column, now):
+    """Once-only CAS claim for a ladder stage stamp (repush_at /
+    second_channel_at / escalated_at). Exactly one caller across
+    concurrent sweeps and restarts wins; losers must not re-send.
+    Claim-before-send = at-most-once (guse: second channel once)."""
+    if column not in ("repush_at", "second_channel_at", "escalated_at"):
+        raise ValueError(f"invalid stage column {column!r}")
+    with connect() as conn:
+        cur = conn.execute(
+            f"UPDATE deliveries SET {column} = ?, updated_at = ? "
+            f"WHERE delivery_id = ? AND {column} IS NULL "
+            "AND reply_state IN ('awaiting', 'acked')",
+            (now, now, delivery_id))
+        conn.commit()
+        return cur.rowcount > 0
+
+
+def escalate_delivery(delivery_id, now):
+    """60s deadline passed unreplied: awaiting/acked -> escalated,
+    once (CAS + escalated_at claim in one statement)."""
+    with connect() as conn:
+        cur = conn.execute(
+            "UPDATE deliveries SET reply_state = 'escalated', "
+            "escalated_at = COALESCE(escalated_at, ?), updated_at = ? "
+            "WHERE delivery_id = ? "
+            "AND reply_state IN ('awaiting', 'acked')",
+            (now, now, delivery_id))
         conn.commit()
         return cur.rowcount > 0
 
@@ -5478,7 +5733,8 @@ def insert_message(envelope, direct_guard_agent_id=None):
                     recipient_agent_id=envelope["recipient_agent_id"],
                     kind="message", ref_id=envelope["message_id"],
                     created_at=envelope.get("created_at"),
-                    level=envelope.get("level") or "normal")
+                    level=envelope.get("level") or "normal",
+                    sender_agent_id=envelope.get("sender_agent_id") or "")
             conn.commit()
             _notify_list_view_write(envelope["tenant_id"])
             return True
