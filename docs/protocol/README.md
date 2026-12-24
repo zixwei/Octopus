@@ -8,3 +8,4 @@ MCP: 无登记表条目即拦; 写工具确认人=验收人, 4h催办, 24h自动
 告警: 同因30分钟合并, 警告2h升紧急, 恢复只发一次; 映射见 fleet-kit/protocol/alerts.py; 断DB/备份超期/证书3天不等基线。
 可观测: correlation_id=task_id#attempt; 五指标见 metrics.py, 拿不到写未知。
 二读吸收 (AMD DeepSeek-V4.1-Flash): 校验失败只拒该条进死信队列不拖整链, 可重试类退避重试; 写确认一经确认不可撤回改写须新确认, 并发以先确认者胜后到者拒, 验收人转移由总协调改派并记卡事件; 演练抽样用固定种子随机抽20并记种子, RTO从演练启动计到冒烟PASS, RPO=备份时间点到演练时点差, 隔离验证=生产零新增通知/事件计数前后比对。
+返工 (guse FAIL #rkqws6): 写工具 confirmed_by/acceptor 任一未命名即拒 (None/None 不放行); 催办恰一次靠 ConfirmTracker (每确认请求一个, 事件进卡事件流, 重启按卡事件重建 reminded/terminal); 告警升级时钟从首次未恢复计, 30分钟重发不重置, recover 清时钟且恢复只发一次。AMD DeepSeek-V4.1-Flash 二读: pyc 历史 blob 仍在分支旧提交 (PR diff 已无), tracker 持久化/键控为实施层事项已在此注明。

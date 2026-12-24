@@ -1,5 +1,5 @@
 """Internal protocol v1: envelope, MCP registry, cost ledger, routing, alerts, metrics, restore drill check."""
-import json, pathlib
+import json, pathlib, threading
 STATES={"待领","待接手","已领","进行中","卡住","待审","完成","挂起","作废"}
 ERRORS={None,"retryable","needs_human","r01","permission_denied"}
 REQUIRED=["version","task_id","attempt","holder","lease_expires_at","state","acceptance","idempotency_key"]
@@ -18,12 +18,41 @@ class Registry:
     def check(self,name,confirmed_by=None,acceptor=None):
         t=self.tools.get(name)
         if t is None: return False,"permission_denied:unregistered_tool"
-        if t.get("write") and confirmed_by!=acceptor: return False,"needs_human:write_confirm_required"
+        # fail-closed: write needs a named confirmer who is the named acceptor;
+        # None/None (or empty) must never compare equal into an allow.
+        if t.get("write") and (not confirmed_by or not acceptor or confirmed_by!=acceptor):
+            return False,"needs_human:write_confirm_required"
         return True,None
-def confirm_decision(hours_waiting,confirmed):
+class ConfirmTracker:
+    """Stateful write-confirmation: 4h reminder exactly once, one terminal state.
+
+    Events are appended once per transition for the task-card event stream.
+    Concurrent decide() calls are serialized; the first terminal decision
+    (execute / auto_reject) wins and later calls return it unchanged.
+    """
+    def __init__(self):
+        self._lock=threading.Lock(); self.reminded=False
+        self.terminal=None; self.events=[]
+    def decide(self,hours_waiting,confirmed):
+        with self._lock:
+            if self.terminal: return self.terminal
+            if confirmed:
+                self.terminal="execute"; self.events.append("confirmed_execute")
+                return self.terminal
+            if hours_waiting>=24:
+                self.terminal="auto_reject_notify_acceptor"
+                self.events.append("auto_reject_24h")
+                return self.terminal
+            if hours_waiting>=4 and not self.reminded:
+                self.reminded=True; self.events.append("remind_4h_once")
+                return "remind_once"
+            return "wait"
+def confirm_decision(hours_waiting,confirmed,state=None):
+    # Exactly-once reminder is impossible statelessly: without a tracker the
+    # reminder window fails closed to "wait" instead of re-reminding forever.
+    if state is not None: return state.decide(hours_waiting,confirmed)
     if confirmed: return "execute"
     if hours_waiting>=24: return "auto_reject_notify_acceptor"
-    if hours_waiting>=4: return "remind_once"
     return "wait"
 UNITS=["tokens_in","tokens_out","points","usd","gpu_hours"]
 class Ledger:
@@ -57,12 +86,28 @@ def alert_level(kind,**kw):
         d=kw.get("days",999); return "紧急" if d<=3 else ("提示" if d<=14 else None)
     return "提示"
 class AlertDedup:
-    def __init__(self): self.seen={}
+    """Same-cause 30-min merge; 警告 escalates to 紧急 120 min after the FIRST
+    unrecovered occurrence. Re-emitting every 30 min must not reset that
+    clock, so first_seen is kept separately from last_emit."""
+    def __init__(self):
+        self.seen={}  # cause -> {first,last_emit,level}
+        self._lock=threading.Lock()
     def emit(self,cause,level,now_min):
-        last=self.seen.get(cause)
-        if last and now_min-last[0]<30 and level==last[1]: return None
-        if last and level=="警告" and now_min-last[0]>=120: level="紧急"
-        self.seen[cause]=(now_min,level); return level
+        with self._lock:
+            st=self.seen.get(cause)
+            if st is None:
+                self.seen[cause]={"first":now_min,"last_emit":now_min,"level":level}
+                return level
+            eff=level
+            if level=="警告" and now_min-st["first"]>=120: eff="紧急"
+            if eff==st["level"] and now_min-st["last_emit"]<30: return None
+            st["last_emit"]=now_min; st["level"]=eff
+            return eff
+    def recover(self,cause):
+        # Recovery notice exactly once; clears first/last/level so a later
+        # recurrence starts a fresh escalation clock.
+        with self._lock:
+            return "恢复" if self.seen.pop(cause,None) is not None else None
 def metrics(rows):
     # rows: dicts, missing -> 未知
     def avg(k):
