@@ -1,0 +1,77 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Octopus internal task envelope",
+  "type": "object",
+  "required": [
+    "version",
+    "task_id",
+    "attempt",
+    "holder",
+    "lease_expires_at",
+    "state",
+    "acceptance",
+    "idempotency_key"
+  ],
+  "properties": {
+    "version": {
+      "type": "string",
+      "pattern": "^1\\.[0-9]+\\.[0-9]+$"
+    },
+    "task_id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "attempt": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "holder": {
+      "type": "string"
+    },
+    "lease_expires_at": {
+      "type": "string"
+    },
+    "state": {
+      "enum": [
+        "待领",
+        "待接手",
+        "已领",
+        "进行中",
+        "卡住",
+        "待审",
+        "完成",
+        "挂起",
+        "作废"
+      ]
+    },
+    "acceptance": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "minItems": 1
+    },
+    "deliverables": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "error_code": {
+      "enum": [
+        null,
+        "retryable",
+        "needs_human",
+        "r01",
+        "permission_denied"
+      ]
+    },
+    "idempotency_key": {
+      "type": "string",
+      "minLength": 1
+    },
+    "correlation_id": {
+      "type": "string"
+    }
+  }
+}

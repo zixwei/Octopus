@@ -1,0 +1,42 @@
+{
+  "version": "1.0.0",
+  "command_source": "主人令 2026-12-23 AMD国际版优先",
+  "pending_expiry_confirmation": true,
+  "whitelist": [
+    "Qwen4-35B-A3B",
+    "DeepSeek-V4.1-Flash",
+    "Gemma-4-31B-IT"
+  ],
+  "routes": {
+    "review_second_read": [
+      "DeepSeek-V4.1-Flash",
+      "Qwen4-35B-A3B",
+      "Gemma-4-31B-IT",
+      "own-token"
+    ],
+    "summary": [
+      "DeepSeek-V4.1-Flash",
+      "Qwen4-35B-A3B",
+      "Gemma-4-31B-IT",
+      "own-token"
+    ],
+    "code": [
+      "DeepSeek-V4.1-Flash",
+      "Qwen4-35B-A3B",
+      "Gemma-4-31B-IT",
+      "own-token"
+    ],
+    "long_form": [
+      "DeepSeek-V4.1-Flash",
+      "Qwen4-35B-A3B",
+      "Gemma-4-31B-IT",
+      "own-token"
+    ]
+  },
+  "fallback_on": [
+    429,
+    503,
+    "empty"
+  ],
+  "note": "路由不得绕过单任务模型限定; 令变更只改表"
+}
