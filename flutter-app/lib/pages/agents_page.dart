@@ -626,6 +626,10 @@ class _AgentsPageState extends ConsumerState<AgentsPage> {
 
   /// 真实成员 (排除 Hub 预置种子): 列表、计数、槽位、群聊选人都用它。
   List<Agent> get _members => _agents.where(isDisplayMember).toList();
+  /// 已连接成员: 项目筛选与收起不得误藏 (主人 2026-12-23 05:55 ET)。
+  bool _isConnected(Agent a) =>
+      a.status.toLowerCase() == 'active' && !a.isNativePending && !a.isDisconnected;
+
 
   /// 本租户群聊映射的任务 (单聊面板要排除, §5 单聊面板修正)。
   Set<String> get _groupTaskIds => <String>{
@@ -760,7 +764,7 @@ class _AgentsPageState extends ConsumerState<AgentsPage> {
     final Set<String>? allowed = proj?.memberAgentIds.toSet();
     return _members
         .where((Agent a) => a.agentId != _mainSlotId)
-        .where((Agent a) => allowed == null || allowed.contains(a.agentId))
+        .where((Agent a) => allowed == null || allowed.contains(a.agentId) || _isConnected(a))
         .toList();
   }
 
@@ -1058,7 +1062,7 @@ class _AgentsPageState extends ConsumerState<AgentsPage> {
         proj?.memberAgentIds.toSet();
     final List<Agent> list = _members
         .where((Agent a) => a.agentId != _mainSlotId)
-        .where((Agent a) => allowed == null || allowed.contains(a.agentId))
+        .where((Agent a) => allowed == null || allowed.contains(a.agentId) || _isConnected(a))
         .where((Agent a) => !_onlyUnread || _unreadOf(a.agentId) > 0)
         .where((Agent a) =>
             q.isEmpty ||
