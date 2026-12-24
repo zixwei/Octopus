@@ -443,6 +443,18 @@ def handoff(tenant_id, auth, task_id, to, snapshot_fields=None, note=""):
 
 def transition(tenant_id, auth, task_id, target, reason=""):
     role = role_of(auth)
+    # Void deadlock (#ap7qzf): only the tenant's configured lead agent,
+    # mapped server-side to LEAD_ROLE, may void a card it does not hold
+    # when dispatcher == holder and the reviewer is unavailable. The
+    # mapping is per tenant and fails closed when unconfigured; a
+    # client-supplied role is never read (role_of namespaces an agent
+    # id of "lead" to agent:lead), and lead == holder is refused in
+    # Board.void via the actor check.
+    if str(target).strip().lower() == "void" and role == lead_agent_for(tenant_id):
+        return mutate(
+            tenant_id,
+            lambda b: b.void(task_id, LEAD_ROLE, reason, actor=role),
+            acting_agent_id=auth.get("agent_id"))
     return mutate(tenant_id, lambda b: b.transition(task_id, target, role, reason),
                   acting_agent_id=auth.get("agent_id"))
 
