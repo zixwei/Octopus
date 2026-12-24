@@ -53,6 +53,11 @@ services:
       # empty (local dev / rollback to old image) reports "unknown"
       # in /health instead of impersonating the new version.
       OCTOPUS_COMMIT: "${OCTOPUS_COMMIT:-}"
+      # Fleet lead mapping ({"tenant": "agent_id"}): without this
+      # passthrough the host .env value never reaches the container
+      # and the lead role (incl. lead void of a deadlocked card)
+      # silently fail-closes after every rollout. Empty = unset.
+      AI_FLEET_FLEET_LEAD_AGENT: "${AI_FLEET_FLEET_LEAD_AGENT:-}"
     volumes:
       - fleet-data:/data
     healthcheck:
