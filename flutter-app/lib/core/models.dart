@@ -1318,6 +1318,14 @@ class AgentWakeChannel {
     this.webhookUrl,
     this.hasWebhookSecret = false,
     this.emailDelivery = '',
+    this.webhookDelivery = '',
+    this.minIntervalSeconds,
+    this.wakeBudgetMax,
+    this.wakeBudgetWindowSeconds,
+    this.wakeBudgetUsed,
+    this.wakeBudgetRemaining,
+    this.updatedAt,
+    this.lastWakeAt,
     this.lastStatus,
     this.lastError,
   });
@@ -1326,6 +1334,17 @@ class AgentWakeChannel {
   final String? webhookUrl;
   final bool hasWebhookSecret;
   final String emailDelivery;
+
+  /// Hub public_view 推送健康字段 (第 11 条): webhook 投递状态、
+  /// 最小间隔、窗口预算与最近一次唤醒结果。旧 Hub 缺失为 null/空。
+  final String webhookDelivery;
+  final int? minIntervalSeconds;
+  final int? wakeBudgetMax;
+  final int? wakeBudgetWindowSeconds;
+  final int? wakeBudgetUsed;
+  final int? wakeBudgetRemaining;
+  final DateTime? updatedAt;
+  final DateTime? lastWakeAt;
   final String? lastStatus;
   final String? lastError;
 
@@ -1334,11 +1353,21 @@ class AgentWakeChannel {
       (webhookUrl != null && webhookUrl!.isNotEmpty);
 
   factory AgentWakeChannel.fromJson(Map<String, dynamic> json) {
+    int? readInt(String key) =>
+        json[key] is num ? (json[key] as num).toInt() : null;
     return AgentWakeChannel(
       email: readString(json, 'email'),
       webhookUrl: readString(json, 'webhook_url'),
       hasWebhookSecret: json['has_webhook_secret'] == true,
       emailDelivery: readString(json, 'email_delivery') ?? '',
+      webhookDelivery: readString(json, 'webhook_delivery') ?? '',
+      minIntervalSeconds: readInt('min_interval_seconds'),
+      wakeBudgetMax: readInt('wake_budget_max'),
+      wakeBudgetWindowSeconds: readInt('wake_budget_window_seconds'),
+      wakeBudgetUsed: readInt('wake_budget_used'),
+      wakeBudgetRemaining: readInt('wake_budget_remaining'),
+      updatedAt: _parseDateTime(json['updated_at']),
+      lastWakeAt: _parseDateTime(json['last_wake_at']),
       lastStatus: readString(json, 'last_status'),
       lastError: readString(json, 'last_error'),
     );

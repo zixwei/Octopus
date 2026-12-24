@@ -304,6 +304,16 @@ class ApiClient {
     String path, {
     Map<String, dynamic>? queryParameters,
   }) async {
+    return asJsonList(await _getListRaw(path,
+        queryParameters: queryParameters));
+  }
+
+  /// getList 的原始响应 (不做 asJsonList 兜底): 账本/审计须区分
+  /// 错载与真空, 调用方用 parseLedgerRows 严格校验 (B-1)。
+  Future<dynamic> _getListRaw(
+    String path, {
+    Map<String, dynamic>? queryParameters,
+  }) async {
     final dynamic data = await _cachedGetData(
       path,
       queryParameters,
@@ -329,7 +339,7 @@ class ApiClient {
         );
       },
     );
-    return asJsonList(data);
+    return data;
   }
 
   Future<Map<String, dynamic>> post(
@@ -1340,6 +1350,21 @@ class ApiClient {
     return get('/costs/summary');
   }
 
+  /// GET /costs: 成本流水 (最近 200 条, Hub 按时间倒序)。
+  Future<List<Map<String, dynamic>>> listCostEntries() async {
+    final Map<String, dynamic> data = await get('/costs');
+    // B-1: entries 错载抛错显失败, 不当暂无流水; 非 Map 条目同理。
+    return parseLedgerRows(data['entries']);
+  }
+
+  /// GET /audit: 本租户全局审计列表 (最近 limit 条, 倒序)。
+  Future<List<Map<String, dynamic>>> listAuditEntries(
+      {int limit = 100}) async {
+    final dynamic data =
+        await _getListRaw('/audit?limit=${limit.clamp(1, 1000)}');
+    return parseLedgerRows(data);
+  }
+
   /// GET /quota: 派活前额度 (剩余/已用/周期/能不能接活) + 能力标签。
   Future<Map<String, dynamic>> getQuota() async {
     return get('/quota');
@@ -1967,6 +1992,18 @@ String _zhFieldError(dynamic loc, String msg) {
     _ => msg,
   };
   return label.isEmpty ? zh : '$label: $zh';
+}
+
+/// 账本/审计行严格解析 (B-1): 非 List 或含非 Map 条目是错载,
+/// 抛错让 UI 显加载失败, 不静默变空列表/空行编造暂无。
+List<Map<String, dynamic>> parseLedgerRows(dynamic raw) {
+  if (raw is! List || raw.any((dynamic item) => item is! Map)) {
+    throw ApiException(
+      statusCode: null,
+      message: tr('Hub 返回的数据格式错误, 请稍后重试'),
+    );
+  }
+  return raw.map((dynamic item) => asJsonMap(item)).toList();
 }
 
 /// 将任意响应体防御式解析为 Map, 不符合预期时返回空 Map。

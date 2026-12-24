@@ -343,7 +343,8 @@ void main() {
     await tester.pump(const Duration(milliseconds: 200));
     expect(find.text('连接器'), findsAtLeastNWidgets(1));
     expect(find.text('工具'), findsNothing);
-    expect(find.text('预算'), findsOneWidget);
+    // 预算已迁账本一级入口概览, 连接器页不再有预算页签。
+    expect(find.text('预算'), findsNothing);
     expect(find.text('密钥库'), findsNothing);
   });
 
