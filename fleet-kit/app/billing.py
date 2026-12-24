@@ -26,6 +26,7 @@ import hmac
 import json
 import time
 import urllib.parse
+import urllib.error
 import urllib.request
 
 from app import config
@@ -47,9 +48,24 @@ def billing_mode() -> str:
     return mode if mode in MODES else "disabled"
 
 
+def _key_matches_mode(key: str, mode: str) -> bool:
+    # B1 (wuse #416): a stored live key must never charge in test
+    # rehearsal, and a test key must never pass as live.
+    if mode == "test":
+        return key.startswith(("sk_test_", "rk_test_"))
+    if mode == "live":
+        return key.startswith(("sk_live_", "rk_live_"))
+    return False
+
+
 def charging_open() -> bool:
-    return bool(getattr(config, "BILLING_ENABLED", False)) \
-        and billing_mode() in ("test", "live")
+    if not (bool(getattr(config, "BILLING_ENABLED", False))
+            and billing_mode() in ("test", "live")):
+        return False
+    # Mode/key mismatch closes charging. No key at all also closes
+    # the Stripe path; PayPal-only opening is checked separately.
+    return _key_matches_mode(config.STRIPE_SECRET_KEY or "",
+                             billing_mode())
 
 
 def plans() -> dict:
@@ -97,9 +113,18 @@ def create_stripe_checkout_session(*, tenant_id: str, agent_id: str,
     both gates are open; the caller maps BillingDisabled to 403 and
     BillingConfigError to 503. client_reference_id carries the tenant
     so the webhook can attribute the subscription in Neon."""
-    _require_open()
+    if not (bool(getattr(config, "BILLING_ENABLED", False))
+            and billing_mode() in ("test", "live")):
+        raise BillingDisabled(
+            "billing_closed: real collection is not open yet")
     if not config.STRIPE_SECRET_KEY:
         raise BillingConfigError("stripe secret key not configured")
+    if not _key_matches_mode(config.STRIPE_SECRET_KEY, billing_mode()):
+        raise BillingConfigError(
+            "stripe key prefix does not match billing mode")
+    for url in (success_url, cancel_url):
+        if not url.startswith("https://"):
+            raise BillingConfigError("return urls must be https")
     if not idempotency_key:
         raise BillingConfigError("idempotency_key required")
     form = {
@@ -123,8 +148,15 @@ def create_stripe_checkout_session(*, tenant_id: str, agent_id: str,
             "Idempotency-Key": idempotency_key,
             "Content-Type": "application/x-www-form-urlencoded",
         }, method="POST")
-    with urllib.request.urlopen(req, timeout=30) as resp:
-        session = json.load(resp)
+    try:
+        with urllib.request.urlopen(req, timeout=30) as resp:
+            session = json.load(resp)
+    except urllib.error.HTTPError as e:
+        raise BillingConfigError(
+            f"stripe checkout failed: HTTP {e.code}") from e
+    except urllib.error.URLError as e:
+        raise BillingConfigError(
+            f"stripe checkout unreachable: {e.reason}") from e
     return {"id": session.get("id"), "url": session.get("url")}
 
 
@@ -135,16 +167,22 @@ def verify_stripe_signature(body: bytes, signature_header: str,
     secret = config.STRIPE_WEBHOOK_SECRET
     if not secret or not signature_header:
         return False
-    parts = dict(p.split("=", 1) for p in signature_header.split(",")
-                 if "=" in p)
-    ts, sig = parts.get("t", ""), parts.get("v1", "")
-    if not ts.isdigit() or not sig:
+    ts, sigs = "", []
+    for part in signature_header.split(","):
+        if "=" not in part:
+            continue
+        k, v = part.split("=", 1)
+        if k == "t":
+            ts = v
+        elif k == "v1":
+            sigs.append(v)
+    if not ts.isdigit() or not sigs:
         return False
     if abs(time.time() - int(ts)) > tolerance_seconds:
         return False
     expected = hmac.new(secret.encode(), f"{ts}.".encode() + body,
                         hashlib.sha256).hexdigest()
-    return hmac.compare_digest(expected, sig)
+    return any(hmac.compare_digest(expected, sig) for sig in sigs)
 
 
 # Provider event ids already handled in this process. Durable dedupe
@@ -161,22 +199,35 @@ def handle_stripe_webhook(body: bytes, signature_header: str) -> dict:
     if not verify_stripe_signature(body, signature_header):
         raise BillingConfigError("bad_signature")
     event = json.loads(body or b"{}")
+    if not isinstance(event, dict):
+        raise ValueError("event must be an object")
+    data = event.get("data") or {}
+    if not isinstance(data, dict):
+        raise ValueError("event.data must be an object")
+    obj = data.get("object") or {}
+    if not isinstance(obj, dict):
+        raise ValueError("event.data.object must be an object")
+    metadata = obj.get("metadata") or {}
+    if not isinstance(metadata, dict):
+        raise ValueError("event.data.object.metadata must be an object")
     event_id = event.get("id") or ""
     if event_id and event_id in _seen_event_ids:
         return {"ok": True, "duplicate": True, "event_id": event_id}
-    if event_id:
-        _seen_event_ids.add(event_id)
-    obj = (event.get("data") or {}).get("object") or {}
-    return {
+    result = {
         "ok": True,
         "duplicate": False,
         "event_id": event_id,
         "type": event.get("type"),
         "tenant_id": obj.get("client_reference_id")
-        or (obj.get("metadata") or {}).get("tenant_id"),
+        or metadata.get("tenant_id"),
         "external_id": obj.get("subscription") or obj.get("id"),
         "action": _stripe_action(event.get("type") or ""),
     }
+    # Dedupe recorded only after successful classification, so a
+    # crashing event retry is never silently dropped (B2).
+    if event_id:
+        _seen_event_ids.add(event_id)
+    return result
 
 
 def _stripe_action(event_type: str) -> str:
@@ -195,7 +246,10 @@ def create_paypal_order(*, tenant_id: str, plan: str) -> dict:
     period; personal/Business account auto-renew is weak). Same two
     gates as Stripe; capture is server-side only after webhook
     reconciliation, never client-triggered."""
-    _require_open()
+    if not (bool(getattr(config, "BILLING_ENABLED", False))
+            and billing_mode() in ("test", "live")):
+        raise BillingDisabled(
+            "billing_closed: real collection is not open yet")
     if plan not in PLANS:
         raise BillingConfigError(f"unknown plan: {plan!r}")
     if not (config.PAYPAL_CLIENT_ID and config.PAYPAL_CLIENT_SECRET):

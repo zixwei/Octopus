@@ -980,7 +980,7 @@
         const btn = document.createElement("button");
         btn.className = "btn primary"; btn.type = "button";
         btn.textContent = p.plan === "monthly" ? "月付" : "年付";
-        btn.disabled = !data.billing_enabled || !p.stripe_price_configured;
+        btn.disabled = !data.billing_enabled || !data.channels.stripe || !p.stripe_price_configured;
         btn.onclick = async () => {
           btn.disabled = true;
           try {

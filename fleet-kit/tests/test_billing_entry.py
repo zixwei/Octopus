@@ -88,3 +88,45 @@ def test_webhook_bad_signature_fails_closed(monkeypatch):
         billing.handle_stripe_webhook(b"{}", "t=1,v1=deadbeef")
     monkeypatch.setattr(config, "STRIPE_WEBHOOK_SECRET", "")
     assert billing.verify_stripe_signature(b"{}", "t=1,v1=x") is False
+
+
+def test_mode_key_mismatch_closes_charging(monkeypatch):
+    # B1 both directions: live key in test, test key in live.
+    monkeypatch.setattr(config, "BILLING_ENABLED", True)
+    monkeypatch.setattr(config, "BILLING_MODE", "test")
+    monkeypatch.setattr(config, "STRIPE_SECRET_KEY", "sk_live_x")
+    assert billing.charging_open() is False
+    with pytest.raises(billing.BillingConfigError):
+        billing.create_stripe_checkout_session(
+            tenant_id="t1", agent_id="a1", plan="monthly",
+            success_url="https://x/ok", cancel_url="https://x/no",
+            idempotency_key="k1")
+    monkeypatch.setattr(config, "BILLING_MODE", "live")
+    monkeypatch.setattr(config, "STRIPE_SECRET_KEY", "sk_test_x")
+    assert billing.charging_open() is False
+    monkeypatch.setattr(config, "STRIPE_SECRET_KEY", "rk_live_x")
+    assert billing.charging_open() is True
+
+
+def test_webhook_non_object_shapes_400_not_poison(monkeypatch):
+    # B2 sibling shapes: ValueError (route maps to 400), no dedupe
+    # recorded, retry of a fixed event is not dropped as duplicate.
+    monkeypatch.setattr(config, "STRIPE_WEBHOOK_SECRET", "whsec_test")
+    for payload in ([], "x", {"data": "x"},
+                    {"data": {"object": {"metadata": "x"}}}):
+        body = json.dumps(payload).encode()
+        with pytest.raises(ValueError):
+            billing.handle_stripe_webhook(
+                body, _signed(body, "whsec_test"))
+    good = json.dumps({"id": "evt_2", "type": "invoice.paid",
+                       "data": {"object": {"id": "in_1"}}}).encode()
+    out = billing.handle_stripe_webhook(good, _signed(good, "whsec_test"))
+    assert out["duplicate"] is False
+    assert out["action"] == "extend_after_reconcile"
+
+
+def test_webhook_multi_v1_rotation(monkeypatch):
+    monkeypatch.setattr(config, "STRIPE_WEBHOOK_SECRET", "whsec_test")
+    body = b'{"id":"evt_3","type":"invoice.paid","data":{"object":{}}}'
+    header = _signed(body, "whsec_test") + ",v1=deadbeef"
+    assert billing.verify_stripe_signature(body, header) is True
