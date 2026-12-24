@@ -7,6 +7,7 @@ import 'connector_sync_pipeline.dart'
     show ClearedKind, TombstonePair, effTombStamp;
 import 'errors.dart';
 import 'models.dart';
+import 'app_log.dart';
 
 /// 身份清洗规范化层 (本机与云端快照同口径, 单一入口):
 /// third_party_connectors 的 cleanThirdParty* 委托到这里,
@@ -276,7 +277,7 @@ class ConnectorCloudSync {
         }),
       );
       return true;
-    } catch (_) {
+    } catch (_swE, _swSt) { logSwallowed('connector_cloud_sync.dart', _swE, _swSt);
       // 云端不可达: 本机缓存仍在, 下次列表补推。
       return false;
     }
@@ -307,7 +308,7 @@ class ConnectorCloudSync {
         }),
       );
       return true;
-    } catch (_) {
+    } catch (_swE, _swSt) { logSwallowed('connector_cloud_sync.dart', _swE, _swSt);
       return false;
     }
   }
@@ -354,7 +355,7 @@ class ConnectorCloudSync {
       return true;
     } on ApiException catch (e) {
       return e.statusCode == 404;
-    } catch (_) {
+    } catch (_swE, _swSt) { logSwallowed('connector_cloud_sync.dart', _swE, _swSt);
       return false;
     }
   }
@@ -372,7 +373,7 @@ class ConnectorCloudSync {
       return true;
     } on ApiException catch (e) {
       return e.statusCode == 404;
-    } catch (_) {
+    } catch (_swE, _swSt) { logSwallowed('connector_cloud_sync.dart', _swE, _swSt);
       return false;
     }
   }
@@ -405,7 +406,7 @@ class ConnectorCloudSync {
     } on ApiException catch (e) {
       if (e.statusCode != 404) return const CloudDetailTriple.failed();
       credMissing = true;
-    } catch (_) {
+    } catch (_swE, _swSt) { logSwallowed('connector_cloud_sync.dart', _swE, _swSt);
       return const CloudDetailTriple.failed();
     }
 
@@ -509,7 +510,7 @@ class ConnectorCloudSync {
         return const _ClearedRead(readOk: true, present: false);
       }
       return const _ClearedRead.failed();
-    } catch (_) {
+    } catch (_swE, _swSt) { logSwallowed('connector_cloud_sync.dart', _swE, _swSt);
       return const _ClearedRead.failed();
     }
   }
@@ -533,7 +534,7 @@ class ConnectorCloudSync {
         return const _TombstoneRead(readOk: true, present: false);
       }
       return const _TombstoneRead.failed();
-    } catch (_) {
+    } catch (_swE, _swSt) { logSwallowed('connector_cloud_sync.dart', _swE, _swSt);
       return const _TombstoneRead.failed();
     }
   }
@@ -574,7 +575,7 @@ class ConnectorCloudSync {
     final List<SecretEntry> entries;
     try {
       entries = await _api.listSecrets();
-    } catch (_) {
+    } catch (_swE, _swSt) { logSwallowed('connector_cloud_sync.dart', _swE, _swSt);
       if (!force) {
         _failures++;
         final int backoffSeconds =
@@ -600,7 +601,7 @@ class ConnectorCloudSync {
         fields = detail.fields;
         passwordSet = detail.passwordSetKnown && detail.passwordSet;
         detailOk = detail.structured;
-      } catch (_) {
+      } catch (_swE, _swSt) { logSwallowed('connector_cloud_sync.dart', _swE, _swSt);
         detailOk = false;
       }
       String? text(String k) => _text(fields, k);

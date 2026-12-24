@@ -11,6 +11,7 @@ import '../theme/app_theme.dart';
 import '../widgets/app_top_bar.dart';
 import '../widgets/password_field.dart';
 import '../core/l10n.dart';
+import '../core/app_log.dart';
 
 /// 密钥库管理页 (docs/secret-vault.md): 新增 / 更新值 / 删除 /
 /// 授权给哪些 agent。已保存项再次点击显示内容 (#r9bsit): 结构化值
@@ -414,7 +415,7 @@ class _SecretsPageState extends ConsumerState<SecretsPage> {
         saved = await ref
             .read(apiClientProvider)
             .getSecretDetail(wakeSmtpSecretName);
-      } catch (_) {
+      } catch (_swE, _swSt) { logSwallowed('secrets_page.dart', _swE, _swSt);
         detailFailed = true;
       }
       if (!mounted) return;
@@ -964,7 +965,7 @@ class _SecretsPageState extends ConsumerState<SecretsPage> {
     SecretDetail? detail;
     try {
       detail = await ref.read(apiClientProvider).getSecretDetail(secret.name);
-    } catch (_) {
+    } catch (_swE, _swSt) { logSwallowed('secrets_page.dart', _swE, _swSt);
       detail = null;
     }
     if (!mounted) return;

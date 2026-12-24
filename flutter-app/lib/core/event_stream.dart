@@ -4,6 +4,7 @@ import 'dart:io';
 
 import 'auth_store.dart';
 import 'l10n.dart';
+import 'app_log.dart';
 
 /// Hub 实时推送 (SSE) 客户端, #yrqyzz part 2。
 ///
@@ -67,7 +68,7 @@ class SseParser {
               if (decoded is Map<String, dynamic>) {
                 data = decoded;
               }
-            } catch (_) {
+            } catch (_swE, _swSt) { logSwallowed('event_stream.dart', _swE, _swSt);
               // data 不是合法 JSON: 丢弃该帧数据, 事件本身仍派发,
               // 页面收到后按 REST 全量刷新, 不会因此丢更新。
               data = <String, dynamic>{};
@@ -359,7 +360,7 @@ class EventStream {
             tenantId = await _authStore
                 .readTenantId()
                 .timeout(const Duration(seconds: 3));
-          } catch (_) {
+          } catch (_swE, _swSt) { logSwallowed('event_stream.dart', _swE, _swSt);
             tenantId = null; // 读不到租户 ID 就用租户密钥哈希做身份。
           }
           if (_disposed || generation != _generation) {
@@ -396,7 +397,7 @@ class EventStream {
         final Stream<List<int>> byteStream;
         try {
           byteStream = await opening;
-        } catch (_) {
+        } catch (_swE, _swSt) { logSwallowed('event_stream.dart', _swE, _swSt);
           // 建流失败 (含超时): Future.timeout 不取消原操作, 迟到的
           // 尝试没人接了; 关掉它独占的 client, 让卡住的 getUrl /
           // 等响应头真正结束, 不留悬空连接 (PR #66 复审)。

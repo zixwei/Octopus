@@ -6,6 +6,7 @@ import 'package:flutter/foundation.dart';
 
 import 'embedded_hub.dart';
 import 'l10n.dart';
+import 'app_log.dart';
 
 /// 远程连接隧道 (docs/tunnel-connect.md): 备选链自动切换。
 /// 0) Tailscale Funnel (首选, 用户 2026-12-13 选定): 需本机装
@@ -294,7 +295,7 @@ class TunnelController extends ChangeNotifier {
     final String dir = appData != null ? '$appData\\Octopus' : Directory.systemTemp.path;
     try {
       Directory(dir).createSync(recursive: true);
-    } catch (_) {}
+    } catch (_swE, _swSt) { logSwallowed('tunnel.dart', _swE, _swSt);}
     return '$dir\\tunnel_known_hosts';
   }
 
@@ -310,7 +311,7 @@ class TunnelController extends ChangeNotifier {
     final String path = _resolveKnownHostsPath();
     try {
       File(path).writeAsStringSync(pinnedKnownHostsContent(), flush: true);
-    } catch (_) {
+    } catch (_swE, _swSt) { logSwallowed('tunnel.dart', _swE, _swSt);
       return null;
     }
     return path;
@@ -420,7 +421,7 @@ class TunnelController extends ChangeNotifier {
               await _starter(exe, <String>['funnel', '--https=443', 'off']);
           await off.exitCode
               .timeout(const Duration(seconds: 5), onTimeout: () => -1);
-        } catch (_) {}
+        } catch (_swE, _swSt) { logSwallowed('tunnel.dart', _swE, _swSt);}
       }
     }
   }
@@ -480,7 +481,7 @@ class TunnelController extends ChangeNotifier {
     }
     _process = process;
     // 关 stdin: 匿名认证空应答, 不让 ssh 卡在交互提示。
-    try { unawaited(process.stdin.close().catchError((_) {})); } catch (_) {}
+    try { unawaited(process.stdin.close().catchError((_) {})); } catch (_swE, _swSt) { logSwallowed('tunnel.dart', _swE, _swSt);}
     bool gotUrl = false;
     String lastReason = '';
     void onLine(String line) {

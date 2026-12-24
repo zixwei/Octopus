@@ -7,6 +7,7 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
 import 'config.dart';
 import 'embedded_hub.dart';
+import 'app_log.dart';
 
 final Provider<AuthStore> authStoreProvider = Provider<AuthStore>(
   (ref) => AuthStore(embeddedHub: embeddedHub),
@@ -43,7 +44,7 @@ class HubConnectionSnapshot {
         tenantId: (d['tenant_id'] as String?)?.trim(),
         savedAt: d['saved_at'] as String?,
       );
-    } catch (_) { return null; }
+    } catch (_swE, _swSt) { logSwallowed('auth_store.dart', _swE, _swSt); return null; }
   }
 }
 
@@ -132,12 +133,12 @@ class AuthStore {
       final File f = File(path);
       if (!await f.exists()) return null;
       return HubConnectionSnapshot.tryDecode(await f.readAsString());
-    } catch (_) { return null; }
+    } catch (_swE, _swSt) { logSwallowed('auth_store.dart', _swE, _swSt); return null; }
   }
 
   Future<void> _writeSnapshot(HubConnectionSnapshot snap) async {
     try { await _storage.write(key: _keySnapshot, value: snap.encode()); }
-    catch (_) { /* mirror below is the cross-update copy */ }
+    catch (_swE, _swSt) { logSwallowed('auth_store.dart', _swE, _swSt); /* mirror below is the cross-update copy */ }
     final String? path = _mirrorFilePath;
     if (path == null) return;
     try {
@@ -146,7 +147,7 @@ class AuthStore {
       final File tmp = File('$path.tmp');
       await tmp.writeAsString(snap.encode(), flush: true);
       await tmp.rename(path);
-    } catch (_) { /* best effort; secure snapshot remains */ }
+    } catch (_swE, _swSt) { logSwallowed('auth_store.dart', _swE, _swSt); /* best effort; secure snapshot remains */ }
   }
 
   Future<void> _snapshotCurrent(HubMode mode) async {
@@ -155,7 +156,7 @@ class AuthStore {
       try {
         url = await _storage.read(key: _keyHubUrl);
         tenantId = await _storage.read(key: _keyTenantId);
-      } catch (_) { /* keep nulls; mode alone still proves remote */ }
+      } catch (_swE, _swSt) { logSwallowed('auth_store.dart', _swE, _swSt); /* keep nulls; mode alone still proves remote */ }
     }
     // Embedded snapshot carries no remote url/tenant: residual
     // remote credentials must not resurrect remote evidence
@@ -187,7 +188,7 @@ class AuthStore {
       tenantId = await _storage.read(key: _keyTenantId);
       snap = HubConnectionSnapshot.tryDecode(
           await _storage.read(key: _keySnapshot)) ?? mirror;
-    } catch (_) {
+    } catch (_swE, _swSt) { logSwallowed('auth_store.dart', _swE, _swSt);
       storageError = true;
       snap = mirror;
     }
@@ -266,7 +267,7 @@ class AuthStore {
     try {
       snap = HubConnectionSnapshot.tryDecode(
               await _storage.read(key: _keySnapshot)) ?? snap;
-    } catch (_) { /* mirror only */ }
+    } catch (_swE, _swSt) { logSwallowed('auth_store.dart', _swE, _swSt); /* mirror only */ }
     if (snap == null || !snap.isRemote) return false;
     if (snap.hubUrl != null && snap.hubUrl!.isNotEmpty) {
       await _storage.write(key: _keyHubUrl, value: snap.hubUrl);
@@ -370,7 +371,7 @@ class AuthStore {
           .timeout(const Duration(seconds: 3));
       final int? value = raw == null ? null : int.tryParse(raw.trim());
       return (value == null || value < 0) ? null : value;
-    } catch (_) {
+    } catch (_swE, _swSt) { logSwallowed('auth_store.dart', _swE, _swSt);
       return null;
     }
   }
@@ -381,7 +382,7 @@ class AuthStore {
       await _storage
           .write(key: storageKey, value: seq.toString())
           .timeout(const Duration(seconds: 3));
-    } catch (_) {
+    } catch (_swE, _swSt) { logSwallowed('auth_store.dart', _swE, _swSt);
       // 写失败只丢这次游标: 下次启动 since 偏旧, 服务端回放补齐,
       // 重复事件页面按 REST 刷新消化, 不炸流。
     }
@@ -395,7 +396,7 @@ class AuthStore {
     await _storage.delete(key: _keySnapshot);
     final String? path = _mirrorFilePath;
     if (path != null) {
-      try { await File(path).delete(); } catch (_) { /* already gone */ }
+      try { await File(path).delete(); } catch (_swE, _swSt) { logSwallowed('auth_store.dart', _swE, _swSt); /* already gone */ }
     }
   }
 }

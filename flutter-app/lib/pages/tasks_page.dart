@@ -19,6 +19,7 @@ import '../widgets/fleet_board_pane.dart';
 import 'agents_page.dart' show kSeedAgentIds;
 import 'task_detail_page.dart';
 import '../core/l10n.dart';
+import '../core/app_log.dart';
 
 class TasksPage extends ConsumerStatefulWidget {
   const TasksPage({super.key, this.initialView});
@@ -180,7 +181,7 @@ class _TasksPageState extends ConsumerState<TasksPage> {
         _fleetLoaded = true;
       });
       return true;
-    } catch (_) {
+    } catch (_swE, _swSt) { logSwallowed('tasks_page.dart', _swE, _swSt);
       if (!mounted || generation != _fleetGeneration) return false;
       setState(() => _fleetStale = true);
       return false;
@@ -200,7 +201,7 @@ class _TasksPageState extends ConsumerState<TasksPage> {
           quota[a['agent_id'].toString()] = Map<String, dynamic>.from(a);
         }
       }
-    } catch (_) {}
+    } catch (_swE, _swSt) { logSwallowed('tasks_page.dart', _swE, _swSt);}
     return rawList.map((e) {
       final Map<String, dynamic> m = Map<String, dynamic>.from(e as Map);
       final Map<String, dynamic>? q = quota[m['agent_id']?.toString()];
@@ -291,7 +292,7 @@ class _TasksPageState extends ConsumerState<TasksPage> {
         }
         // 超时/断网: 结果未知, 下一轮用同一键重试一次确认, 不会重复派发。
         errorText = tr('派发结果未知 (同一派发键可安全重试), 请稍后在任务列表确认');
-      } catch (_) {
+      } catch (_swE, _swSt) { logSwallowed('tasks_page.dart', _swE, _swSt);
         errorText = tr('派发结果未知 (同一派发键可安全重试), 请稍后在任务列表确认');
       }
     }
@@ -377,7 +378,7 @@ class _TasksPageState extends ConsumerState<TasksPage> {
       try {
         await ref.read(apiClientProvider).reviewFleetTask(task.taskId, true);
         done++;
-      } catch (_) {
+      } catch (_swE, _swSt) { logSwallowed('tasks_page.dart', _swE, _swSt);
         failed.add(task.taskId);
       }
     }
@@ -483,7 +484,7 @@ class _TasksPageState extends ConsumerState<TasksPage> {
     if (widget.initialView != null) return widget.initialView;
     try {
       return fleetViewFromName(Uri.base.queryParameters['view']);
-    } catch (_) {
+    } catch (_swE, _swSt) { logSwallowed('tasks_page.dart', _swE, _swSt);
       return null;
     }
   }

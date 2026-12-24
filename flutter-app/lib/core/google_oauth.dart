@@ -8,6 +8,7 @@ import 'package:crypto/crypto.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter/services.dart' show AssetBundle, rootBundle;
 import 'l10n.dart';
+import 'app_log.dart';
 
 /// Google 登录 (Windows 桌面, docs/google-login.md):
 /// 系统浏览器打开 Google 授权页 -> 本机 loopback
@@ -90,7 +91,7 @@ class GoogleOAuthConfig {
     try {
       final String raw = await (bundle ?? rootBundle).loadString(assetPath);
       return GoogleOAuthConfig.fromJsonString(raw);
-    } catch (_) {
+    } catch (_swE, _swSt) { logSwallowed('google_oauth.dart', _swE, _swSt);
       return empty;
     }
   }
@@ -103,7 +104,7 @@ class GoogleOAuthConfig {
     try {
       final String raw = await (bundle ?? rootBundle).loadString(assetPath);
       return GoogleOAuthConfig.fromJsonString(raw, section: 'google_workspace');
-    } catch (_) {
+    } catch (_swE, _swSt) { logSwallowed('google_oauth.dart', _swE, _swSt);
       return empty;
     }
   }
@@ -402,7 +403,7 @@ Future<Uint8List?> fetchAvatarBytes(String url, {Dio? dio}) async {
         response.headers.value(Headers.contentTypeHeader) ?? '';
     if (!contentType.startsWith('image/')) return null;
     return Uint8List.fromList(data);
-  } catch (_) {
+  } catch (_swE, _swSt) { logSwallowed('google_oauth.dart', _swE, _swSt);
     return null;
   }
 }
@@ -553,7 +554,7 @@ class GoogleDesktopSignIn implements GoogleSignInFlow {
       );
       try {
         await _launchBrowser(url);
-      } catch (_) {
+      } catch (_swE, _swSt) { logSwallowed('google_oauth.dart', _swE, _swSt);
         // 回调 future 随 finally 里的 close() 以错误结束, 这里没人等它了。
         callback.ignore();
         throw GoogleSignInException(
@@ -760,7 +761,7 @@ class GoogleWorkspaceSignIn {
       );
       try {
         await _launchBrowser(url);
-      } catch (_) {
+      } catch (_swE, _swSt) { logSwallowed('google_oauth.dart', _swE, _swSt);
         callback.ignore();
         throw GoogleSignInException(
             GoogleSignInError.browserFailed, tr('无法打开系统浏览器, 请检查默认浏览器设置'));
