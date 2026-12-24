@@ -3811,11 +3811,23 @@ def _task_filter(tenant_id, group_id, participant_agent_id, project_id,
     return where, params
 
 
-def list_tasks(tenant_id=None, group_id=None, participant_agent_id=None, project_id=None, limit=200, before_task_id=None, with_cursor=False):
+def list_tasks(tenant_id=None, group_id=None, participant_agent_id=None, project_id=None, limit=200, before_task_id=None, with_cursor=False, updated_after=None):
     with connect() as conn:
         where, params = _task_filter(tenant_id, group_id, participant_agent_id,
                                      project_id, before_task_id, conn)
-        if limit is None:
+        if updated_after is not None:
+            # #jty691 M2: (updated_at, task_id) composite, ascending;
+            # same-second rows neither dropped nor repeated.
+            cond = "(updated_at > ? OR (updated_at = ? AND task_id > ?))"
+            where = where + (" AND " if where else " WHERE ") + cond
+            params = list(params) + [updated_after[0], updated_after[0],
+                                     updated_after[1]]
+            lim = max(1, min(int(limit or 50), 1000))
+            rows = conn.execute(
+                f"SELECT *, rowid AS _rowid FROM tasks{where} "
+                "ORDER BY updated_at, task_id LIMIT ?",
+                tuple(params) + (lim,)).fetchall()
+        elif limit is None:
             rows = conn.execute(
                 f"SELECT *, rowid AS _rowid FROM tasks{where} ORDER BY created_at, rowid",
                 tuple(params)).fetchall()
@@ -4903,7 +4915,8 @@ def _int64_cursor(value):
 
 
 def list_deliveries(tenant_id, recipient_agent_id=None, status=None,
-                    task_id=None, limit=200, before_cursor=None):
+                    task_id=None, limit=200, before_cursor=None,
+                    since_cursor=None):
     """Newest first (2026-12-19: oldest-first hid new deliveries
     behind 200 stale rows). Each row carries `cursor` (rowid); pass
     the last row's cursor as before_cursor for the next older page."""
@@ -4921,7 +4934,13 @@ def list_deliveries(tenant_id, recipient_agent_id=None, status=None,
     if before_cursor is not None:
         sql += " AND rowid < ?"
         params.append(_int64_cursor(before_cursor))
-    sql += " ORDER BY rowid DESC LIMIT ?"
+    if since_cursor is not None:
+        # #jty691 M2: incremental, ascending from the cursor.
+        sql += " AND rowid > ?"
+        params.append(_int64_cursor(since_cursor))
+        sql += " ORDER BY rowid ASC LIMIT ?"
+    else:
+        sql += " ORDER BY rowid DESC LIMIT ?"
     params.append(max(1, min(int(limit), 500)))
     with connect() as conn:
         return [dict(r) for r in conn.execute(sql, params).fetchall()]

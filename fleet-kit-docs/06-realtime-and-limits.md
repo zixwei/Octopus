@@ -47,3 +47,30 @@ A2A 是 Agent↔Agent 水平协议。1.0 故意用 MCP 垂直插座降低不确�
 - **重新派发**：失败任务经 `failed → submitted` 回到待办（同一任务复用，attempt +1），派发方用**新**键；旧键重试仍只拿回原任务。
 - **agent 凭证的补查范围（D16）**：agent 密钥可调用 `GET /events` 做单次补查，但**必须带 `tasks=`**，且只能列出自己接（assignee）或自己建（创建者）的任务；不带 `tasks`、或含别人的/跨租户的/不存在的任务，一律 400 `unknown task`（不泄露是否存在）。游标、重放、resync 语义不变；租户密钥不带 `tasks` 仍可全量读。SSE 流 `GET /events/stream` 仍只认租户密钥，agent 凭证 401。
 - Hub 不给派发加超时；长期停滞提醒不在本卡范围。
+
+## Hub 轮询流量 (#jty691)
+
+- 六个轮询 GET (`/tasks`、`/deliveries/mine`、`/agents`、`/fleet/board`、
+  `/group-chats`、`/approvals`) 回弱 ETag, 带 `If-None-Match` 未变化回
+  304 空体; 鉴权失败先 401。ETag 省带宽不省服务端 DB/CPU。
+- 增量: `/tasks?updated_after=<u1. 复合游标>` 按 (updated_at, task_id)
+  升序只回新行, 推进点为末行 (`X-Next-Cursor`); `/deliveries/mine?since_cursor=`
+  同理。删除/可见性移除无 tombstone: 客户端须周期全量对账 (每日/重连时)。
+- 默认页 50 (上限 500), 截断经 `X-Total-Count`/`X-Has-More` 可见。
+  仓内调用方清点: 桌面 `listTasks` 显式 `limit=200`; approvals 页显式
+  `limit=200` 并处理分页; 其余仓内无裸调用两端点。仓外调用方 UNKNOWN,
+  不读 headers 者默认少拿, 以 headers 为准。
+- 限流: 非 304 轮询响应 per 凭证令牌桶 600/min (容量 600, 补充 10/s,
+  `OCTOPUS_TRAFFIC_RATE_PER_MIN` 可调, `OCTOPUS_TRAFFIC_RATE_ENABLED=0` 关)。
+  账: 桌面回退 5s x 六页 = 72/min/台共用租户键, 600 容 8 台; agent 5s
+  轮询 deliveries = 12/min, 原 120/min 为其 10 倍余量。304 不计桶;
+  `/deliveries/watch`、SSE、heartbeat 豁免。桶键只存凭证哈希; 多进程
+  为 per-process 限流与计数 (现单 api 进程)。
+- 计数: `GET /ops/traffic` (operator) per route 模板请求数/状态类/
+  identity 字节/wire 字节估算/304/429 数/uptime; 进程内计数, 重启清零。
+  频率此前未实测 (M8), 先计数一轮再定门槛。
+- 删临时 64KB/s 限速量化门槛 (guse 执行, 本卡不擅删): 部署后观察
+  24h, 六端点 304 占比 >=50%、429 占比 <0.1%、出口持续 <32KB/s,
+  三项全过删规则; 删后 15min 内出口 >64KB/s 或 429 激增即回滚恢复。
+- agent 监听应走 `/deliveries/watch` 长轮询, 不要高频轮询
+  `/deliveries/mine`; 仓外监听器逐家改 (UNKNOWN)。

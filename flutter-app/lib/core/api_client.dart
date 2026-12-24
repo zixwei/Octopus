@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart';
@@ -94,6 +95,13 @@ class ApiClient {
   final Map<String, ({dynamic data, DateTime expiresAt})> _getCache =
       <String, ({dynamic data, DateTime expiresAt})>{};
 
+  /// #jty691 M5: ETag per cache key (endpoint+identity scope+
+  /// normalized query, same key as _getCache). Cleared with the
+  /// cache on write/logout/profile switch; a per-key sequence
+  /// stops a slow older response overwriting a newer ETag.
+  final Map<String, String> _etagByKey = <String, String>{};
+  final Map<String, int> _etagSeqByKey = <String, int>{};
+
   /// Single invalidation pipeline: every write (and Hub switch,
   /// via hubUrl in the key) bumps generation and drops the
   /// in-flight map. A GET started before a write may still
@@ -107,6 +115,8 @@ class ApiClient {
     _cacheGeneration++;
     _getCache.clear();
     _inFlightGets.clear();
+    _etagByKey.clear();
+    _etagSeqByKey.clear();
   }
 
   /// SSE 事件到达时调用: 事件意味着服务端状态已变, 缓存必须
@@ -139,7 +149,9 @@ class ApiClient {
   Future<dynamic> _cachedGetData(
     String path,
     Map<String, dynamic>? queryParameters,
-    Future<dynamic> Function(Options options) load,
+    Future<({dynamic data, String? etag, bool notModified})> Function(
+            Options options, String? etag)
+        load,
   ) async {
     // C1 capture discipline: scope + generation captured after the
     // credential reads, before load() issues the server read.
@@ -150,7 +162,7 @@ class ApiClient {
       // _onRequest rejects on this same empty snapshot, so a
       // profile that becomes ready a microtask later cannot make
       // this call read or fill another profile's cache.
-      return load(_snapshotOptions(hubUrl, tenantKey));
+      return (await load(_snapshotOptions(hubUrl, tenantKey), null)).data;
     }
     final String scope =
         sha256.convert(utf8.encode(tenantKey)).toString();
@@ -169,31 +181,46 @@ class ApiClient {
       });
     } catch (_) {
       // Unencodable query value bypasses cache, snapshot still applies.
-      return load(_snapshotOptions(hubUrl, tenantKey));
+      return (await load(_snapshotOptions(hubUrl, tenantKey), null)).data;
     }
     final int generation = _cacheGeneration;
     final ({dynamic data, DateTime expiresAt})? hit = _getCache[key];
-    if (hit != null) {
-      if (DateTime.now().isBefore(hit.expiresAt)) {
-        return _deepCopy(hit.data);
-      }
-      _getCache.remove(key); // expired: evict
+    if (hit != null && DateTime.now().isBefore(hit.expiresAt)) {
+      return _deepCopy(hit.data);
     }
+    // Expired hit stays as the 304 body source until replaced (M5).
     final Future<dynamic>? pending = _inFlightGets[key];
     if (pending != null) {
       // Joiners get their own deep copy (C3).
       return pending.then((dynamic d) => _deepCopy(d) ?? d);
     }
+    final int seq = (_etagSeqByKey[key] ?? 0) + 1;
+    _etagSeqByKey[key] = seq;
     late final Future<dynamic> future;
-    future = load(_snapshotOptions(hubUrl, tenantKey)).then((dynamic data) {
+    future = load(_snapshotOptions(hubUrl, tenantKey), _etagByKey[key])
+        .then((({dynamic data, String? etag, bool notModified}) result) {
+      // 304: serve stale copy, refresh TTL, clear error state by
+      // succeeding; no redraw data change for callers (M5).
+      final dynamic data = result.notModified
+          ? _deepCopy(hit?.data)
+          : result.data;
+      if (data == null) {
+        throw StateError('304 without cached body for $path');
+      }
       final dynamic copy = _deepCopy(data);
-      if (copy != null && generation == _cacheGeneration) {
-        // C3: capacity 128, oldest-first eviction.
-        while (_getCache.length >= 128) {
-          _getCache.remove(_getCache.keys.first);
+      if (copy != null &&
+          generation == _cacheGeneration &&
+          _etagSeqByKey[key] == seq) {
+        while (_getCache.length >= 128 && !_getCache.containsKey(key)) {
+          final String evicted = _getCache.keys.first;
+          _getCache.remove(evicted);
+          _etagByKey.remove(evicted);
         }
         _getCache[key] =
             (data: copy, expiresAt: DateTime.now().add(_getCacheTtl));
+        if (result.etag != null) {
+          _etagByKey[key] = result.etag!;
+        }
       }
       return data;
     }).whenComplete(() {
@@ -247,14 +274,26 @@ class ApiClient {
     final dynamic data = await _cachedGetData(
       path,
       queryParameters,
-      (Options options) async {
+      (Options options, String? etag) async {
+        final Options opts = options.copyWith(
+          headers: <String, dynamic>{
+            ...?options.headers,
+            if (etag != null) 'If-None-Match': etag,
+          },
+          validateStatus: (int? s) =>
+              s != null && ((s >= 200 && s < 300) || s == 304),
+        );
         final Response<dynamic> response = await _request(
           () => _dio.get<dynamic>(path,
-              queryParameters: queryParameters, options: options),
+              queryParameters: queryParameters, options: opts),
           retryable: true,
           retryReceiveTimeout: false,
         );
-        return response.data;
+        return (
+          data: response.data,
+          etag: response.headers.value('etag'),
+          notModified: response.statusCode == 304,
+        );
       },
     );
     return asJsonMap(data);
@@ -267,14 +306,26 @@ class ApiClient {
     final dynamic data = await _cachedGetData(
       path,
       queryParameters,
-      (Options options) async {
+      (Options options, String? etag) async {
+        final Options opts = options.copyWith(
+          headers: <String, dynamic>{
+            ...?options.headers,
+            if (etag != null) 'If-None-Match': etag,
+          },
+          validateStatus: (int? s) =>
+              s != null && ((s >= 200 && s < 300) || s == 304),
+        );
         final Response<dynamic> response = await _request(
           () => _dio.get<dynamic>(path,
-              queryParameters: queryParameters, options: options),
+              queryParameters: queryParameters, options: opts),
           retryable: true,
           retryReceiveTimeout: false,
         );
-        return response.data;
+        return (
+          data: response.data,
+          etag: response.headers.value('etag'),
+          notModified: response.statusCode == 304,
+        );
       },
     );
     return asJsonList(data);
@@ -1755,10 +1806,24 @@ class ApiClient {
                     error.type == DioExceptionType.receiveTimeout) ||
                 error.type == DioExceptionType.connectionError ||
                 error.type == DioExceptionType.unknown);
-        if (!retryable || !transient || attempt >= _retryDelays.length) {
+        final bool rateLimited =
+            retryable && error.response?.statusCode == 429;
+        if ((!retryable || !transient) && !rateLimited ||
+            attempt >= _retryDelays.length) {
           throw _mapError(error);
         }
-        await Future<void>.delayed(_retryDelays[attempt]);
+        if (rateLimited) {
+          // M5: honor Retry-After + jitter, capped at 30s.
+          final int secs = int.tryParse(
+                  error.response?.headers.value('Retry-After') ?? '') ??
+              1;
+          final int capped = math.min(secs, 30);
+          await Future<void>.delayed(Duration(
+              seconds: capped,
+              milliseconds: math.Random().nextInt(500)));
+        } else {
+          await Future<void>.delayed(_retryDelays[attempt]);
+        }
         attempt++;
       }
     }
