@@ -588,6 +588,28 @@ class _SeedOnlyCompletedFakeApiClient extends _SeedOnlyFakeApiClient {
   }
 }
 
+/// PR #415 B1: 项目外已连接成员 alice, 项目内 bob。
+class _ProjectOutsideConnectedFakeApiClient extends _FakeApiClient {
+  @override
+  Future<List<Agent>> listAgents() async {
+    return <Agent>[
+      const Agent(agentId: 'alice', name: 'Alice Agent', status: 'Active'),
+      const Agent(agentId: 'bob', name: 'Bob Agent', status: 'Active'),
+    ];
+  }
+
+  @override
+  Future<List<ProjectItem>> listProjects({bool includeArchived = false}) async {
+    return const <ProjectItem>[
+      ProjectItem(
+        projectId: 'p1',
+        name: 'Proj',
+        memberAgentIds: <String>['bob'],
+      ),
+    ];
+  }
+}
+
 /// 主聊槽位指向 suspended 成员: 默认选中必须跳过被拦项。
 class _FakeVendorStore extends VendorStore {
   @override
@@ -841,6 +863,26 @@ void main() {
     await tester.pump(const Duration(milliseconds: 300));
     expect(find.text('当前任务: 测试任务 · 待处理'), findsOneWidget);
     expect(find.textContaining('做这件事'), findsOneWidget);
+  });
+
+  testWidgets('PR #415 B1: 项目外已连接成员打开后切项目/刷新不关面板',
+      (WidgetTester tester) async {
+    _tallView(tester);
+    await tester.pumpWidget(
+        _wrap(const AgentsPage(), _ProjectOutsideConnectedFakeApiClient()));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 200));
+    await tester.tap(find.text('Alice Agent').first);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.text('当前任务: 测试任务 · 待处理'), findsOneWidget);
+    // 切到 alice 不在成员名单的项目: _ensureDefaultSelection 不得踢掉
+    // 已连接成员的已打开会话 (刷新走同一函数)。
+    await tester.tap(find.byKey(const Key('project-pill-p1')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.text('当前任务: 测试任务 · 待处理'), findsOneWidget);
+    expect(find.textContaining('Alice Agent'), findsAtLeastNWidgets(1));
   });
 
   testWidgets('AgentsPage 主聊卡片右键出成员菜单 (#bs6lfl)',
