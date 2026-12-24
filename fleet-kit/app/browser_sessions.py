@@ -459,6 +459,7 @@ COOKIE_WRITE_MATRIX = frozenset({
     ("PUT", "/costs/agents/{agent_id}/profile"),
     ("POST", "/deliveries/retry-due"),
     ("POST", "/deliveries/{delivery_id}/resend"),
+    ("POST", "/deliveries/{delivery_id}/reply-state"),
     ("POST", "/dispatch/import-history"),
     ("POST", "/dispatch/quota-sync"),
     ("POST", "/files"),
