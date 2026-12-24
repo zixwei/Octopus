@@ -39,6 +39,7 @@ AGENT_KEYS = {
     "key-researcher": {"agent_id": "researcher", "tenant_id": "tenant-a"},
     "key-lead": {"agent_id": "lead-agent", "tenant_id": "tenant-a"},
     "key-fakelead": {"agent_id": "lead", "tenant_id": "tenant-a"},
+    "key-outsider": {"agent_id": "outsider", "tenant_id": "tenant-a"},
 }
 ADMIN = {"X-API-Key": "key-a"}
 OTHER_TENANT = {"X-API-Key": "key-b"}
@@ -46,6 +47,7 @@ CODER = {"X-API-Key": "key-coder"}
 RESEARCHER = {"X-API-Key": "key-researcher"}
 LEAD = {"X-API-Key": "key-lead"}
 FAKE_LEAD = {"X-API-Key": "key-fakelead"}
+OUTSIDER = {"X-API-Key": "key-outsider"}
 
 
 @pytest.fixture(autouse=True)
@@ -70,7 +72,7 @@ def client(fresh_db):
     from app.main import app
 
     c = TestClient(app)
-    for agent_id in ("coder", "researcher", "lead-agent"):
+    for agent_id in ("coder", "researcher", "lead-agent", "outsider"):
         r = c.post("/agents", json={"agent_id": agent_id, "name": agent_id,
                                     "endpoint": f"http://{agent_id}"}, headers=ADMIN)
         assert r.status_code == 200, r.text
@@ -171,8 +173,10 @@ def test_third_party_void_refused(client):
 
 def test_forged_lead_role_and_agent_id_lead_refused(client):
     _deadlocked(client, "T-V7")
-    # client-supplied role fields are never read by the server
-    r = _void(client, "T-V7", RESEARCHER, role="lead", actor="lead-agent")
+    # client-supplied role fields are never read by the server; the
+    # forged attempt uses outsider: neither dispatcher (coder),
+    # reviewer (researcher), holder (coder) nor lead (lead-agent)
+    r = _void(client, "T-V7", OUTSIDER, role="lead", actor="lead-agent")
     assert r.status_code == 409, r.text
     # an agent whose id is literally "lead" cannot even register
     # (reserved_agent_id), and its key namespaces to agent:lead
