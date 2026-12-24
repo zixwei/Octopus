@@ -45,8 +45,8 @@
 | 条款 | 思路 | 落点 |
 |---|---|---|
 | D1 条件请求 | 六个轮询 GET (`/tasks`、`/deliveries/mine`、`/agents`、`/fleet/board`、`/group-chats`、`/approvals`) 回弱 ETag, `If-None-Match` 命中回 304 空体。ETag 在鉴权过滤后对 identity 体规范化计算, 跨 tenant/agent 不共享、不泄漏存在性; 鉴权失败先 401 再谈 304。省带宽不省服务端 DB/CPU, 这点写死不夸大 | `fleet-kit/app/traffic.py` 中间件 (gzip 内层) |
-| D2 增量 | `/tasks?updated_after=` 与 `/deliveries/mine?since_cursor=` 只回新于复合游标的行, 升序, 推进点为末行; 与既有分页参数同传 422。删除/可见性移除无 tombstone, 客户端周期全量对账 (每日/重连) 写进口径, 不假装增量能感知删除 | `fleet-kit/app/orchestration/__init__.py`、`fleet-kit/app/storage/__init__.py` |
-| D3 默认页 50 | 默认 limit 200 -> 50, 上限 500 不变; `X-Total-Count`/`X-Has-More`/`X-Next-Cursor` 语义不变, 截断可见不静默。改默认前先清点调用方 (M3) | 同上 |
+| D2 增量 | `/tasks?updated_after=` 与 `/deliveries/mine?since_cursor=` 只回新于复合游标的行, 升序, 推进点为末行; 与既有分页参数同传 422。删除/可见性移除无 tombstone, 客户端周期全量对账 (每日/重连) 写进口径, 不假装增量能感知删除 | `fleet-kit/app/main.py` (updated_after/since_cursor 端点、422 校验)、`fleet-kit/app/orchestration/__init__.py`、`fleet-kit/app/storage/__init__.py` |
+| D3 默认页 50 | 默认 limit 200 -> 50, 上限 500 不变; `X-Total-Count`/`X-Has-More`/`X-Next-Cursor` 语义不变, 截断可见不静默。改默认前先清点调用方 (M3) | `fleet-kit/app/main.py` (默认 limit=50 的 Query 定义)、`fleet-kit/app/orchestration/__init__.py`、`fleet-kit/app/storage/__init__.py` |
 | D4 gzip 256 | minimum_size 512 -> 256, SSE 豁免不变, 不引入 brotli 新依赖。304 无体无 `Content-Encoding` | `fleet-kit/app/main.py` |
 | D5 限流兜底 | 非 304 轮询响应 per 凭证哈希令牌桶 600/min (容量 600, 补充 10/s), 超限 429 + `Retry-After`; 304 不计桶; watch/SSE/heartbeat 豁免; 限流器故障 fail-open 并计数, 不因限流器 bug 断全队; 阈值 config 可调可关 | `fleet-kit/app/traffic.py` |
 | D6 客户端 | 桌面回退轮询带 `If-None-Match`; ETag 按端点+身份+规范化查询分键, 写/登出清除, 序号防乱序覆盖, in-flight 合并, 304 供 stale 体刷新 TTL, 429 按 `Retry-After`+抖动封顶 30s。agent 监听改走 `/deliveries/watch` 长轮询写进口径; 仓外监听器逐家改 UNKNOWN, 不在本 PR 假装完成 | `flutter-app/lib/core/api_client.dart` |
@@ -65,9 +65,9 @@ deliveries = 12/min, 120 是其 10 倍余量。304 不计桶是关键:
 | M2 | 复合游标防丢行; tombstone 取舍钉死 | 游标 = (epoch_us 整数, task_id) 元组同口径过滤+排序; 无 tombstone + 周期全量对账写死 docs |
 | M3 | 默认页 50 前清点调用方防静默少拿 | 桌面 `listTasks` 显式 limit=200; approvals 页显式 200+分页; 仓内无裸调用; 仓外 UNKNOWN 以 headers 为准 |
 | M4 | 限流账: 同租户多机、304 计数、桶参数 | 见 D5 账; 304 不计桶; per 凭证哈希隔离; 多进程为 per-process (现单 api 进程) 写明 |
-| M5 | 客户端分键/切号清除/乱序/429 退避/in-flight | D6 全部落实, flutter 测试 pin |
+| M5 | 客户端分键/切号清除/乱序/429 退避/in-flight | D6 代码落实 (分键/序号/登出清除/in-flight); flutter 两测 pin 关键路径 (304 供 stale+写清除、429 Retry-After) |
 | M6 | 计数口径 + 删限速量化门槛 | D7 计数; 门槛见第 5 节 |
-| M7 | D -> V -> 测试名对照表; 畸形/降级/嵌套/导出形状 | PR body 对照表; 变体 V1-V12 逐条 pin (第 4 节) |
+| M7 | D -> V -> 测试名对照表; 畸形/降级/嵌套/导出形状 | 变体 V1-V12 逐条 pin (PR body 对照表) |
 | M8 | 频率无实测证据, 先计数再定门槛; 120/min 依据 | 承认未实测; /ops/traffic 先跑一轮; 桶改 600/min 并给账 (D5) |
 
 ## 4. 游标族教训: 三轮 FAIL 换来的口径
@@ -82,9 +82,12 @@ deliveries = 12/min, 120 是其 10 倍余量。304 不计桶是关键:
 
 第三轮四条是通用教训, 以后所有游标/增量接口照此自检:
 
-1. **存量时间形必须全枚举**: SQLite `julianday` 解析不了 `+0000`/`+00`/
+1. **存量时间形: 已枚举现实形必须同口径**: SQLite `julianday` 解析不了 `+0000`/`+00`/
    空格形返回 NULL, 行被静默丢弃; 小写 `z` 存量行被 Python 侧排除。
-   修法: SQL 与 Python 同口径规范化所有存量形 (Z/z/偏移/分数/空格分隔),
+   修法: SQL 与 Python 同口径规范化已枚举现实形 (Z/z/偏移/分数/空格分隔);
+   未覆盖形 (偏移带秒 `+00:00:30`、小写 `t` 分隔、基本形 `20260101T000000Z`)
+   存量行 SQL 不解析会被增量页排除, 溢出形 encode 未捕获可致 500,
+   列为已知限制 (第 6 节), 不声称所有存量形同口径。
    规范化不了的游标输入 422, 绝不静默回空——静默空和"真没有新行"
    客户端分不出来, 是最危险的失败形。
 2. **next 游标必须与过滤同口径**: next 曾带 ISO 字符串而非
@@ -125,4 +128,10 @@ per-process 重启清零, 观察窗内重启则重计。
 - 仓外调用方对默认页 50 的影响: UNKNOWN, headers 可见不静默。
 - per-route 轮询频率部署前未实测 (M8): 靠 /ops/traffic 部署后计数补。
 - 多进程部署时限流/计数为 per-process: 现单 api 进程, 扩容时须改共享存储。
+- 已知限制: 存量时间形只覆盖已枚举现实形 (Z/z/偏移/分数/空格分隔) 同口径;
+  偏移带秒 (`+00:00:30`)、小写 `t` 分隔、基本形 (`20260101T000000Z`) 存量行
+  SQL 不解析会被增量页排除, 溢出形 SQL 返回但 encode 未捕获可致 500
+  (探针 35 形矩阵 6 处不一致, 旧头 PASS review 6498989705 记录)。
+  `updated_at` 为服务端生成, 现实形 SQL/Python 一致, 故不阻断;
+  仓外直写异形时间戳不在保证内。
 - 真机 UNKNOWN。
