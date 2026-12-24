@@ -3277,23 +3277,13 @@ class _SettingsPanelState extends ConsumerState<SettingsPanel> {
 }
 
 class _NavEntry {
-  const _NavEntry({required this.label, required this.icon, this.assetIcon});
+  const _NavEntry({required this.label, required this.icon});
 
   final String label;
   final IconData icon;
-
-  /// 单色剪影资产图标 (Skillpedia 拼图球), 颜色由导航主题染色, 与
-  /// Material 图标同风格; 为空时用 [icon]。
-  final String? assetIcon;
 }
 
-Widget _navIcon(_NavEntry entry) {
-  final String? asset = entry.assetIcon;
-  if (asset != null) {
-    return ImageIcon(AssetImage(asset), size: 24);
-  }
-  return Icon(entry.icon);
-}
+Widget _navIcon(_NavEntry entry) => Icon(entry.icon);
 
 class _ZhHansMaterialLocalizationsDelegate
     extends LocalizationsDelegate<MaterialLocalizations> {
