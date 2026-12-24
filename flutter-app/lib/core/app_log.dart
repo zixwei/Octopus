@@ -10,13 +10,14 @@ final List<String> swallowedErrorLog = <String>[];
 String sanitizeLogText(Object e) {
   String s = e.toString().replaceAll(RegExp(r'\s+'), ' ');
   // URL userinfo: scheme://user:pass@host
-  s = s.replaceAll(
-      RegExp(r'([a-zA-Z][a-zA-Z0-9+.-]*://)[^/@\s]+@'), r'$1<redacted>@');
+  s = s.replaceAllMapped(
+      RegExp(r'([a-zA-Z][a-zA-Z0-9+.-]*://)[^/@\s]+@'),
+      (Match m) => '${m.group(1)}<redacted>@');
   // auth scheme: Bearer/Basic/Token/Digest/ApiKey <value>
-  s = s.replaceAll(
+  s = s.replaceAllMapped(
       RegExp(r'\b(Bearer|Basic|Token|Digest|ApiKey)\s+[^\s,;]+',
           caseSensitive: false),
-      r'$1 <redacted>');
+      (Match m) => '${m.group(1)} <redacted>');
   // key 分隔 value: 键名含敏感词 (含 hub_token/accessToken/X-Api-Key 等复合),
   // 分隔 = 或 :, 值双引号/单引号/裸值。
   s = s.replaceAllMapped(
