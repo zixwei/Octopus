@@ -263,6 +263,7 @@ def test_compose_env_passthrough_defaults_empty():
                 "AI_FLEET_SECRET_MASTER_KEYS_OLD",
                 "AI_FLEET_SECRET_MASTER_KEY_OLD",
                 "AI_FLEET_FILES_DIR",
+                "AI_FLEET_FLEET_LEAD_AGENT",
                 "OCTOPUS_COMMIT"):
         assert f'{var}: "${{{var}:-}}"' in text, var
     # Volume name must not be pinned: renaming the project/dir mounts
@@ -270,6 +271,11 @@ def test_compose_env_passthrough_defaults_empty():
     assert "fleet-data:" in text
     assert "name:" not in text.split("volumes:")[-1]
     assert "NEW EMPTY volume" in text
+    # Lead mapping shape documented for operators (example only):
+    # without the passthrough above, a rollout drops the host .env
+    # lead value and lead void fail-closes.
+    example = (FLEET_KIT / ".env.example").read_text()
+    assert """AI_FLEET_FLEET_LEAD_AGENT='{"demo-tenant": "muse"}'""" in example
 
 
 def test_empty_env_means_unset_for_vault_and_files(tmp_path, monkeypatch):
