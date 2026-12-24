@@ -473,6 +473,9 @@ ROUTES_WITHOUT_AUTH_DEPENDENCY = frozenset({
     # HMAC-SHA256 signature over the raw body (fail closed when the
     # secret is unset), like the other webhook routes above.
     ("POST", "/internal/entitlement/webhook"),
+    # Billing webhook: authenticated by Stripe HMAC signature
+    # (fail-closed when secret unset), no session/API-key auth.
+    ("POST", "/billing/webhook/stripe"),
     ("GET", "/mcp"),
     ("POST", "/mcp"),
     # P2 (#q4hrx1) session routes authenticating by the session cookie

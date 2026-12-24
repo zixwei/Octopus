@@ -340,6 +340,7 @@ from app import storage as db
 from app import events as events_service
 from app import outbox as outbox_service
 from app import subscriptions
+from app import billing as billing_service
 from app import entitlement as entitlement_service
 from app import workflows as workflow_service
 from app import group_chats as group_chat_service
@@ -2257,6 +2258,67 @@ async def entitlement_webhook(request: Request):
     except entitlement_service.EntitlementSyncError as e:
         raise HTTPException(status_code=400, detail=str(e))
     return {"ok": True, **result}
+
+
+# --- Payment entry (app/billing.py, docs/payment-entry-neon.md) ---
+# /billing/ is entitlement-allowlisted so a refused client can always
+# reach renewal. Real collection is fail-closed behind the billing
+# kill switch + mode gates; defaults refuse every charge path.
+
+
+class CheckoutIn(BaseModel):
+    plan: str = Field(min_length=1)
+    success_url: str = Field(min_length=1)
+    cancel_url: str = Field(min_length=1)
+    idempotency_key: str = Field(min_length=1)
+
+
+@app.get("/billing/plans")
+def billing_plans(auth=Depends(require_api_key)):
+    """Plan catalogue + whether collection is open. No secrets."""
+    return billing_service.plans()
+
+
+@app.post("/billing/checkout-session")
+def billing_checkout_session(body: CheckoutIn,
+                             auth=Depends(require_api_key)):
+    try:
+        return billing_service.create_stripe_checkout_session(
+            tenant_id=auth["tenant_id"],
+            agent_id=auth.get("agent_id") or "",
+            plan=body.plan, success_url=body.success_url,
+            cancel_url=body.cancel_url,
+            idempotency_key=body.idempotency_key)
+    except billing_service.BillingDisabled as e:
+        raise HTTPException(status_code=403, detail=str(e))
+    except billing_service.BillingConfigError as e:
+        raise HTTPException(status_code=503, detail=str(e))
+
+
+@app.post("/billing/webhook/stripe")
+async def billing_stripe_webhook(request: Request):
+    """Signature-verified, deduped; returns the Neon entitlement
+    action. Grants nothing here (reconcile-before-grant in Neon)."""
+    body = await request.body()
+    try:
+        return billing_service.handle_stripe_webhook(
+            body, request.headers.get("stripe-signature") or "")
+    except billing_service.BillingConfigError as e:
+        raise HTTPException(status_code=401, detail=str(e))
+    except ValueError:
+        raise HTTPException(status_code=400, detail="bad_json")
+
+
+@app.post("/billing/paypal/order")
+def billing_paypal_order(body: CheckoutIn,
+                         auth=Depends(require_api_key)):
+    try:
+        return billing_service.create_paypal_order(
+            tenant_id=auth["tenant_id"], plan=body.plan)
+    except billing_service.BillingDisabled as e:
+        raise HTTPException(status_code=403, detail=str(e))
+    except billing_service.BillingConfigError as e:
+        raise HTTPException(status_code=503, detail=str(e))
 
 
 # --- Google sign-in identity binding (docs/google-login.md) ---
