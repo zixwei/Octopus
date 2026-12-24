@@ -128,7 +128,7 @@ String _redactSensitiveKeys(
       (Match m) => '${m.group(1)}<redacted>');
   // 3. 敏感键整值, 等号裸值: 到结构分隔符 (& ; , 空白 } ] )。
   s = s.replaceAllMapped(
-      RegExp(r'\b(' + namePattern + r')(\\?["']?\s*=\s*)[^\s&,;}\])]+',
+      RegExp(r'\b(' + namePattern + r''')(\\?["']?\s*=\s*)[^\s&,;}\])]+''',
           caseSensitive: caseSensitive),
       (Match m) => '${m.group(1)}${m.group(2)}<redacted>');
   // 3. 敏感键整值, 冒号/空格裸值: 值可能多词, 到行尾全脱。
