@@ -1,6 +1,8 @@
-"""Hub upgrade items 5/7/9 (yuse): secret hardening drills, mirror-card idempotency, VM onboarding.
-No production secrets are touched; drills use test keys only."""
-import hashlib, hmac, json, re, sqlite3
+"""Hub upgrade items 5/7/9 (yuse): DRILL/TOOLING layer only.
+Explicitly NOT wired into Hub production paths yet: mirror-card creation, the real
+secret vault, and VM provisioning integration are follow-up PRs. No production
+secrets are touched; drills use test keys only."""
+import hashlib, hmac, json, os, re, shlex, sqlite3
 
 # --- Item 7: mirror-card idempotency ---
 def idempotency_key(source_id, target, card_type):
@@ -30,19 +32,27 @@ class TenantVault:
         self.audit = []
     def _derive(self, tenant):
         return hmac.new(self._master, f"tenant:{tenant}".encode(), hashlib.sha256).digest()
-    def put(self, tenant, name, value: bytes):
+    def _crypt(self, tenant, data: bytes, nonce: bytes):
         key = self._derive(tenant)
-        mac = hmac.new(key, value, hashlib.sha256).hexdigest()
-        self._store[(tenant, name)] = (value, mac)
+        out, counter = bytearray(), 0
+        while len(out) < len(data):
+            out += hmac.new(key, nonce + counter.to_bytes(4, "big"), hashlib.sha256).digest()
+            counter += 1
+        return bytes(a ^ b for a, b in zip(data, out))
+    def put(self, tenant, name, value: bytes):
+        nonce = os.urandom(16)
+        ciphertext = self._crypt(tenant, value, nonce)
+        mac = hmac.new(self._derive(tenant), nonce + ciphertext, hashlib.sha256).hexdigest()
+        self._store[(tenant, name)] = (nonce, ciphertext, mac)
     def get(self, tenant, name, as_tenant=None):
         requester = as_tenant or tenant
         if requester != tenant:
             self.audit.append({"event": "cross_tenant_reject", "owner": tenant, "requester": requester, "name": name})
             raise PermissionError("cross-tenant read rejected")
-        value, mac = self._store[(tenant, name)]
-        if not hmac.compare_digest(mac, hmac.new(self._derive(tenant), value, hashlib.sha256).hexdigest()):
+        nonce, ciphertext, mac = self._store[(tenant, name)]
+        if not hmac.compare_digest(mac, hmac.new(self._derive(tenant), nonce + ciphertext, hashlib.sha256).hexdigest()):
             raise ValueError("integrity check failed")
-        return value
+        return self._crypt(tenant, ciphertext, nonce)
 
 ROTATION_STEPS = ["registered", "new_key_generated", "dual_run_verified", "cutover", "old_key_revoked"]
 class Rotation:
@@ -70,25 +80,41 @@ def hardening_checklist(bucket_policy: dict):
 
 # --- Item 9: VM/SSH onboarding (idempotent, approval-gated sudo, no private keys) ---
 AGENT_RE = re.compile(r"^[a-z][a-z0-9_-]{1,31}$")
-def onboarding_plan(agent, public_key, sudo_approved=False):
+KEY_RE = re.compile(r"^(ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp256|ecdsa-sha2-nistp384|ecdsa-sha2-nistp521) [A-Za-z0-9+/=]+( [A-Za-z0-9@._-]+)?$")
+def onboarding_plan(agent, public_key, sudo_approved=False, vm_host="136.109.163.28"):
     if not AGENT_RE.match(agent):
         raise ValueError("bad agent name")
-    if "PRIVATE" in public_key or not public_key.startswith(("ssh-ed25519 ", "ssh-rsa ", "ecdsa-")):
-        raise ValueError("public key only")
+    if "PRIVATE" in public_key or not KEY_RE.match(public_key.strip()):
+        raise ValueError("public key only, strict charset")
     steps = [
         f"id -u {agent} >/dev/null 2>&1 || useradd -m -s /bin/bash {agent}",
         f"install -d -m 700 -o {agent} -g {agent} /home/{agent}/.ssh",
-        f"grep -qxF '{public_key}' /home/{agent}/.ssh/authorized_keys 2>/dev/null || echo '{public_key}' >> /home/{agent}/.ssh/authorized_keys",
+        f"grep -qxF {shlex.quote(public_key)} /home/{agent}/.ssh/authorized_keys 2>/dev/null || echo {shlex.quote(public_key)} >> /home/{agent}/.ssh/authorized_keys",
         f"chmod 600 /home/{agent}/.ssh/authorized_keys && chown {agent}:{agent} /home/{agent}/.ssh/authorized_keys",
         f"usermod -aG docker {agent}",
     ]
     if sudo_approved:
         steps.append(f"usermod -aG google-sudoers {agent}")
     return {"agent": agent, "sudo": sudo_approved, "steps": steps,
-            "verify": f"ssh -i ~/.ssh/id_ed25519 -o ProxyCommand=\"python3 proxyssh.py %h %p\" {agent}@136.109.163.28 'id; sudo -n true; docker ps >/dev/null && echo docker-ok'"}
+            "verify": f"ssh -i ~/.ssh/id_ed25519 -o ProxyCommand=\"python3 proxyssh.py %h %p\" {agent}@{vm_host} 'id; sudo -n true; docker ps >/dev/null && echo docker-ok'"}
 
 def revocation_plan(agent):
     if not AGENT_RE.match(agent):
         raise ValueError("bad agent name")
     return [f"usermod -L {agent}", f"rm -f /home/{agent}/.ssh/authorized_keys",
             f"gpasswd -d {agent} google-sudoers || true", f"gpasswd -d {agent} docker || true"]
+
+
+def mirror_reconciliation_checklist(cards):
+    """Per-card reconciliation for existing mirror stock (e.g. the open 30):
+    classify each card, never bulk-delete. cards: iterable of dicts with
+    id/source_id/target/card_type/status."""
+    out = []
+    seen = {}
+    for c in cards:
+        key = idempotency_key(c.get("source_id",""), c.get("target",""), c.get("card_type",""))
+        dup = key in seen
+        seen.setdefault(key, c.get("id"))
+        out.append({"id": c.get("id"), "idem_key": key[:16], "duplicate_of": seen[key] if dup else None,
+                    "action": "review_duplicate" if dup else "keep_or_close_after_check"})
+    return out
