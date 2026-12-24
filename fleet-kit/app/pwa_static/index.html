@@ -974,7 +974,7 @@
       status.textContent = data.billing_enabled
         ? "收款已开放 (" + data.mode + ")"
         : "收款未开放, 暂不能购买";
-      wrap.innerHTML = "";
+      wrap.replaceChildren();
       for (const p of data.plans) {
         const card = document.createElement("div");
         const btn = document.createElement("button");

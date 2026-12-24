@@ -449,6 +449,8 @@ COOKIE_WRITE_MATRIX = frozenset({
     ("PATCH", "/blackboard/{post_id}/pin"),
     ("POST", "/budgets/{tenant_id}/cost"),
     ("PUT", "/budgets/{tenant_id}/limit"),
+    ("POST", "/billing/checkout-session"),
+    ("POST", "/billing/paypal/order"),
     ("POST", "/connect-codes"),
     ("POST", "/connectors"),
     ("POST", "/connectors/{connector_id}/disable"),
