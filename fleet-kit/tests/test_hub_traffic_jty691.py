@@ -98,20 +98,21 @@ def test_etag_cross_identity(client):
 
 def test_etag_agent_vs_tenant(client):
     _seed_tasks(2)
+    # Non-participant task: tenant sees 3 rows, agent-a sees 2,
+    # so the tenant ETag must not 304 the agent view (V4).
+    with storage.connect() as conn:
+        conn.execute(
+            "INSERT INTO tasks (task_id, tenant_id, agent_id, title,"
+            " status, created_at, updated_at) VALUES (?,?,?,?,?,?,?)",
+            ("task-x", "t-traffic", "agent-b", "x", "working",
+             "2026-01-01T00:00:00Z", "2026-01-01T00:00:00Z"))
+        conn.commit()
     tenant_etag = client.get("/tasks").headers["etag"]
     main.app.dependency_overrides[main.require_api_key] = lambda: {
         "tenant_id": "t-traffic", "agent_id": "agent-a"}
     r = client.get("/tasks", headers={"If-None-Match": tenant_etag})
-    # Same rows visible here, but identity scope differs only via
-    # body; a different participant set must not 304 on tenant etag
-    # when bodies differ. Seed a non-participant task and re-check.
-    _seed_tasks(1)
-    with storage.connect() as conn:
-        conn.execute("UPDATE tasks SET agent_id='agent-b', "
-                     "task_id='task-x' WHERE task_id='task-0'")
-        conn.commit()
-    r2 = client.get("/tasks", headers={"If-None-Match": tenant_etag})
-    assert r2.status_code == 200
+    assert r.status_code == 200
+    assert len(r.json()) == 2
 
 
 def test_unauthenticated_beats_304(client):
@@ -145,6 +146,11 @@ def test_volatile_fields_excluded():
     assert a == b
     c = traffic.etag_for_body(b'{"id":1,"nested":{"v":3}}')
     assert c != a
+    # Minor (wuse): timing fields must not churn the ETag.
+    assert traffic.etag_for_body(
+        b'{"id":1,"duration_ms":5,"elapsed_ms":1}') == \
+        traffic.etag_for_body(
+            b'{"id":1,"duration_ms":999,"elapsed_ms":2}')
 
 
 def test_malformed_body_etag_never_500():
@@ -192,9 +198,12 @@ def _seed_deliveries(n=4):
         cols = [r[1] for r in conn.execute(
             "PRAGMA table_info(deliveries)").fetchall()]
         for i in range(n):
-            row = {"tenant_id": "t-traffic",
+            row = {"delivery_id": f"del-{i}",
+                   "tenant_id": "t-traffic", "kind": "task",
+                   "last_attempt_at": "2026-01-01T00:00:00Z",
                    "recipient_agent_id": "agent-a",
-                   "task_id": f"task-{i}", "status": "pending",
+                   "task_id": f"task-{i}", "ref_id": f"ref-{i}",
+                   "status": "pending",
                    "created_at": "2026-01-01T00:00:00Z",
                    "updated_at": "2026-01-01T00:00:00Z"}
             row = {k: v for k, v in row.items() if k in cols}
@@ -429,3 +438,96 @@ def test_b2_cursor_microsecond_no_skip(client):
         seen.extend(batch)
         cur = r.headers["x-next-cursor"]
     assert seen == ["task-y", "task-w", "task-z", "task-a", "task-b"]
+
+
+def _seed_mixed_forms():
+    rows = (("task-z", "2026-01-01T00:00:00.000100+00:00"),
+            ("task-a", "2026-01-01T00:00:00.000200+00:00"),
+            ("task-b", "2026-01-01T00:00:00.000900z"),
+            ("task-y", "2026-01-01T00:00:00.000001+0000"),
+            ("task-w", "2026-01-01T08:00:00.000050+08"),
+            ("task-c", " 2026-01-01T00:00:00Z "),
+            ("task-d", "2026-01-01 00:00:00+00:00"),
+            ("task-e", "2026-01-01T00:00:00.5Z"))
+    with storage.connect() as conn:
+        for tid, ts in rows:
+            conn.execute(
+                "INSERT INTO tasks (task_id, tenant_id, agent_id,"
+                " title, status, created_at, updated_at)"
+                " VALUES (?,?,?,?,?,?,?)",
+                (tid, "t-traffic", "agent-a", tid, "working",
+                 ts, ts))
+        conn.commit()
+    return ["task-c", "task-d", "task-y", "task-w", "task-z",
+            "task-a", "task-b", "task-e"]
+
+
+def test_b2_walk_limit1_terminates_exact_once(client):
+    """B2 pin: limit=1 walk over mixed stored forms + same
+    second + microsecond rows returns the full set exactly
+    once and terminates (u2 epoch_us composite cursor)."""
+    expected = _seed_mixed_forms()
+    seen, cur = [], "2025-12-31T00:00:00Z"
+    for _ in range(20):
+        r = client.get("/tasks", params={
+            "updated_after": cur, "limit": 1})
+        assert r.status_code == 200
+        batch = [t["task_id"] for t in r.json()]
+        if not batch:
+            break
+        seen.extend(batch)
+        cur = r.headers["x-next-cursor"]
+        assert cur.startswith("u2.")
+        if r.headers["x-has-more"] == "false":
+            # One more page must be empty: walk terminates.
+            r2 = client.get("/tasks", params={
+                "updated_after": cur, "limit": 1})
+            assert r2.json() == []
+            break
+    else:
+        raise AssertionError("walk did not terminate")
+    assert seen == expected
+
+
+def test_b3_cursor_forms_normalized_or_422(client):
+    """B3 pin: +0000/+00/z/spaces/space-separator bare forms
+    normalize and return rows (never silent []); garbage,
+    naive, future and bad u1/u2 payloads are 422."""
+    expected = _seed_mixed_forms()
+    for value in ("2026-01-01T00:00:00+0000",
+                  "2026-01-01T00:00:00+00",
+                  "2026-01-01T00:00:00z",
+                  " 2026-01-01T00:00:00Z ",
+                  "2026-01-01 00:00:00Z",
+                  "2026-01-01T08:00:00+0800"):
+        r = client.get("/tasks", params={"updated_after": value})
+        assert r.status_code == 200, value
+        assert [t["task_id"] for t in r.json()] == expected, value
+    for value in ("garbage", "2026-01-01T00:00:00",
+                  "2999-01-01T00:00:00Z", "u1.!!!", "u2.!!!",
+                  "u2.e30"):
+        r = client.get("/tasks", params={"updated_after": value})
+        assert r.status_code == 422, value
+
+
+def test_b4_bounded_fetch_limit_in_sql(client):
+    """B4 pin: old cursor over many rows fetches only the page:
+    SQL carries LIMIT and the page is exact."""
+    with storage.connect() as conn:
+        for i in range(500):
+            conn.execute(
+                "INSERT INTO tasks (task_id, tenant_id, agent_id,"
+                " title, status, created_at, updated_at)"
+                " VALUES (?,?,?,?,?,?,?)",
+                (f"bulk-{i:04d}", "t-traffic", "agent-a", "x",
+                 "working", "2025-01-01T00:00:00Z",
+                 "2025-01-01T00:00:00Z"))
+        conn.commit()
+    r = client.get("/tasks", params={
+        "updated_after": "2024-01-01T00:00:00Z", "limit": 50})
+    assert r.status_code == 200 and len(r.json()) == 50
+    assert r.json()[0]["task_id"] == "bulk-0000"
+    assert r.headers["x-has-more"] == "true"
+    import inspect
+    src = inspect.getsource(storage.list_tasks)
+    assert "ORDER BY _epoch_us, task_id LIMIT ?" in src

@@ -9,6 +9,7 @@ import hashlib
 import json
 import math
 import os
+import re
 import sqlite3
 import uuid
 from datetime import datetime, timezone
@@ -3814,21 +3815,33 @@ def _task_filter(tenant_id, group_id, participant_agent_id, project_id,
 _EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
 
 
+_TZ_COMPACT = re.compile(r"([+-]\d{2})(\d{2})$")
+_TZ_HOUR = re.compile(r"([+-]\d{2})$")
+
+
 def _iso_epoch_us(value):
     """Exact integer epoch microseconds for a stored ISO timestamp.
 
-    B2 root fix: julianday()/unixepoch() floats quantize to ~1ms,
-    so rows microseconds apart compare equal and the (ts, id)
-    tiebreak silently skips the later row when its id sorts first.
-    Integer microseconds have no quantization. Accepts Z / offset /
-    fractional forms; naive is read as UTC (the old julianday
-    reading). Unparseable -> None (excluded, as julianday NULL was).
+    Same normalization caliber as traffic._parse_instant_us (B3):
+    surrounding whitespace, space separator, z/Z, +HHMM and +HH
+    offsets parse by instant; naive reads as UTC. Unparseable
+    -> None (row excluded from incremental pages, as before).
+    Integer microseconds: float julianday() quantizes ~40us-1ms
+    and cannot parse +HHMM/+HH/space-padded forms at all (NULL),
+    which silently dropped rows (B2/B3 root family).
     """
     if not isinstance(value, str):
         return None
+    text = value.strip()
+    if not text:
+        return None
+    if text[-1:] in ("z", "Z"):
+        text = text[:-1] + "+00:00"
+    elif len(text) > 10:
+        text = _TZ_COMPACT.sub(r"\1:\2", text)
+        text = _TZ_HOUR.sub(r"\1:00", text)
     try:
-        parsed = datetime.fromisoformat(
-            value.strip().replace("Z", "+00:00"))
+        parsed = datetime.fromisoformat(text)
     except ValueError:
         return None
     if parsed.tzinfo is None:
@@ -3838,36 +3851,92 @@ def _iso_epoch_us(value):
         + delta.microseconds
 
 
+# B4: epoch-microsecond value computed in SQL (see list_tasks)
+# so incremental pages are bounded by LIMIT in the database,
+# never fetched whole into Python. SQL caliber mirrors
+# _iso_epoch_us: trim, z/Z, +HHMM, +HH normalization, then
+# strftime('%s') seconds (tz-aware, naive=UTC) plus exact
+# fractional microseconds. Unparseable -> NULL -> excluded.
+_EPOCH_US_NORM_SQL = """
+CASE
+  WHEN substr(trim(updated_at), -1) IN ('z', 'Z')
+    THEN substr(trim(updated_at), 1,
+                length(trim(updated_at)) - 1) || '+00:00'
+  WHEN length(trim(updated_at)) > 10
+       AND trim(updated_at) GLOB '*[+-][0-9][0-9][0-9][0-9]'
+    THEN substr(trim(updated_at), 1,
+                length(trim(updated_at)) - 2) || ':' ||
+         substr(trim(updated_at), -2)
+  WHEN length(trim(updated_at)) > 10
+       AND trim(updated_at) GLOB '*[+-][0-9][0-9]'
+    THEN trim(updated_at) || ':00'
+  ELSE trim(updated_at)
+END
+"""
+_EPOCH_US_SQL = """
+CASE WHEN strftime('%s', _norm) IS NULL THEN NULL ELSE
+  CAST(strftime('%s', _norm) AS INTEGER) * 1000000 +
+  CASE WHEN instr(_norm, '.') = 0 THEN 0 ELSE
+    CAST(substr(_frac, 1, _digits) AS INTEGER) *
+    CASE _digits WHEN 0 THEN 0 WHEN 1 THEN 100000
+      WHEN 2 THEN 10000 WHEN 3 THEN 1000 WHEN 4 THEN 100
+      WHEN 5 THEN 10 ELSE 1 END
+  END
+END
+"""
+_EPOCH_US_DIGITS_SQL = """
+CASE
+  WHEN substr(_frac, 1, 1) NOT GLOB '[0-9]' THEN 0
+  WHEN substr(_frac, 2, 1) NOT GLOB '[0-9]' THEN 1
+  WHEN substr(_frac, 3, 1) NOT GLOB '[0-9]' THEN 2
+  WHEN substr(_frac, 4, 1) NOT GLOB '[0-9]' THEN 3
+  WHEN substr(_frac, 5, 1) NOT GLOB '[0-9]' THEN 4
+  WHEN substr(_frac, 6, 1) NOT GLOB '[0-9]' THEN 5
+  ELSE 6
+END
+"""
+
+
 def list_tasks(tenant_id=None, group_id=None, participant_agent_id=None, project_id=None, limit=200, before_task_id=None, with_cursor=False, updated_after=None):
     with connect() as conn:
         where, params = _task_filter(tenant_id, group_id, participant_agent_id,
                                      project_id, before_task_id, conn)
         if updated_after is not None:
-            # #jty691 M2/B2: (updated_at, task_id) composite,
+            # #jty691 M2/B2/B4: (epoch_us, task_id) composite,
             # ascending; same-instant rows neither dropped nor
-            # repeated, microsecond differences included. SQL only
-            # coarse-prefilters a window ending 2s before the cursor
-            # (julianday quantization is ~1ms, so nothing newer than
-            # the cursor can fall outside); the exact filter and
-            # sort run on integer epoch microseconds, same caliber.
-            cursor_us = _iso_epoch_us(updated_after[0])
+            # repeated, microsecond differences included. The
+            # exact integer comparison, sort and LIMIT all run
+            # in SQL: Python receives at most lim rows however
+            # old the cursor is (no unbounded fetchall).
+            first = updated_after[0]
+            cursor_us = first if isinstance(first, int) \
+                and not isinstance(first, bool) \
+                else _iso_epoch_us(first)
             if cursor_us is None:
                 raise ValueError("invalid updated_after cursor")
-            cond = "julianday(updated_at) >= julianday(?) - ?"
-            where = where + (" AND " if where else " WHERE ") + cond
-            params = list(params) + [updated_after[0], 2.0 / 86400.0]
             lim = max(1, min(int(limit or 50), 1000))
-            fetched = conn.execute(
-                f"SELECT *, rowid AS _rowid FROM tasks{where}",
-                tuple(params)).fetchall()
-            keyed = []
-            for r in fetched:
-                us = _iso_epoch_us(r["updated_at"])
-                if us is not None and (us, r["task_id"]) > \
-                        (cursor_us, updated_after[1]):
-                    keyed.append((us, r["task_id"], r))
-            keyed.sort(key=lambda item: (item[0], item[1]))
-            rows = [item[2] for item in keyed[:lim]]
+            # Nested selects build _norm -> _frac -> _digits ->
+            # _epoch_us in SQL; final LIMIT bounds rows fetched.
+            sql = (
+                "SELECT * FROM ("
+                "SELECT *, "
+                f"({_EPOCH_US_SQL}) AS _epoch_us FROM ("
+                "SELECT *, "
+                f"({_EPOCH_US_DIGITS_SQL}) AS _digits FROM ("
+                "SELECT *, "
+                "substr(_norm, instr(_norm, '.') + 1) AS _frac "
+                "FROM ("
+                "SELECT *, rowid AS _rowid, "
+                f"({_EPOCH_US_NORM_SQL}) AS _norm "
+                f"FROM tasks{where})))) "
+                "WHERE _epoch_us IS NOT NULL AND "
+                "(_epoch_us > ? OR "
+                "(_epoch_us = ? AND task_id > ?)) "
+                "ORDER BY _epoch_us, task_id LIMIT ?")
+            rows = conn.execute(
+                sql,
+                tuple(params) + (cursor_us, cursor_us,
+                                 updated_after[1], lim)).fetchall()
         elif limit is None:
             rows = conn.execute(
                 f"SELECT *, rowid AS _rowid FROM tasks{where} ORDER BY created_at, rowid",
@@ -3883,6 +3952,8 @@ def list_tasks(tenant_id=None, group_id=None, participant_agent_id=None, project
     for r in rows:
         d = dict(r)
         rowid = d.pop("_rowid", None)
+        for _helper in ("_norm", "_frac", "_digits", "_epoch_us"):
+            d.pop(_helper, None)
         if with_cursor:
             d["_cursor"] = _encode_task_cursor(d.get("created_at"), rowid)
         out.append(clean_surrogates_deep(d))

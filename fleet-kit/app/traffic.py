@@ -49,6 +49,7 @@ VOLATILE_KEYS = frozenset({
     "uptime", "uptime_seconds", "age_seconds", "seconds_ago",
     "lease_remaining_seconds", "remaining_seconds", "expires_in",
     "retry_after", "generated_at", "checked_at",
+    "duration_ms", "elapsed_ms", "latency_ms",
     "request_id", "trace_id",
 })
 
@@ -194,44 +195,105 @@ BUCKET = TokenBucket(capacity=_rate_per_minute(),
                      refill_per_second=_rate_per_minute() / 60.0)
 
 
-def encode_updated_cursor(updated_at: str, row_id: str) -> str:
-    raw = json.dumps([updated_at, row_id],
-                     separators=(",", ":")).encode()
-    return "u1." + base64.urlsafe_b64encode(raw).decode().rstrip("=")
+_EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
+# Sane epoch-microsecond range: year 1 .. 9999.
+_MIN_EPOCH_US = -62135596800000000
+_MAX_EPOCH_US = 253402300799999999
+_TZ_COMPACT = re.compile(r"([+-]\d{2})(\d{2})$")
+_TZ_HOUR = re.compile(r"([+-]\d{2})$")
 
 
-def parse_updated_cursor(value: str, now=None):
-    """M2 composite (updated_at, id) cursor, single encoded param.
-    Accepts the u1. form or a bare ISO timestamp (id=""). Raises
-    ValueError (->422) on malformed, timezone-less, or future
-    (>5min ahead) values. Advance point is the last returned row,
-    never server now, so commit races cannot skip rows: a row
-    committed late with an older updated_at is the known residual,
-    covered by the periodic full reconcile (tombstone choice, M2).
+def _parse_instant_us(text, *, require_tz):
+    """Exact epoch microseconds for an ISO timestamp, or raise.
+
+    B3 normalization (pinned): surrounding whitespace, space
+    separator, z/Z, +HHMM and +HH offsets all parse to the same
+    instant; garbage raises ValueError (caller maps to 422),
+    never a silent empty page. Naive values raise when
+    require_tz, else read as UTC (stored-row caliber).
     """
-    now = now or datetime.now(timezone.utc)
-    updated_at, row_id = value, ""
-    if value.startswith("u1."):
-        try:
-            pad = "=" * (-len(value[3:]) % 4)
-            decoded = json.loads(base64.urlsafe_b64decode(
-                value[3:] + pad).decode())
-            updated_at, row_id = str(decoded[0]), str(decoded[1])
-        except Exception:
-            raise ValueError("invalid updated_after cursor")
-    text = updated_at.strip()
+    if not isinstance(text, str):
+        raise ValueError("invalid updated_after cursor")
+    value = text.strip()
+    if not value:
+        raise ValueError("invalid updated_after cursor")
+    if value[-1:] in ("z", "Z"):
+        value = value[:-1] + "+00:00"
+    elif len(value) > 10:  # has a time part; date-only untouched
+        value = _TZ_COMPACT.sub(r"\1:\2", value)
+        value = _TZ_HOUR.sub(r"\1:00", value)
     try:
-        parsed = datetime.fromisoformat(text.replace("Z", "+00:00"))
+        parsed = datetime.fromisoformat(value)
     except ValueError:
         raise ValueError("invalid updated_after cursor")
     if parsed.tzinfo is None:
-        raise ValueError("updated_after requires a timezone")
-    if parsed > now + timedelta(minutes=5):
+        if require_tz:
+            raise ValueError("updated_after requires a timezone")
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    delta = parsed.astimezone(timezone.utc) - _EPOCH
+    return (delta.days * 86400 + delta.seconds) * 1_000_000 \
+        + delta.microseconds
+
+
+def encode_updated_cursor(updated_at: str, row_id: str) -> str:
+    """u2. composite (epoch_us, id) cursor (B2 walk fix).
+
+    The advance point is the exact integer instant + id of the
+    last returned row, never an ISO string whose form (+0000,
+    lowercase z, spaces) could re-parse differently and loop
+    or skip. Stored naive rows read as UTC, matching storage.
+    """
+    epoch_us = _parse_instant_us(updated_at, require_tz=False)
+    raw = json.dumps([epoch_us, row_id],
+                     separators=(",", ":")).encode()
+    return "u2." + base64.urlsafe_b64encode(raw).decode().rstrip("=")
+
+
+def parse_updated_cursor(value: str, now=None):
+    """Parse to (epoch_us, row_id). Accepts u2. (current), u1.
+    (legacy ISO+id) or a bare ISO timestamp (id=""). Raises
+    ValueError (->422) on malformed, timezone-less, or future
+    (>5min ahead) values; malformed never silently empties (B3).
+    Advance point is the last returned row, never server now,
+    so commit races cannot skip rows: a row committed late with
+    an older updated_at is the known residual, covered by the
+    periodic full reconcile (tombstone choice, M2).
+    """
+    now = now or datetime.now(timezone.utc)
+    row_id = ""
+    if value.startswith(("u1.", "u2.")):
+        version, payload = value[:3], value[3:]
+        try:
+            pad = "=" * (-len(payload) % 4)
+            try:
+                decoded = json.loads(base64.urlsafe_b64decode(
+                    payload + pad).decode())
+            except Exception:
+                raise ValueError("invalid updated_after cursor")
+            first, row_id = decoded[0], decoded[1]
+            if not isinstance(row_id, str):
+                raise ValueError("invalid updated_after cursor")
+            if version == "u2.":
+                if isinstance(first, bool) or \
+                        not isinstance(first, int):
+                    raise ValueError("invalid updated_after cursor")
+                epoch_us = first
+            else:
+                epoch_us = _parse_instant_us(first, require_tz=True)
+        except ValueError:
+            raise
+        except Exception:
+            raise ValueError("invalid updated_after cursor")
+    else:
+        epoch_us = _parse_instant_us(value, require_tz=True)
+    if not _MIN_EPOCH_US <= epoch_us <= _MAX_EPOCH_US:
+        raise ValueError("invalid updated_after cursor")
+    now_delta = now.astimezone(timezone.utc) - _EPOCH
+    now_us = (now_delta.days * 86400 + now_delta.seconds) \
+        * 1_000_000 + now_delta.microseconds
+    if epoch_us > now_us + 5 * 60 * 1_000_000:
         raise ValueError("updated_after is in the future")
-    # B2: canonical UTC form; storage compares integer epoch
-    # microseconds so Z / offset / fractional stored forms
-    # compare by exact instant (float julianday quantizes ~1ms).
-    return parsed.astimezone(timezone.utc).isoformat(), row_id
+    return epoch_us, row_id
 
 
 class TrafficMiddleware:
