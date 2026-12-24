@@ -123,5 +123,82 @@ void main() {
       expect(sanitizeLogText('footprint=large design=ok shipping=fast'),
           'footprint=large design=ok shipping=fast');
     });
+    test('三轮: WWW-Authenticate 整值', () {
+      expect(sanitizeLogText('WWW-Authenticate: Negotiate wwwsecret123'),
+          isNot(contains('wwwsecret123')));
+      expect(
+          sanitizeLogText(
+              'WWW-Authenticate: Digest realm="r", nonce="noncesecret123"'),
+          isNot(contains('noncesecret123')));
+      final String s = sanitizeLogText(
+          '{"WWW-Authenticate":"Negotiate jsonwww123","status":401}');
+      expect(s, isNot(contains('jsonwww123')));
+      expect(s, contains('"status":401'));
+    });
+    test('三轮: 空格分隔 header 与敏感键', () {
+      expect(sanitizeLogText('Authorization Negotiate spacescheme123'),
+          isNot(contains('spacescheme123')));
+      expect(sanitizeLogText('Authorization Bearer spacebearer123'),
+          isNot(contains('spacebearer123')));
+      expect(sanitizeLogText('Cookie session=abc; custom=spacecookie123'),
+          isNot(contains('spacecookie123')));
+      expect(sanitizeLogText('pwd spacepwd123'),
+          isNot(contains('spacepwd123')));
+      expect(sanitizeLogText('sig spacesig123'),
+          isNot(contains('spacesig123')));
+      expect(sanitizeLogText('assertion spaceassert123'),
+          isNot(contains('spaceassert123')));
+    });
+    test('三轮: 裸 Negotiate/NTLM', () {
+      expect(sanitizeLogText('Negotiate barenegotiate123'),
+          isNot(contains('barenegotiate123')));
+      expect(sanitizeLogText('NTLM barentlm123'),
+          isNot(contains('barentlm123')));
+    });
+    test('三轮: pwd/sig/assertion/jwt/digest/hmac/nonce 键', () {
+      expect(sanitizeLogText('{"pwd":"pwdjson123"}'),
+          isNot(contains('pwdjson123')));
+      expect(sanitizeLogText('GET /cb?sig=sigquery123&x=1'),
+          isNot(contains('sigquery123')));
+      expect(sanitizeLogText('assertion=assertform123&x=1'),
+          isNot(contains('assertform123')));
+      expect(sanitizeLogText('{"jwt":"jwtjson123"}'),
+          isNot(contains('jwtjson123')));
+      expect(sanitizeLogText('{"digest":"digestjson123"}'),
+          isNot(contains('digestjson123')));
+      expect(sanitizeLogText('{"hmac":"hmacjson123"}'),
+          isNot(contains('hmacjson123')));
+      expect(sanitizeLogText('{"nonce":"noncejson123"}'),
+          isNot(contains('noncejson123')));
+    });
+    test('三轮: 双重/三重转义 JSON', () {
+      expect(
+          sanitizeLogText(r'{\\\"hub_token\\\":\\\"doublesecret123\\\"}'),
+          isNot(contains('doublesecret123')));
+      expect(
+          sanitizeLogText(
+              r'{\\\\\\\"hub_token\\\\\\\":\\\\\\\"triplesecret123\\\\\\\"}'),
+          isNot(contains('triplesecret123')));
+      expect(
+          sanitizeLogText(r'{\\\"Cookie\\\":\\\"a=1; custom=dblcookie123\\\"}'),
+          isNot(contains('dblcookie123')));
+    });
+    test('三轮: 编码形态与兜底长串', () {
+      expect(
+          sanitizeLogText(
+              r'{\u0022hub_token\u0022:\u0022unicodesecret123\u0022}'),
+          isNot(contains('unicodesecret123')));
+      expect(
+          sanitizeLogText(
+              '{&quot;hub_token&quot;:&quot;entitysecret123&quot;}'),
+          isNot(contains('entitysecret123')));
+      expect(sanitizeLogText('bare abcdef1234567890abcdef1234567890abcd end'),
+          isNot(contains('abcdef1234567890abcdef1234567890abcd')));
+    });
+    test('三轮: 基线不误伤 author/keyboard/signal', () {
+      expect(sanitizeLogText('author=zixwei keyboard=us signal=strong'),
+          'author=zixwei keyboard=us signal=strong');
+    });
+
   });
 }
