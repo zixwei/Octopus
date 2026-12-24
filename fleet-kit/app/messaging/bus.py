@@ -152,7 +152,8 @@ class MessageBus:
                     ref_id=f"{task_id}:{ev.verb}:{base['at']}:{reason}",
                     created_at=base["at"],
                     level="urgent" if ev.verb in ("escalate", "block")
-                    else "normal")
+                    else "normal",
+                    sender_agent_id=ev.role or "")
                 if ev.verb in ("escalate", "block"):
                     urgent_wakes.append((role, task_id))
                 written += 1

@@ -4256,9 +4256,126 @@ def ack_delivery(delivery_id: str, auth=Depends(require_agent_auth)):
             "delivery": room_ops_service.with_send_state(delivery)}
 
 
+@app.get("/deliveries/stream")
+async def deliveries_stream(
+    since: int = Query(default=0, ge=0, le=9223372036854775807),
+    auth=Depends(require_agent_auth),
+):
+    """Merged item1+6: SSE single push channel for agents (no WS in
+    parallel, guse condition). Incremental delivery events only
+    (legacy wire columns, ~473B/event), id: = cursor for reconnect
+    catch-up; a pruned/ahead cursor is 410 -> one full reconcile,
+    never a silent partial replay. Heartbeat comment every 15s.
+    Replay dedups by watermark so an event is handed out once."""
+    tenant_id, agent_id = auth["tenant_id"], auth["agent_id"]
+    if await run_in_threadpool(
+            db.delivery_cursor_gone, tenant_id, agent_id, since):
+        raise HTTPException(
+            status_code=410,
+            detail="cursor gone: full reconcile required")
+
+    async def body():
+        delivery_wake.register_connection(tenant_id, agent_id, "sse")
+        watermark = since
+        try:
+            while True:
+                gen = delivery_wake.generation(tenant_id, agent_id)
+                rows = await run_in_threadpool(
+                    db.watch_deliveries, tenant_id, agent_id,
+                    watermark, 50)
+                fresh = [r for r in rows if r["cursor"] > watermark]
+                for r in fresh:
+                    watermark = r["cursor"]
+                    yield events_service.sse_frame(
+                        "delivery", r, event_id=r["cursor"])
+                if fresh:
+                    continue
+                await run_in_threadpool(
+                    delivery_wake.wait, tenant_id, agent_id, gen, 15.0)
+                # Re-check before heartbeat so a wake is never
+                # reported as idle; loop top re-queries either way.
+                rows = await run_in_threadpool(
+                    db.watch_deliveries, tenant_id, agent_id,
+                    watermark, 50)
+                if not rows:
+                    yield events_service.heartbeat_frame()
+        finally:
+            delivery_wake.unregister_connection(tenant_id, agent_id,
+                                                "sse")
+
+    return StreamingResponse(
+        body(), media_type="text/event-stream",
+        headers=dict(outbox_service.SSE_HEADERS))
+
+
+@app.get("/deliveries/health")
+def deliveries_health(auth=Depends(require_api_key)):
+    """Health收归Hub: live push connections + reply_state counts
+    for this tenant (agent key scoped to itself)."""
+    agent_id = auth.get("agent_id")
+    conns = delivery_wake.connections_snapshot(auth["tenant_id"])
+    if agent_id:
+        conns = [c for c in conns if c["agent_id"] == agent_id]
+    return {
+        "connections": conns,
+        "reply_health": db.delivery_health(auth["tenant_id"], agent_id),
+    }
+
+
+@app.get("/deliveries/dual-run-reconcile")
+def deliveries_dual_run(
+    since: int = Query(default=0, ge=0, le=9223372036854775807),
+    auth=Depends(require_agent_auth),
+):
+    """Dual-run evidence for retiring this agent's old listener:
+    push set vs poll set past the same cursor."""
+    try:
+        return db.dual_run_reconcile(
+            auth["tenant_id"], auth["agent_id"], since=since)
+    except ValueError as exc:
+        if str(exc) == "delivery_cursor_gone":
+            raise HTTPException(
+                status_code=410,
+                detail="delivery cursor gone; full reconcile required")
+        raise
+
+
 @app.post("/deliveries/retry-due")
 def retry_deliveries(auth=Depends(require_tenant_auth)):
     return ledger_service.retry_due(tenant_id=auth["tenant_id"])
+
+
+class ReplyStateIn(BaseModel):
+    reply_state: str
+
+
+@app.post("/deliveries/{delivery_id}/reply-state")
+def correct_reply_state(delivery_id: str, body: ReplyStateIn,
+                        auth=Depends(require_api_key)):
+    """Item 6 correction (guse condition): the delivery's sender, or
+    a tenant/operator key (manual), may fix a misjudged reply_state.
+    Legal moves only (storage enforces); idempotent; ledger-audited."""
+    delivery = db.get_delivery(auth["tenant_id"], delivery_id)
+    if delivery is None:
+        raise HTTPException(status_code=404, detail="delivery not found")
+    actor = auth.get("agent_id") or auth.get("auth_kind") or "manual"
+    if auth.get("auth_kind") == "agent" and \
+            auth["agent_id"] != delivery.get("sender_agent_id"):
+        raise HTTPException(
+            status_code=403,
+            detail="only the delivery sender may correct reply_state")
+    try:
+        updated, changed = db.correct_reply_state(
+            auth["tenant_id"], delivery_id, body.reply_state, actor)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+    audit.record(auth["tenant_id"], "delivery.reply_corrected",
+                 delivery["task_id"],
+                 {"delivery_id": delivery_id, "changed": changed,
+                  "reply_state": updated["reply_state"],
+                  "principal": audit.principal(auth)})
+    return {"changed": changed,
+            "delivery": room_ops_service.with_send_state(updated)}
 
 
 @app.get("/search")
@@ -5005,6 +5122,17 @@ def send_message(task_id: str, body: MessageIn, auth=Depends(require_task_auth))
         },
     )
     if result["stored"] and recipient_id != body.sender_agent_id:
+        # Item 6: a substantive (non-auto-ack) reply closes the
+        # sender's open deliveries on this task -> replied.
+        _text = (body.payload.get("text")
+                 if isinstance(body.payload, dict) else None)
+        if not group_chat_service.is_ack_text(_text):
+            try:
+                db.mark_replied_for_task(
+                    tenant_id, task_id, body.sender_agent_id,
+                    stored_msg["message_id"])
+            except Exception:  # noqa: BLE001 -- reply already stored
+                logger.exception("mark_replied failed task=%s", task_id)
         wake_notify.notify(tenant_id, recipient_id, "message",
                            task_id=task_id,
                            sender_agent_id=body.sender_agent_id,

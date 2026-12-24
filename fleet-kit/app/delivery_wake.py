@@ -46,7 +46,38 @@ def wait(tenant_id, agent_id, since_generation, timeout):
             timeout=timeout)
 
 
+_connections = {}  # (tenant, agent) -> {kind: count}
+
+
+def register_connection(tenant_id, agent_id, kind):
+    with _cond:
+        entry = _connections.setdefault((tenant_id, agent_id), {})
+        entry[kind] = entry.get(kind, 0) + 1
+
+
+def unregister_connection(tenant_id, agent_id, kind):
+    with _cond:
+        entry = _connections.get((tenant_id, agent_id)) or {}
+        if entry.get(kind, 0) <= 1:
+            entry.pop(kind, None)
+        else:
+            entry[kind] -= 1
+        if not entry:
+            _connections.pop((tenant_id, agent_id), None)
+
+
+def connections_snapshot(tenant_id=None):
+    """Hub-side health view: who holds a live push connection
+    (watch long-poll / SSE stream), no per-agent watchdog needed."""
+    with _cond:
+        return [
+            {"tenant_id": t, "agent_id": a, "connections": dict(kinds)}
+            for (t, a), kinds in sorted(_connections.items())
+            if tenant_id is None or t == tenant_id]
+
+
 def reset_for_tests():
     with _cond:
         _generations.clear()
+        _connections.clear()
         _cond.notify_all()

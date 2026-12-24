@@ -551,7 +551,8 @@ def wait_idle(timeout=5.0):
 
 
 def notify(tenant_id, agent_id, reason, *, task_id=None, group_chat_id=None,
-           sender_agent_id=None, level="urgent"):
+           sender_agent_id=None, level="urgent",
+           bypass_min_interval=False):
     """Queue a wake for one agent. Never raises, never blocks on I/O.
 
     Levels: urgent pushes + wakes now (subject to throttle coalescing
@@ -598,7 +599,12 @@ def notify(tenant_id, agent_id, reason, *, task_id=None, group_chat_id=None,
             else:
                 downgraded = False
                 last = _last_sent.get(key)
-                if last is not None and now - last < _min_interval():
+                # Item 6 (guse condition): urgent ladder re-pushes are
+                # exempt from the min interval; the budget above stays
+                # a hard cap either way.
+                if (not (bypass_min_interval and level == "urgent")
+                        and last is not None
+                        and now - last < _min_interval()):
                     pending = _pending.get(key)
                     if pending is None:
                         pending = _new_batch()
@@ -703,6 +709,49 @@ def _flush_one(key):
     _dispatch(key, pending)
 
 
+def notify_second_channel(tenant_id, agent_id, reason, *, task_id=None,
+                          sender_agent_id=None):
+    """Item 6 40s stage: fire ONE alternate channel (email when a
+    webhook is also registered, else whichever exists). Caller must
+    have won the DB once-only claim first, so this runs at most once
+    per delivery. Urgent: no min interval; budget is a hard cap --
+    past it, downgrade to batched + ledger like notify()."""
+    try:
+        if reason not in REASONS or not agent_id:
+            return "ignored"
+        row = db.get_wake_channel(tenant_id, agent_id)
+        if not row or not (row.get("webhook_url") or row.get("email")):
+            return "no_channel"
+        channel = ("email" if row.get("webhook_url") and row.get("email")
+                   else "webhook" if row.get("webhook_url") else "email")
+        key = (tenant_id, agent_id)
+        now = time.monotonic()
+        with _lock:
+            if len(_prune_history(key, now)) >= _budget_max():
+                batch = _batched.setdefault(key, _new_batch())
+                _merge_into(batch, reason, "normal", task_id, None,
+                            sender_agent_id)
+                downgraded = True
+            else:
+                downgraded = False
+                _last_sent[key] = now
+                _history.setdefault(key, []).append(now)
+                wake = _new_batch()
+                _merge_into(wake, reason, "urgent", task_id, None,
+                            sender_agent_id)
+                wake["only_channel"] = channel
+        if downgraded:
+            _record_downgrade(tenant_id, agent_id, reason, task_id)
+            delivery_wake.notify(tenant_id, agent_id)
+            return "downgraded"
+        _dispatch(key, wake)
+        return "queued:" + channel
+    except Exception:  # noqa: BLE001 -- wake never breaks the caller
+        logger.exception("second-channel wake failed for %s/%s",
+                         tenant_id, agent_id)
+        return "ignored"
+
+
 def _dispatch(key, wake):
     if SYNC_DISPATCH:
         _deliver(key, wake)
@@ -742,10 +791,11 @@ def _deliver(key, wake):
         # fast path, email the fallback that still lands when the
         # agent's listener is down (Crosswalk-style mail wake).
         results = []
-        if row.get("webhook_url"):
+        only = wake.get("only_channel")
+        if row.get("webhook_url") and only in (None, "webhook"):
             results.append(("webhook",) + _post_webhook(
                 row["webhook_url"], row.get("webhook_secret"), payload))
-        if row.get("email"):
+        if row.get("email") and only in (None, "email"):
             email_status = send_email_wake(row["email"], payload)
             if email_status == "delivered":
                 results.append(("email", "delivered", None))

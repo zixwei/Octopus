@@ -103,7 +103,8 @@ def test_hub_dispatch_ack_idempotent_and_ledger_chain(client):
     assert client.post(f"/tasks/{task_id}/status",
                        json={"status": "completed"}, headers=CODER).status_code == 200
     kinds = [e["event_type"] for e in _events(client, task_id)["ledger"]]
-    assert kinds == ["dispatched", "ack", "claimed", "message", "ack", "delivered"]
+    assert kinds == ["dispatched", "ack", "claimed", "message",
+                     "delivery_replied", "ack", "delivered"]
     # Cross-tenant ledger read is 404, never a leak.
     assert client.get(f"/tasks/{task_id}/ledger", headers=OTHER).status_code == 404
 

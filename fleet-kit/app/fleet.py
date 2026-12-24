@@ -358,7 +358,8 @@ def add_task(tenant_id, auth, task_id, title, depends_on=(), hub_task_id=None,
             db.create_delivery_in_txn(
                 conn, tenant_id=tenant_id, task_id=task_id,
                 recipient_agent_id=assignee, kind="fleet_dispatch",
-                ref_id=task_id, level=level)
+                ref_id=task_id, level=level,
+                sender_agent_id=role_of(auth))
     return mutate(tenant_id, lambda b: b.add_task(
         task_id, title, depends_on=list(depends_on), dispatcher=role_of(auth),
         reviewer=reviewer, assignee=assignee,
@@ -414,7 +415,7 @@ def deliver(tenant_id, auth, attempt_id, output_ref, head=""):
             db.create_delivery_in_txn(
                 conn, tenant_id=tenant_id, task_id=task_id,
                 recipient_agent_id=recipient, kind="fleet_review",
-                ref_id=attempt_id)
+                ref_id=attempt_id, sender_agent_id=role)
     return mutate(tenant_id, lambda b: b.deliver(attempt_id, role, output_ref, head=head),
                   acting_agent_id=auth.get("agent_id"), after_extra=after)
 
@@ -428,7 +429,8 @@ def review(tenant_id, auth, task_id, accept, note="", head=None, instruction_ver
             db.create_delivery_in_txn(
                 conn, tenant_id=tenant_id, task_id=task_id,
                 recipient_agent_id=executor, kind="fleet_review_result",
-                ref_id=f"{task_id}:{'accepted' if accept else 'rework'}:{now_iso()}")
+                ref_id=f"{task_id}:{'accepted' if accept else 'rework'}:{now_iso()}",
+                sender_agent_id=role)
     return mutate(tenant_id, lambda b: b.review(task_id, role, accept, note,
                                                 head=head,
                                                 instruction_version=instruction_version),
@@ -664,12 +666,22 @@ async def sweep_loop():
 
     from starlette.concurrency import run_in_threadpool
 
+    import time as _time
+    next_lease = 0.0
     while True:
         try:
-            await run_in_threadpool(orchestration.fleet_lease_sweep)
+            # Item 6: urgent reply ladder every 10s (one indexed
+            # SELECT when idle, zero outbound); lease sweep keeps
+            # its configured interval.
+            from app import ledger as ledger_service
+            await run_in_threadpool(
+                ledger_service.fast_sweep, lead_for=lead_agent_for)
+            if _time.monotonic() >= next_lease:
+                next_lease = _time.monotonic() + sweep_interval_seconds()
+                await run_in_threadpool(orchestration.fleet_lease_sweep)
         except Exception as exc:  # noqa: BLE001 -- keep the sweep alive
             logger.warning("fleet sweep loop failed (%s); retrying next cycle", exc)
-        await asyncio.sleep(sweep_interval_seconds())
+        await asyncio.sleep(10)
 
 
 # ---------- read views ----------
