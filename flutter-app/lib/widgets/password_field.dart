@@ -59,12 +59,14 @@ class PasswordTextFormField extends StatefulWidget {
     required this.labelText,
     this.hintText,
     this.validator,
+    this.onChanged,
   });
 
   final TextEditingController controller;
   final String labelText;
   final String? hintText;
   final String? Function(String?)? validator;
+  final ValueChanged<String>? onChanged;
 
   @override
   State<PasswordTextFormField> createState() => _PasswordTextFormFieldState();
@@ -89,6 +91,7 @@ class _PasswordTextFormFieldState extends State<PasswordTextFormField> {
         ),
       ),
       validator: widget.validator,
+      onChanged: widget.onChanged,
     );
   }
 }

@@ -122,6 +122,9 @@ class ThirdPartyConnectorDef {
     this.notionSignIn = false,
     this.googleScope = '',
     this.labelIsIdentity = true,
+    this.keyFields = const <ConnectorKeyField>[],
+    this.keyJoin = ConnectorKeyJoin.pipe,
+    this.tokenTtl,
   });
 
   final String id;
@@ -154,7 +157,182 @@ class ThirdPartyConnectorDef {
   /// 这类家去重只认稳定身份/同一把密钥, label 只作展示。
   final bool labelIsIdentity;
 
+  /// 复合凭据的多字段表单定义 (第 8 条连接简化): 非空时连接弹窗
+  /// 按字段逐格填, 提交时拼回历史整串格式再走原校验/存储,
+  /// 存量整串与云端同步格式不变。空 = 单格粘贴。
+  final List<ConnectorKeyField> keyFields;
+
+  /// 多字段拼回整串的方式: 竖线 / 冒号 / JSON 对象。
+  final ConnectorKeyJoin keyJoin;
+
+  /// 粘贴令牌的大致有效期 (短命 OAuth 访问令牌才标): 健康状态
+  /// 按 connectedAt + tokenTtl 提醒可能过期。一键登录可刷新
+  /// 的家不标 (null = 不按时间判过期)。只是提醒口径, 不是
+  /// 对方服务器的过期裁决, 文案一律说「可能」。
+  final Duration? tokenTtl;
+
   bool get canConnect => authKind == ThirdPartyAuthKind.apiKey;
+
+  /// 有一键登录 (已有官方 OAuth, 不新注册) 时粘贴降为高级折叠。
+  bool get hasOneClickLogin => googleSignIn || notionSignIn;
+}
+
+/// 复合凭据的一个表单字段。label 是已翻译的展示名;
+/// secret 字段用密码框遮蔽; optional 可留空 (拼 JSON 时省略)。
+class ConnectorKeyField {
+  const ConnectorKeyField(
+    this.label, {
+    this.secret = true,
+    this.optional = false,
+    this.jsonKey,
+    this.hint,
+  });
+
+  final String label;
+  final bool secret;
+  final bool optional;
+
+  /// JSON 拼串时的键名 (keyJoin == json 时必填)。
+  final String? jsonKey;
+
+  /// 输入框提示 (如环境填 live / sandbox)。
+  final String? hint;
+}
+
+enum ConnectorKeyJoin { pipe, colon, json }
+
+/// 多字段值拼回历史整串: 逐格 trim, 竖线/冒号直拼,
+/// JSON 省略空的可选字段。校验与存储仍认整串, 不迁移存量。
+String composeConnectorKey(
+  ThirdPartyConnectorDef def,
+  List<String> values,
+) {
+  final List<String> trimmed = <String>[
+    for (final String v in values) v.trim(),
+  ];
+  switch (def.keyJoin) {
+    case ConnectorKeyJoin.pipe:
+      return trimmed.join('|');
+    case ConnectorKeyJoin.colon:
+      return trimmed.join(':');
+    case ConnectorKeyJoin.json:
+      final Map<String, String> obj = <String, String>{};
+      for (int i = 0; i < def.keyFields.length && i < trimmed.length; i++) {
+        final ConnectorKeyField field = def.keyFields[i];
+        if (trimmed[i].isEmpty && field.optional) continue;
+        obj[field.jsonKey ?? field.label] = trimmed[i];
+      }
+      return jsonEncode(obj);
+  }
+}
+
+/// 整串粘贴自动拆格 (老用户照旧格式整串粘进第一格时):
+/// 竖线/冒号按前 n-1 个分隔符拆 (末格可含分隔符),
+/// JSON 按 jsonKey 取值。拆不出返回 null, 不猜。
+List<String>? splitConnectorKey(ThirdPartyConnectorDef def, String whole) {
+  final String text = whole.trim();
+  if (def.keyFields.isEmpty || text.isEmpty) return null;
+  if (def.keyJoin == ConnectorKeyJoin.json) {
+    try {
+      final Object? decoded = jsonDecode(text);
+      if (decoded is! Map) return null;
+      // 必填键必须全在且为非空字符串才拆: {} / 无关 JSON / 缺
+      // 必填 / 数值型一律不拆, 免得全空结果把各格清掉 (B3)。
+      // 可选键可缺; 在场也必须是字符串 (空串按未填)。
+      final List<String> parts = <String>[];
+      for (final ConnectorKeyField f in def.keyFields) {
+        final Object? value = decoded[f.jsonKey ?? f.label];
+        if (value == null) {
+          if (!f.optional) return null;
+          parts.add('');
+        } else if (value is String) {
+          if (!f.optional && value.trim().isEmpty) return null;
+          parts.add(value.trim());
+        } else {
+          return null;
+        }
+      }
+      return parts;
+    } catch (_) {
+      return null;
+    }
+  }
+  final String sep = def.keyJoin == ConnectorKeyJoin.pipe ? '|' : ':';
+  if (!text.contains(sep)) return null;
+  final List<String> parts = <String>[];
+  String rest = text;
+  for (int i = 0; i < def.keyFields.length - 1; i++) {
+    final int at = rest.indexOf(sep);
+    if (at < 0) return null;
+    parts.add(rest.substring(0, at).trim());
+    rest = rest.substring(at + 1);
+  }
+  parts.add(rest.trim());
+  if (parts.any((String v) => v.isEmpty)) return null;
+  return parts;
+}
+
+/// 连接器账号健康状态 (第 8 条): 只用已有可见字段判定,
+/// 不探活不发请求。过期是按 TTL 的提醒口径 (可能过期)。
+enum ConnectorAccountHealth {
+  ok,
+  expiringSoon,
+  likelyExpired,
+  degraded,
+  pendingSync,
+}
+
+/// 单账号健康: 云端降级/待同步是已知事实优先于时间推测;
+/// 无 connectedAt 或无 TTL 不按时间判, 如实 ok。
+ConnectorAccountHealth connectorAccountHealth(
+  ThirdPartyConnectorDef def,
+  ThirdPartyAccount account, {
+  required DateTime now,
+}) {
+  if (account.cloudDegraded) return ConnectorAccountHealth.degraded;
+  if (account.cloudPendingSync) return ConnectorAccountHealth.pendingSync;
+  final Duration? ttl = def.tokenTtl;
+  final DateTime? at = account.connectedAt;
+  if (ttl == null || at == null) return ConnectorAccountHealth.ok;
+  final DateTime expiresAt = at.add(ttl);
+  if (!now.isBefore(expiresAt)) return ConnectorAccountHealth.likelyExpired;
+  // 剩最后 1/4 有效期 (至少提前 15 分钟) 就提醒。
+  final Duration quarter =
+      Duration(milliseconds: ttl.inMilliseconds ~/ 4);
+  final Duration warnWindow = quarter > const Duration(minutes: 15)
+      ? quarter
+      : const Duration(minutes: 15);
+  if (expiresAt.difference(now) <= warnWindow) {
+    return ConnectorAccountHealth.expiringSoon;
+  }
+  return ConnectorAccountHealth.ok;
+}
+
+/// 一家连接器的汇总健康: 任一账号可能过期最优先提醒,
+/// 其次即将过期, 再其次全降级; 无账号返回 null (未连接)。
+ConnectorAccountHealth? connectorHealth(
+  ThirdPartyConnection connection, {
+  required DateTime now,
+}) {
+  if (connection.accounts.isEmpty) return null;
+  final List<ConnectorAccountHealth> all = <ConnectorAccountHealth>[
+    for (final ThirdPartyAccount a in connection.accounts)
+      connectorAccountHealth(connection.def, a, now: now),
+  ];
+  if (all.contains(ConnectorAccountHealth.likelyExpired)) {
+    return ConnectorAccountHealth.likelyExpired;
+  }
+  if (all.contains(ConnectorAccountHealth.expiringSoon)) {
+    return ConnectorAccountHealth.expiringSoon;
+  }
+  if (all.every((ConnectorAccountHealth h) =>
+      h == ConnectorAccountHealth.degraded)) {
+    return ConnectorAccountHealth.degraded;
+  }
+  if (all.contains(ConnectorAccountHealth.pendingSync)) {
+    return ConnectorAccountHealth.pendingSync;
+  }
+  return ConnectorAccountHealth.ok;
 }
 
 /// 可添加的第三方连接目录。页面按 category 分组展示, 组内保持此顺序。
@@ -289,6 +467,11 @@ List<ThirdPartyConnectorDef> get thirdPartyConnectorCatalog =>
     description: tr('WhatsApp Business (Meta Cloud API)'),
     authKind: ThirdPartyAuthKind.apiKey,
     keyHint: 'phone_number_id:access_token',
+    keyJoin: ConnectorKeyJoin.colon,
+    keyFields: <ConnectorKeyField>[
+      ConnectorKeyField('Phone Number ID', secret: false),
+      ConnectorKeyField('Access Token'),
+    ],
     keyHelp:
         tr('走 Meta 官方 WhatsApp Cloud API (Business 平台), 不是个人 WhatsApp 账号。') +
         tr('在 Meta 开发者后台 WhatsApp > API Setup 拿到 Phone Number ID 和访问令牌 (建议系统用户长期令牌, 权限 whatsapp_business_messaging / whatsapp_business_management), 按 phone_number_id:access_token 格式粘贴。') +
@@ -303,6 +486,7 @@ List<ThirdPartyConnectorDef> get thirdPartyConnectorCatalog =>
     description: tr('会议与用户 (OAuth)'),
     authKind: ThirdPartyAuthKind.apiKey,
     keyHint: tr('Zoom OAuth 访问令牌'),
+    tokenTtl: const Duration(hours: 1),
     keyHelp:
         tr('在 marketplace.zoom.us 建 Server-to-Server OAuth 或 OAuth 应用, 用它换到的 OAuth 访问令牌粘贴到这里。') +
         tr('应用需带读用户权限: Server-to-Server 用 user:read:admin, 用户级 OAuth 用 user:read:user。') +
@@ -318,6 +502,7 @@ List<ThirdPartyConnectorDef> get thirdPartyConnectorCatalog =>
     description: tr('Microsoft Graph 账号'),
     authKind: ThirdPartyAuthKind.apiKey,
     keyHint: tr('Microsoft Graph 访问令牌 (User.Read)'),
+    tokenTtl: const Duration(hours: 1),
     keyHelp:
         tr('粘贴 Microsoft Graph 访问令牌 (至少 User.Read), 可在 Microsoft Entra 应用或 Graph Explorer 里获取。') +
         tr('令牌会过期, 过期后重新粘贴; 官方 OAuth 一键登录需要先注册应用, 后续支持。') +
@@ -332,6 +517,7 @@ List<ThirdPartyConnectorDef> get thirdPartyConnectorCatalog =>
     description: tr('Microsoft 邮箱 (Graph)'),
     authKind: ThirdPartyAuthKind.apiKey,
     keyHint: tr('Microsoft Graph 访问令牌 (Mail.ReadBasic)'),
+    tokenTtl: const Duration(hours: 1),
     keyHelp:
         tr('粘贴带 Mail.ReadBasic 和 User.Read 的 Microsoft Graph 访问令牌, 可在 Microsoft Entra 应用或 Graph Explorer 里获取。') +
         tr('连接校验只探收件箱文件夹, 只证明 Mail.ReadBasic, 不证明能读邮件正文或附件。') +
@@ -347,6 +533,7 @@ List<ThirdPartyConnectorDef> get thirdPartyConnectorCatalog =>
     description: tr('团队与频道 (Graph)'),
     authKind: ThirdPartyAuthKind.apiKey,
     keyHint: tr('Microsoft Graph 访问令牌 (Team.ReadBasic.All)'),
+    tokenTtl: const Duration(hours: 1),
     keyHelp:
         tr('粘贴带 Team.ReadBasic.All 和 User.Read 的 Microsoft Graph 访问令牌, 需要工作/学校账号。') +
         tr('令牌会过期, 过期后重新粘贴; 官方 OAuth 一键登录需要先注册应用, 后续支持。') +
@@ -533,6 +720,7 @@ List<ThirdPartyConnectorDef> get thirdPartyConnectorCatalog =>
     description: tr('Google Firebase 项目'),
     authKind: ThirdPartyAuthKind.apiKey,
     keyHint: tr('Google OAuth 访问令牌 (备路)'),
+    tokenTtl: const Duration(hours: 1),
     keyHelp:
         tr('粘贴 Google OAuth 访问令牌 (access token) 连接: 可用 ') +
         tr('gcloud auth print-access-token 获取, 用官方 Firebase ') +
@@ -565,6 +753,11 @@ List<ThirdPartyConnectorDef> get thirdPartyConnectorCatalog =>
     description: tr('店铺与订单'),
     authKind: ThirdPartyAuthKind.apiKey,
     keyHint: tr('店铺域名|Admin API 令牌'),
+    keyFields: <ConnectorKeyField>[
+      ConnectorKeyField(tr('店铺域名'),
+          secret: false, hint: 'my-store.myshopify.com'),
+      ConnectorKeyField('Admin API Token'),
+    ],
     keyHelp:
         tr('按「店铺域名|令牌」一格粘贴, 如 my-store.myshopify.com|shpat_xxx。') +
         tr('令牌在店铺后台 Settings > Apps and sales channels > ') +
@@ -581,6 +774,11 @@ List<ThirdPartyConnectorDef> get thirdPartyConnectorCatalog =>
     description: tr('支付与收款'),
     authKind: ThirdPartyAuthKind.apiKey,
     keyHint: tr('live|Client ID|Secret'),
+    keyFields: <ConnectorKeyField>[
+      ConnectorKeyField(tr('环境'), secret: false, hint: 'live / sandbox'),
+      ConnectorKeyField('Client ID', secret: false),
+      ConnectorKeyField('Secret'),
+    ],
     keyHelp:
         tr('按「环境|Client ID|Secret」一格粘贴, 环境必须写明 live 或 ') +
         tr('sandbox, 如 live|你的ClientID|你的Secret。凭据在 ') +
@@ -597,6 +795,7 @@ List<ThirdPartyConnectorDef> get thirdPartyConnectorCatalog =>
     description: tr('文件与共享文件夹'),
     authKind: ThirdPartyAuthKind.apiKey,
     keyHint: tr('Dropbox 访问令牌'),
+    tokenTtl: const Duration(hours: 4),
     keyHelp:
         tr('在 dropbox.com/developers/apps 新建 app, 在 app 的 Settings ') +
         tr('页用 Generated access token 生成访问令牌后粘贴到这里。') +
@@ -626,6 +825,12 @@ List<ThirdPartyConnectorDef> get thirdPartyConnectorCatalog =>
     description: tr('项目、Issue 与看板 (Jira Cloud)'),
     authKind: ThirdPartyAuthKind.apiKey,
     keyHint: tr('站点|邮箱|API 令牌'),
+    keyFields: <ConnectorKeyField>[
+      ConnectorKeyField(tr('站点'),
+          secret: false, hint: 'your-site.atlassian.net'),
+      ConnectorKeyField(tr('邮箱'), secret: false),
+      ConnectorKeyField('API Token'),
+    ],
     keyHelp:
         tr('在 id.atlassian.com/manage-profile/security/api-tokens ') +
         tr('创建 API 令牌, 按「站点|邮箱|API 令牌」格式粘贴, 如 ') +
@@ -667,6 +872,10 @@ List<ThirdPartyConnectorDef> get thirdPartyConnectorCatalog =>
     description: tr('看板、列表与卡片'),
     authKind: ThirdPartyAuthKind.apiKey,
     keyHint: tr('API Key|Token'),
+    keyFields: <ConnectorKeyField>[
+      ConnectorKeyField('API Key'),
+      ConnectorKeyField('Token'),
+    ],
     keyHelp:
         tr('在 trello.com/power-ups/admin 新建 Power-Up 拿到 API Key, ') +
         tr('再在同一页生成 Token, 按「API Key|Token」格式粘贴。') +
@@ -721,6 +930,15 @@ List<ThirdPartyConnectorDef> get thirdPartyConnectorCatalog =>
         description: tr('CRM 客户与商机'),
         authKind: ThirdPartyAuthKind.apiKey,
         keyHint: tr('Salesforce 凭据 JSON'),
+        tokenTtl: const Duration(hours: 2),
+        keyJoin: ConnectorKeyJoin.json,
+        keyFields: <ConnectorKeyField>[
+          ConnectorKeyField('Instance URL',
+              secret: false,
+              jsonKey: 'instance_url',
+              hint: 'https://your-domain.my.salesforce.com'),
+          ConnectorKeyField('Access Token', jsonKey: 'access_token'),
+        ],
         keyHelp: tr('Salesforce 官方 OAuth 没有单把密钥: 访问令牌必须和实例地址成对。') +
             tr('粘贴一行 JSON: {"instance_url":"https://你的域名.my.salesforce.com",') +
             tr('"access_token":"..."}。令牌在 Salesforce 官方 OAuth 流程里获取, ') +
@@ -759,6 +977,18 @@ List<ThirdPartyConnectorDef> get thirdPartyConnectorCatalog =>
         description: tr('云服务与基础设施'),
         authKind: ThirdPartyAuthKind.apiKey,
         keyHint: tr('AWS 凭据 JSON'),
+        keyJoin: ConnectorKeyJoin.json,
+        keyFields: <ConnectorKeyField>[
+          ConnectorKeyField('Access Key ID',
+              secret: false, jsonKey: 'access_key_id'),
+          ConnectorKeyField('Secret Access Key',
+              jsonKey: 'secret_access_key'),
+          ConnectorKeyField(tr('Session Token (可选)'),
+              optional: true, jsonKey: 'session_token'),
+          ConnectorKeyField(tr('Region (可选)'),
+              secret: false, optional: true, jsonKey: 'region',
+              hint: 'us-east-1'),
+        ],
         keyHelp: tr('AWS 没有单把密钥: Access Key 与 Secret 必须成对, 优先用短期凭据。') +
             tr('粘贴一行 JSON: {"access_key_id":"AKIA...","secret_access_key":"...",') +
             tr('"session_token":"可选","region":"us-east-1"}。校验只向官方 STS 问一次身份, ') +
@@ -772,6 +1002,14 @@ List<ThirdPartyConnectorDef> get thirdPartyConnectorCatalog =>
         description: tr('云服务与订阅'),
         authKind: ThirdPartyAuthKind.apiKey,
         keyHint: tr('Azure 服务主体 JSON'),
+        keyJoin: ConnectorKeyJoin.json,
+        keyFields: <ConnectorKeyField>[
+          ConnectorKeyField('Tenant ID', secret: false, jsonKey: 'tenant_id'),
+          ConnectorKeyField('Client ID', secret: false, jsonKey: 'client_id'),
+          ConnectorKeyField('Client Secret', jsonKey: 'client_secret'),
+          ConnectorKeyField('Subscription ID',
+              secret: false, jsonKey: 'subscription_id'),
+        ],
         keyHelp: tr('Azure 没有单把密钥: 服务主体需要租户、应用、密钥与订阅四项。') +
             tr('粘贴一行 JSON: {"tenant_id":"...","client_id":"...",') +
             tr('"client_secret":"...","subscription_id":"..."}。') +
@@ -786,6 +1024,7 @@ List<ThirdPartyConnectorDef> get thirdPartyConnectorCatalog =>
         description: tr('云服务与项目'),
         authKind: ThirdPartyAuthKind.apiKey,
         keyHint: tr('Google Cloud OAuth 访问令牌'),
+        tokenTtl: const Duration(hours: 1),
         keyHelp: tr('粘贴 Google OAuth 访问令牌 (access token) 连接: ') +
             tr('可用 gcloud auth print-access-token 获取, 有效期较短, 过期后重新粘贴。') +
             tr('服务账号 JSON 密钥需要签名换令牌, 即将支持, 现在不要粘贴服务账号 JSON。') +
@@ -852,6 +1091,11 @@ List<ThirdPartyConnectorDef> get thirdPartyConnectorCatalog =>
     description: tr('AI 视频生成 (官方 API)'),
     authKind: ThirdPartyAuthKind.apiKey,
     keyHint: 'AccessKey:SecretKey',
+    keyJoin: ConnectorKeyJoin.colon,
+    keyFields: <ConnectorKeyField>[
+      ConnectorKeyField('Access Key'),
+      ConnectorKeyField('Secret Key'),
+    ],
     keyHelp: tr('在 Kling 开发者后台拿到 Access Key 和 Secret Key 后, ') +
         tr('按 AccessKey:SecretKey 的格式粘贴到这里 (中间一个英文冒号), ') +
         tr('连接时本机按官方规则签 JWT 再校验, 不发给第三方。') +

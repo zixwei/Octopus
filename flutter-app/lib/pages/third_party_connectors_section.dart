@@ -12,6 +12,15 @@ import '../theme/app_theme.dart';
 import '../widgets/password_field.dart';
 import '../core/l10n.dart';
 
+/// 一键登录失败后是否自动展开粘贴备路 (第 8 条 B2): 除明确
+/// 用户取消外任何失败都展开, 不限异常类型 -- Notion 失败不全是
+/// GoogleSignInException (存令牌等路径会抛别型), 只认那一型会
+/// 让 Notion 失败永不展开。Google 与 Notion 的取消同为
+/// GoogleSignInException cancelled, 一并排除。
+bool oneClickFailureShouldExpandPaste(Object error) =>
+    !(error is GoogleSignInException &&
+        error.error == GoogleSignInError.cancelled);
+
 /// 连接器页顶部的"第三方连接"区: 每家填密钥/令牌真连, 同一家可连
 /// 多个账号, 每账号独立条目独立断开。密钥只进本机安全存储,
 /// 页面不回显明文。
@@ -68,13 +77,20 @@ class _ThirdPartyConnectorsSectionState
     } catch (_) {}
   }
 
-  Future<void> _connect(ThirdPartyConnection connection) async {
+  Future<void> _connect(
+    ThirdPartyConnection connection, {
+    bool pasteExpanded = false,
+  }) async {
     final ({String key, String accountLabel, bool googleLogin, bool notionLogin})?
         result = await showDialog<
             ({String key, String accountLabel, bool googleLogin, bool notionLogin})>(
           context: context,
           builder: (BuildContext dialogContext) =>
-              _ConnectDialog(def: connection.def, again: connection.connected),
+              ConnectorConnectDialog(
+                def: connection.def,
+                again: connection.connected,
+                pasteExpanded: pasteExpanded,
+              ),
         );
     if (result == null || !mounted) return;
     setState(() => _busyIds.add(connection.def.id));
@@ -128,6 +144,13 @@ class _ThirdPartyConnectorsSectionState
           ),
         ),
       );
+      // 一键登录失败 (非用户取消) 自动展开高级粘贴备路, 不让用户
+      // 卡在折叠里找入口; 只自动重开一次。
+      if ((result.googleLogin || result.notionLogin) &&
+          !pasteExpanded &&
+          oneClickFailureShouldExpandPaste(error)) {
+        await _connect(connection, pasteExpanded: true);
+      }
     } finally {
       if (mounted) setState(() => _busyIds.remove(connection.def.id));
     }
@@ -200,6 +223,57 @@ class _ThirdPartyConnectorsSectionState
     return sorted.take(5).toList();
   }
 
+  /// 过期提醒横幅 (第 8 条): 短命令牌可能过期/即将过期的账号
+  /// 汇总一行, 不用逐家翻卡。只是按 TTL 的提醒, 点对应卡片
+  /// 「再连接一个」重新粘贴即可。
+  Widget _expiryBanner(BuildContext context) {
+    final DateTime now = DateTime.now();
+    int expired = 0;
+    int expiring = 0;
+    for (final ThirdPartyConnection c in _connections) {
+      for (final ThirdPartyAccount a in c.accounts) {
+        final ConnectorAccountHealth h =
+            connectorAccountHealth(c.def, a, now: now);
+        if (h == ConnectorAccountHealth.likelyExpired) expired++;
+        if (h == ConnectorAccountHealth.expiringSoon) expiring++;
+      }
+    }
+    if (expired == 0 && expiring == 0) return const SizedBox.shrink();
+    final ColorScheme colorScheme = Theme.of(context).colorScheme;
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 12),
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+        decoration: BoxDecoration(
+          color: colorScheme.errorContainer,
+          borderRadius: BorderRadius.circular(AppRadius.small),
+        ),
+        child: Row(
+          children: <Widget>[
+            Icon(Icons.schedule_outlined,
+                size: 18, color: colorScheme.onErrorContainer),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Text(
+                <String>[
+                  if (expired > 0)
+                    trf('有 {0} 个连接的令牌可能已过期, 重新粘贴即可恢复',
+                        <Object?>[expired]),
+                  if (expiring > 0)
+                    trf('有 {0} 个连接的令牌即将过期, 记得重新粘贴',
+                        <Object?>[expiring]),
+                ].join(' '),
+                style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                      color: colorScheme.onErrorContainer,
+                    ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   Widget _buildCategoryBar(BuildContext context) {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -266,6 +340,7 @@ class _ThirdPartyConnectorsSectionState
               ?.copyWith(color: Theme.of(context).colorScheme.onSurfaceVariant),
         ),
         const SizedBox(height: 12),
+        if (!_loading && _error == null) _expiryBanner(context),
         if (_loading)
           const Padding(
             padding: EdgeInsets.symmetric(vertical: 16),
@@ -388,7 +463,7 @@ class _ThirdPartyConnectorsSectionState
             ({String key, String accountLabel, bool googleLogin, bool notionLogin})>(
           context: context,
           builder: (BuildContext dialogContext) =>
-              _ConnectDialog(def: _customDef(custom), askAccountLabel: true),
+              ConnectorConnectDialog(def: _customDef(custom), askAccountLabel: true),
         );
     if (result == null || !mounted) return;
     setState(() => _busyIds.add(custom.id));
@@ -483,10 +558,20 @@ class _ThirdPartyCard extends StatelessWidget {
   String get _statusLabel {
     if (connection.comingSoon) return tr('即将支持');
     if (!connection.connected) return tr('未连接');
-    if (connection.accounts.every(
-      (ThirdPartyAccount a) => a.cloudDegraded,
-    )) {
-      return tr('云端降级');
+    // 健康状态优先 (第 8 条): 过期提醒盖过笼统的「已连接」。
+    switch (connectorHealth(connection, now: DateTime.now())) {
+      case ConnectorAccountHealth.likelyExpired:
+        return tr('令牌可能已过期');
+      case ConnectorAccountHealth.expiringSoon:
+        return tr('令牌即将过期');
+      case ConnectorAccountHealth.degraded:
+        return tr('云端降级');
+      case ConnectorAccountHealth.pendingSync:
+        // 待同步账号行已标, 卡片头仍说已连接, 不盖过连接事实。
+        break;
+      case ConnectorAccountHealth.ok:
+      case null:
+        break;
     }
     return connection.accounts.length > 1
         ? trf('已连接 {0} 个账号', <Object?>[connection.accounts.length])
@@ -571,6 +656,7 @@ class _ThirdPartyCard extends StatelessWidget {
               const SizedBox(height: 10),
               _AccountRow(
                 account: account,
+                def: connection.def,
                 busy: busy,
                 onDisconnect: () => onDisconnectAccount(account),
               ),
@@ -588,11 +674,45 @@ class _AccountRow extends StatelessWidget {
     required this.account,
     required this.busy,
     required this.onDisconnect,
+    this.def,
   });
 
   final ThirdPartyAccount account;
+
+  /// 自定义连接器无目录定义, 健康/过期行只对目录连接器显示。
+  final ThirdPartyConnectorDef? def;
   final bool busy;
   final VoidCallback onDisconnect;
+
+  /// 健康副行: 连接时间 + 过期提醒。无数据不编。
+  String? get _healthLine {
+    final ThirdPartyConnectorDef? d = def;
+    if (d == null) return null;
+    final List<String> parts = <String>[];
+    final DateTime? at = account.connectedAt;
+    if (at != null) {
+      String two(int v) => v.toString().padLeft(2, '0');
+      parts.add(trf('连接于 {0}', <Object?>[
+        '${two(at.month)}-${two(at.day)} ${two(at.hour)}:${two(at.minute)}'
+      ]));
+    }
+    switch (connectorAccountHealth(d, account, now: DateTime.now())) {
+      case ConnectorAccountHealth.likelyExpired:
+        parts.add(tr('令牌可能已过期, 重新粘贴恢复'));
+      case ConnectorAccountHealth.expiringSoon:
+        parts.add(tr('令牌即将过期'));
+      case ConnectorAccountHealth.degraded:
+        parts.add(tr('云端降级'));
+      case ConnectorAccountHealth.pendingSync:
+        parts.add(tr('待同步'));
+      case ConnectorAccountHealth.ok:
+        if (d.tokenTtl != null && at != null) {
+          parts.add(trf('令牌约 {0} 小时有效',
+              <Object?>[d.tokenTtl!.inHours]));
+        }
+    }
+    return parts.isEmpty ? null : parts.join(' · ');
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -616,14 +736,27 @@ class _AccountRow extends StatelessWidget {
           ),
           const SizedBox(width: 10),
           Expanded(
-            child: Text(
-              account.cloudPendingSync
-                  ? '$label · ${tr('待同步')}'
-                  : account.cloudDegraded
-                      ? '$label · ${tr('云端降级')}'
-                      : label,
-              style: Theme.of(context).textTheme.bodyMedium,
-              overflow: TextOverflow.ellipsis,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                Text(
+                  account.cloudPendingSync
+                      ? '$label · ${tr('待同步')}'
+                      : account.cloudDegraded
+                          ? '$label · ${tr('云端降级')}'
+                          : label,
+                  style: Theme.of(context).textTheme.bodyMedium,
+                  overflow: TextOverflow.ellipsis,
+                ),
+                if (_healthLine != null)
+                  Text(
+                    _healthLine!,
+                    style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                          color: colorScheme.onSurfaceVariant,
+                        ),
+                    overflow: TextOverflow.ellipsis,
+                  ),
+              ],
             ),
           ),
           // 状态只在卡片头显示, 账号行不重复"已连接" (主人 2026-12-13)。
@@ -637,11 +770,13 @@ class _AccountRow extends StatelessWidget {
   }
 }
 
-class _ConnectDialog extends StatefulWidget {
-  const _ConnectDialog({
+/// 连接弹窗 (公开给 widget 测试钉首格拆分 UI 路径)。
+class ConnectorConnectDialog extends StatefulWidget {
+  const ConnectorConnectDialog({
     required this.def,
     this.again = false,
     this.askAccountLabel = false,
+    this.pasteExpanded = false,
   });
 
   final ThirdPartyConnectorDef def;
@@ -652,88 +787,190 @@ class _ConnectDialog extends StatefulWidget {
   /// 自定义连接器没有探活标识, 让用户给账号起备注名。
   final bool askAccountLabel;
 
+  /// 一键登录失败后重开时直接展开粘贴备路。
+  final bool pasteExpanded;
+
   @override
-  State<_ConnectDialog> createState() => _ConnectDialogState();
+  State<ConnectorConnectDialog> createState() => _ConnectDialogState();
 }
 
-class _ConnectDialogState extends State<_ConnectDialog> {
+class _ConnectDialogState extends State<ConnectorConnectDialog> {
   final GlobalKey<FormState> _formKey = GlobalKey<FormState>();
   final TextEditingController _keyController = TextEditingController();
   final TextEditingController _labelController = TextEditingController();
+  late final List<TextEditingController> _fieldControllers =
+      <TextEditingController>[
+    for (int i = 0; i < widget.def.keyFields.length; i++)
+      TextEditingController(),
+  ];
+
+  /// 有一键登录时粘贴默认折叠为高级选项 (第 8 条);
+  /// 无一键登录时粘贴就是主路, 不折叠。
+  late bool _showPaste =
+      !widget.def.hasOneClickLogin || widget.pasteExpanded;
 
   @override
   void dispose() {
     _keyController.dispose();
     _labelController.dispose();
+    for (final TextEditingController c in _fieldControllers) {
+      c.dispose();
+    }
     super.dispose();
+  }
+
+  /// 整串粘进第一格自动拆到各格 (老格式兼容)。只在后面各格
+  /// 全空时拆: 后格已有手工编辑时逐字改首格永不重拆覆盖 (B3)。
+  void _maybeSplitWhole(String value) {
+    if (widget.def.keyFields.isEmpty) return;
+    if (_fieldControllers
+        .skip(1)
+        .any((TextEditingController c) => c.text.trim().isNotEmpty)) {
+      return;
+    }
+    final List<String>? parts = splitConnectorKey(widget.def, value);
+    if (parts == null) return;
+    for (int i = 0; i < parts.length; i++) {
+      _fieldControllers[i].text = parts[i];
+    }
+  }
+
+  String get _composedKey => widget.def.keyFields.isEmpty
+      ? _keyController.text
+      : composeConnectorKey(
+          widget.def,
+          <String>[
+            for (final TextEditingController c in _fieldControllers) c.text,
+          ],
+        );
+
+  Widget _pasteForm(BuildContext context) {
+    if (widget.def.keyFields.isEmpty) {
+      return PasswordTextFormField(
+        controller: _keyController,
+        labelText: widget.def.keyHint,
+        validator: (String? value) =>
+            (value == null || value.trim().isEmpty)
+                ? tr('请先粘贴密钥')
+                : null,
+      );
+    }
+    // 复合凭据拆多字段 (第 8 条): 逐格填, 不用记分隔符格式;
+    // 提交时拼回原整串走原校验。整串粘第一格自动拆格。
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: <Widget>[
+        for (int i = 0; i < widget.def.keyFields.length; i++) ...<Widget>[
+          if (i > 0) const SizedBox(height: 12),
+          if (widget.def.keyFields[i].secret)
+            PasswordTextFormField(
+              controller: _fieldControllers[i],
+              labelText: widget.def.keyFields[i].label,
+              hintText: widget.def.keyFields[i].hint,
+              // 首格是密钥格 (Trello/Kling) 也要接整串拆分 (B1)。
+              onChanged: i == 0 ? _maybeSplitWhole : null,
+              validator: (String? value) =>
+                  !widget.def.keyFields[i].optional &&
+                          (value == null || value.trim().isEmpty)
+                      ? trf('请先填 {0}',
+                          <Object?>[widget.def.keyFields[i].label])
+                      : null,
+            )
+          else
+            TextFormField(
+              controller: _fieldControllers[i],
+              decoration: InputDecoration(
+                labelText: widget.def.keyFields[i].label,
+                hintText: widget.def.keyFields[i].hint,
+              ),
+              autocorrect: false,
+              enableSuggestions: false,
+              onChanged: i == 0 ? _maybeSplitWhole : null,
+              validator: (String? value) =>
+                  !widget.def.keyFields[i].optional &&
+                          (value == null || value.trim().isEmpty)
+                      ? trf('请先填 {0}',
+                          <Object?>[widget.def.keyFields[i].label])
+                      : null,
+            ),
+        ],
+        const SizedBox(height: 8),
+        Text(
+          tr('逐格填即可, 不用拼格式; 整串粘进第一格会自动拆开。'),
+          style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                color: Theme.of(context).colorScheme.onSurfaceVariant,
+              ),
+        ),
+      ],
+    );
   }
 
   @override
   Widget build(BuildContext context) {
     return AlertDialog(
       title: Text(
-        widget.again ? trf('再连接一个 {0} 账号', <Object?>[widget.def.name]) : trf('连接 {0}', <Object?>[widget.def.name]),
+        widget.again
+            ? trf('再连接一个 {0} 账号', <Object?>[widget.def.name])
+            : trf('连接 {0}', <Object?>[widget.def.name]),
       ),
       content: SizedBox(
         width: 420,
         child: Form(
           key: _formKey,
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: <Widget>[
-              Text(
-                widget.again
-                    ? trf('{0}\n这是新增一个账号, 已连接的账号不会被覆盖。', <Object?>[widget.def.keyHelp])
-                    : widget.def.keyHelp,
-                style: Theme.of(context).textTheme.bodySmall,
-              ),
-              if (widget.def.googleSignIn || widget.def.notionSignIn) ...<Widget>[
-                const SizedBox(height: 16),
-                FilledButton.icon(
-                  onPressed: () => Navigator.of(context).pop((
-                    key: '',
-                    accountLabel: '',
-                    googleLogin: widget.def.googleSignIn,
-                    notionLogin: widget.def.notionSignIn,
-                  )),
-                  icon: const Icon(Icons.login, size: 18),
-                  label: Text(widget.def.notionSignIn
-                      ? tr('用 Notion 登录连接')
-                      : tr('用 Google 登录连接')),
+          child: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                Text(
+                  widget.again
+                      ? trf('{0}\n这是新增一个账号, 已连接的账号不会被覆盖。',
+                          <Object?>[widget.def.keyHelp])
+                      : widget.def.keyHelp,
+                  style: Theme.of(context).textTheme.bodySmall,
                 ),
-                const SizedBox(height: 12),
-                Row(
-                  children: <Widget>[
-                    Expanded(child: Divider()),
-                    Padding(
-                      padding: EdgeInsets.symmetric(horizontal: 8),
-                      child: Text(tr('或粘贴令牌')),
-                    ),
-                    Expanded(child: Divider()),
-                  ],
-                ),
-              ],
-              if (widget.askAccountLabel) ...<Widget>[
-                const SizedBox(height: 12),
-                TextFormField(
-                  controller: _labelController,
-                  decoration: InputDecoration(
-                    labelText: tr('账号备注名 (可选)'),
-                    hintText: tr('如 工作账号 / 个人账号'),
+                if (widget.def.hasOneClickLogin) ...<Widget>[
+                  const SizedBox(height: 16),
+                  FilledButton.icon(
+                    onPressed: () => Navigator.of(context).pop((
+                      key: '',
+                      accountLabel: '',
+                      googleLogin: widget.def.googleSignIn,
+                      notionLogin: widget.def.notionSignIn,
+                    )),
+                    icon: const Icon(Icons.login, size: 18),
+                    label: Text(widget.def.notionSignIn
+                        ? tr('用 Notion 登录连接')
+                        : tr('用 Google 登录连接')),
                   ),
-                ),
+                  const SizedBox(height: 8),
+                  // 粘贴降高级折叠: 默认只露一键登录。
+                  TextButton.icon(
+                    onPressed: () =>
+                        setState(() => _showPaste = !_showPaste),
+                    icon: Icon(
+                      _showPaste ? Icons.expand_less : Icons.expand_more,
+                      size: 18,
+                    ),
+                    label: Text(tr('高级: 粘贴令牌')),
+                  ),
+                ],
+                if (_showPaste) ...<Widget>[
+                  if (widget.askAccountLabel) ...<Widget>[
+                    const SizedBox(height: 12),
+                    TextFormField(
+                      controller: _labelController,
+                      decoration: InputDecoration(
+                        labelText: tr('账号备注名 (可选)'),
+                        hintText: tr('如 工作账号 / 个人账号'),
+                      ),
+                    ),
+                  ],
+                  const SizedBox(height: 12),
+                  _pasteForm(context),
+                ],
               ],
-              const SizedBox(height: 12),
-              PasswordTextFormField(
-                controller: _keyController,
-                labelText: widget.def.keyHint,
-                validator: (String? value) =>
-                    (value == null || value.trim().isEmpty)
-                    ? tr('请先粘贴密钥')
-                    : null,
-              ),
-            ],
+            ),
           ),
         ),
       ),
@@ -742,18 +979,19 @@ class _ConnectDialogState extends State<_ConnectDialog> {
           onPressed: () => Navigator.of(context).pop(),
           child: Text(tr('取消')),
         ),
-        FilledButton(
-          onPressed: () {
-            if (!_formKey.currentState!.validate()) return;
-            Navigator.of(context).pop((
-              key: _keyController.text,
-              accountLabel: _labelController.text.trim(),
-              googleLogin: false,
-              notionLogin: false,
-            ));
-          },
-          child: Text(tr('校验并连接')),
-        ),
+        if (_showPaste)
+          FilledButton(
+            onPressed: () {
+              if (!_formKey.currentState!.validate()) return;
+              Navigator.of(context).pop((
+                key: _composedKey,
+                accountLabel: _labelController.text.trim(),
+                googleLogin: false,
+                notionLogin: false,
+              ));
+            },
+            child: Text(tr('校验并连接')),
+          ),
       ],
     );
   }
