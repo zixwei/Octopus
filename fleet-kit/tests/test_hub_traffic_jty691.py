@@ -313,3 +313,72 @@ def test_ops_traffic_auth_and_counters(client):
     assert "wire_bytes_estimate" in row
     assert all("{id}" in k or "task-" not in k
                for k in body["routes"])
+
+
+def test_b1_sse_passthrough_not_buffered():
+    """B1 pin: non-polling GET (SSE) first chunk arrives before
+    stream end; middleware must not capture."""
+    import asyncio
+
+    sent = []
+
+    async def inner(scope, receive, send):
+        await send({"type": "http.response.start", "status": 200,
+                    "headers": [(b"content-type",
+                                 b"text/event-stream")]})
+        await send({"type": "http.response.body",
+                    "body": b"data: first\n\n", "more_body": True})
+        await asyncio.sleep(0.2)
+        await send({"type": "http.response.body", "body": b""})
+
+    async def collect(message):
+        sent.append(message)
+
+    async def run():
+        mw = traffic.TrafficMiddleware(inner)
+        task = asyncio.create_task(mw(
+            {"type": "http", "method": "GET",
+             "path": "/events/stream", "headers": []},
+            None, collect))
+        await asyncio.sleep(0.05)
+        assert len(sent) == 2  # start + first chunk already out
+        await task
+
+    asyncio.run(run())
+
+
+def test_b2_cursor_timezone_forms(client):
+    """B2 pin: +08:00 / Z / fractional forms compare by instant."""
+    with storage.connect() as conn:
+        for tid, ts in (("task-a", "2026-01-01T00:00:00Z"),
+                        ("task-b", "2026-01-01T00:00:00.500000+00:00"),
+                        ("task-c", "2026-01-01T08:00:01+08:00")):
+            conn.execute(
+                "INSERT INTO tasks (task_id, tenant_id, agent_id,"
+                " title, status, created_at, updated_at)"
+                " VALUES (?,?,?,?,?,?,?)",
+                (tid, "t-traffic", "agent-a", tid, "working", ts, ts))
+        conn.commit()
+    # Same instant as task-a in +08:00 form, tiebreak past it.
+    cursor = traffic.encode_updated_cursor(
+        "2026-01-01T08:00:00+08:00", "task-a")
+    r = client.get("/tasks", params={"updated_after": cursor})
+    assert [t["task_id"] for t in r.json()] == ["task-b", "task-c"]
+    # Bare Z second: fractional row must not be skipped.
+    r = client.get("/tasks", params={
+        "updated_after": "2026-01-01T00:00:00Z"})
+    assert "task-b" in [t["task_id"] for t in r.json()]
+
+
+def test_b3_route_template_no_id_leak():
+    """B3 pin: short ids and unknown paths collapse."""
+    assert traffic.route_template("/tasks/jty691") == "/tasks/{id}"
+    assert traffic.route_template("/agents/agent-a") == "/agents/{id}"
+    assert traffic.route_template("/tasks/task-1") == "/tasks/{id}"
+    assert traffic.route_template("/nope/x") == "/{other}"
+    assert traffic.route_template("/deliveries/mine") == \
+        "/deliveries/mine"
+    counters = traffic.TrafficCounters()
+    for i in range(300):
+        counters.record(f"/unknown-{i}/x", 404, 1, 1)
+    assert len(counters.snapshot()["routes"]) == 1

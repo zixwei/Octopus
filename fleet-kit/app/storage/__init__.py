@@ -3818,14 +3818,16 @@ def list_tasks(tenant_id=None, group_id=None, participant_agent_id=None, project
         if updated_after is not None:
             # #jty691 M2: (updated_at, task_id) composite, ascending;
             # same-second rows neither dropped nor repeated.
-            cond = "(updated_at > ? OR (updated_at = ? AND task_id > ?))"
+            cond = ("(julianday(updated_at) > julianday(?) OR "
+                    "(julianday(updated_at) = julianday(?) "
+                    "AND task_id > ?))")
             where = where + (" AND " if where else " WHERE ") + cond
             params = list(params) + [updated_after[0], updated_after[0],
                                      updated_after[1]]
             lim = max(1, min(int(limit or 50), 1000))
             rows = conn.execute(
                 f"SELECT *, rowid AS _rowid FROM tasks{where} "
-                "ORDER BY updated_at, task_id LIMIT ?",
+                "ORDER BY julianday(updated_at), task_id LIMIT ?",
                 tuple(params) + (lim,)).fetchall()
         elif limit is None:
             rows = conn.execute(

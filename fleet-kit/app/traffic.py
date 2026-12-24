@@ -48,8 +48,8 @@ VOLATILE_KEYS = frozenset({
     "last_seen", "last_seen_at", "heartbeat_at", "now", "server_time",
     "uptime", "uptime_seconds", "age_seconds", "seconds_ago",
     "lease_remaining_seconds", "remaining_seconds", "expires_in",
-    "retry_after", "generated_at", "checked_at", "elapsed_ms",
-    "latency_ms", "duration_ms", "request_id", "trace_id",
+    "retry_after", "generated_at", "checked_at",
+    "request_id", "trace_id",
 })
 
 
@@ -116,17 +116,25 @@ class TokenBucket:
             return False, max(1, math.ceil(wait))
 
 
-_ID_SEGMENT = re.compile(
-    r"^(?:[0-9a-f]{8}-[0-9a-f-]{27,}|[0-9a-f]{16,}|[A-Za-z0-9_-]{20,}|"
-    r"\d+)$")
+# B3 (wuse review): whitelist templating. Only known literal
+# segments survive; anything else (short ids like jty691/agent-a,
+# unknown 404 paths) collapses, so counters never leak ids and
+# cannot grow without bound.
+_KNOWN_SEGMENTS = frozenset({
+    "tasks", "deliveries", "mine", "watch", "agents", "fleet",
+    "board", "group-chats", "approvals", "ops", "traffic", "health",
+    "events", "stream", "counts", "bootstrap", "inbox", "unread",
+})
+_MAX_COUNTER_ROUTES = 128
 
 
 def route_template(path: str) -> str:
     """Route template for counters; raw ids never recorded (M6)."""
-    parts = []
-    for seg in path.split("/"):
-        parts.append("{id}" if seg and _ID_SEGMENT.match(seg) else seg)
-    return "/".join(parts) or "/"
+    segs = [s for s in path.split("/") if s]
+    if not segs or segs[0] not in _KNOWN_SEGMENTS:
+        return "/{other}"
+    return "/" + "/".join(
+        s if s in _KNOWN_SEGMENTS else "{id}" for s in segs)
 
 
 class TrafficCounters:
@@ -144,6 +152,9 @@ class TrafficCounters:
     def record(self, path, status, identity_bytes, wire_bytes):
         route = route_template(path)
         with self._lock:
+            if (route not in self._routes
+                    and len(self._routes) >= _MAX_COUNTER_ROUTES):
+                route = "/{other}"
             row = self._routes.setdefault(route, {
                 "requests": 0, "status_2xx": 0, "status_3xx": 0,
                 "status_4xx": 0, "status_5xx": 0, "not_modified_304": 0,
@@ -217,7 +228,9 @@ def parse_updated_cursor(value: str, now=None):
         raise ValueError("updated_after requires a timezone")
     if parsed > now + timedelta(minutes=5):
         raise ValueError("updated_after is in the future")
-    return text, row_id
+    # B2: canonical UTC form; storage compares via julianday so
+    # Z / +00:00 / fractional stored forms compare by instant.
+    return parsed.astimezone(timezone.utc).isoformat(), row_id
 
 
 class TrafficMiddleware:
@@ -236,9 +249,16 @@ class TrafficMiddleware:
             await self.app(scope, receive, send)
             return
         path = (scope.get("path") or "/").rstrip("/") or "/"
+        # B1: only the six polling routes are captured. Everything
+        # else (SSE /events/stream, /deliveries/watch, ...) passes
+        # through untouched so streaming first chunks are never
+        # buffered to end-of-stream.
+        if path not in POLLING_ROUTES:
+            await self.app(scope, receive, send)
+            return
         headers_in = {k.decode("latin-1").lower(): v.decode("latin-1")
                       for k, v in scope.get("headers", [])}
-        polling = path in POLLING_ROUTES
+        polling = True
         start = {}
         chunks = []
 
