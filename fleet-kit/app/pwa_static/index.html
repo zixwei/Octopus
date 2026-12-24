@@ -146,6 +146,90 @@
       .split:not(.detail-open) .detail { display: none; }
       .mobile-back { display: inline-block; }
     }
+      /* === Premium micro-interactions (pure CSS/JS, no framework) ===
+       Inspired by React Bits / Aceternity UI / Motion Primitives /
+       Cult UI / Animate UI / Libraries.dev patterns, reimplemented
+       natively for this PWA: liquid-metal sheen, flowing-light
+       border, jelly press, spotlight hover, shimmer loading. */
+    @property --flow-angle { syntax: "<angle>"; inherits: false; initial-value: 0deg; }
+    :root {
+      --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+      --ease-jelly: cubic-bezier(0.34, 1.56, 0.64, 1);
+      --metal: linear-gradient(115deg, #7dd3fc 0%, #e0f2fe 22%, #38bdf8 42%, #818cf8 62%, #e0e7ff 82%, #38bdf8 100%);
+    }
+    /* Liquid-metal brand text + logo glow */
+    .brand span {
+      background: var(--metal); background-size: 220% 100%;
+      -webkit-background-clip: text; background-clip: text; color: transparent;
+      animation: metal-flow 6s ease-in-out infinite;
+    }
+    .brand img { box-shadow: 0 0 0 1px rgba(56,189,248,.45), 0 0 14px rgba(56,189,248,.35); transition: transform .45s var(--ease-jelly); }
+    .brand:hover img { transform: rotate(-6deg) scale(1.08); }
+    @keyframes metal-flow { 0%,100% { background-position: 0% 50%; } 50% { background-position: 100% 50%; } }
+    /* Flowing-light border: auth card + selected item */
+    .auth-card, .list-item.selected { position: relative; }
+    .auth-card::before, .list-item.selected::before {
+      content: ""; position: absolute; inset: -1px; border-radius: inherit; padding: 1px;
+      background: conic-gradient(from var(--flow-angle), transparent 0deg, rgba(56,189,248,.9) 60deg, rgba(129,140,248,.9) 120deg, transparent 190deg, transparent 360deg);
+      -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+      -webkit-mask-composite: xor; mask-composite: exclude;
+      animation: flow-spin 5s linear infinite; pointer-events: none;
+    }
+    @keyframes flow-spin { to { --flow-angle: 360deg; } }
+    /* Buttons: sheen sweep, lift, jelly press */
+    .btn { position: relative; overflow: hidden; transition: transform .18s var(--ease-out), box-shadow .25s var(--ease-out), background .2s, border-color .2s; }
+    .btn:hover:not(:disabled) { transform: translateY(-1px); border-color: rgba(56,189,248,.55); }
+    .btn:active:not(:disabled) { transform: scale(.94, 1.04); transition-duration: .08s; }
+    .btn.primary { background: var(--metal); background-size: 220% 100%; animation: metal-flow 7s ease-in-out infinite; box-shadow: 0 4px 18px rgba(56,189,248,.28); }
+    .btn.primary::after {
+      content: ""; position: absolute; inset: 0;
+      background: linear-gradient(105deg, transparent 35%, rgba(255,255,255,.55) 50%, transparent 65%);
+      transform: translateX(-130%); transition: transform .7s var(--ease-out); pointer-events: none;
+    }
+    .btn.primary:hover:not(:disabled)::after { transform: translateX(130%); }
+    .btn.primary:hover:not(:disabled) { box-shadow: 0 8px 26px rgba(56,189,248,.42); }
+    .btn:focus-visible, .chip:focus-visible, nav.bottom-nav button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+    /* Inputs: focus glow */
+    input, textarea, select { transition: border-color .2s, box-shadow .25s var(--ease-out); }
+    input:focus, textarea:focus, select:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px rgba(56,189,248,.18); }
+    /* List items + cards: lift, spotlight, entrance */
+    .list-item { transition: transform .2s var(--ease-out), background .2s, border-color .2s; animation: rise-in .35s var(--ease-out) both; }
+    .list-item:hover { transform: translateX(3px); }
+    .list-item:active { transform: scale(.985); }
+    .card { position: relative; transition: transform .25s var(--ease-out), border-color .25s, box-shadow .3s var(--ease-out); animation: rise-in .4s var(--ease-out) both; }
+    .card:hover { transform: translateY(-3px); border-color: rgba(56,189,248,.5); box-shadow: 0 12px 32px rgba(2,8,23,.55), 0 0 0 1px rgba(56,189,248,.12); }
+    .card::after {
+      content: ""; position: absolute; inset: 0; border-radius: inherit; pointer-events: none; opacity: 0;
+      background: radial-gradient(320px circle at var(--mx, 50%) var(--my, 50%), rgba(56,189,248,.14), transparent 65%);
+      transition: opacity .3s;
+    }
+    .card:hover::after { opacity: 1; }
+    @keyframes rise-in { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: translateY(0); } }
+    /* Bubbles + tab switch entrance */
+    .bubble { animation: rise-in .3s var(--ease-out) both; }
+    .tab-panel.active { animation: tab-in .32s var(--ease-out) both; }
+    @keyframes tab-in { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: translateY(0); } }
+    /* Chips + bottom nav jelly */
+    .chip { transition: transform .18s var(--ease-jelly), border-color .2s, color .2s, background .2s; }
+    .chip:hover { transform: translateY(-1px); }
+    .chip:active { transform: scale(.9, 1.08); }
+    .chip.on { background: rgba(56,189,248,.14); box-shadow: 0 0 12px rgba(56,189,248,.25); }
+    nav.bottom-nav button { position: relative; transition: color .2s, transform .18s var(--ease-jelly); }
+    nav.bottom-nav button:active { transform: scale(.92, 1.06); }
+    nav.bottom-nav button.active { border-top-color: transparent; }
+    nav.bottom-nav button.active::before {
+      content: ""; position: absolute; top: -1px; left: 18%; right: 18%; height: 2px; border-radius: 2px;
+      background: var(--metal); background-size: 220% 100%; animation: metal-flow 4s ease-in-out infinite;
+      box-shadow: 0 0 10px rgba(56,189,248,.7);
+    }
+    /* Status dot pulse + loading shimmer */
+    .dot.live { animation: dot-pulse 2s ease-in-out infinite; }
+    @keyframes dot-pulse { 0%,100% { box-shadow: 0 0 0 0 rgba(52,211,153,.45); } 50% { box-shadow: 0 0 0 6px rgba(52,211,153,0); } }
+    #billing-status { background: linear-gradient(90deg, var(--muted) 40%, #e2e8f0 50%, var(--muted) 60%); background-size: 220% 100%; -webkit-background-clip: text; background-clip: text; color: transparent; animation: metal-flow 2.2s linear infinite; }
+    header { backdrop-filter: blur(10px); background: rgba(17,26,46,.88); }
+    @media (prefers-reduced-motion: reduce) {
+      *, *::before, *::after { animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important; }
+    }
   </style>
 </head>
 <body>
@@ -1042,6 +1126,22 @@
       catch (_) { /* exchange failed: storage retained, retry on reload */ }
     }
   })();
+})();
+</script>
+<script>
+(() => {
+  // Spotlight hover tracking for cards (Aceternity-style), passive + rAF-throttled.
+  let raf = 0;
+  document.addEventListener("pointermove", (e) => {
+    const card = e.target.closest && e.target.closest(".card");
+    if (!card || raf) return;
+    raf = requestAnimationFrame(() => {
+      raf = 0;
+      const r = card.getBoundingClientRect();
+      card.style.setProperty("--mx", ((e.clientX - r.left) / r.width * 100) + "%");
+      card.style.setProperty("--my", ((e.clientY - r.top) / r.height * 100) + "%");
+    });
+  }, { passive: true });
 })();
 </script>
 </body>
