@@ -70,7 +70,7 @@ def client(fresh_db):
     from app.main import app
 
     c = TestClient(app)
-    for agent_id in ("coder", "researcher", "lead-agent", "lead"):
+    for agent_id in ("coder", "researcher", "lead-agent"):
         r = c.post("/agents", json={"agent_id": agent_id, "name": agent_id,
                                     "endpoint": f"http://{agent_id}"}, headers=ADMIN)
         assert r.status_code == 200, r.text
@@ -174,7 +174,11 @@ def test_forged_lead_role_and_agent_id_lead_refused(client):
     # client-supplied role fields are never read by the server
     r = _void(client, "T-V7", RESEARCHER, role="lead", actor="lead-agent")
     assert r.status_code == 409, r.text
-    # an agent whose id is literally "lead" namespaces to agent:lead
+    # an agent whose id is literally "lead" cannot even register
+    # (reserved_agent_id), and its key namespaces to agent:lead
+    reg = client.post("/agents", json={"agent_id": "lead", "name": "lead",
+                                       "endpoint": "http://lead"}, headers=ADMIN)
+    assert reg.status_code == 400 and "reserved_agent_id" in reg.text
     assert _void(client, "T-V7", FAKE_LEAD).status_code == 409
     assert _status(client, "T-V7")["status"] == "in_review"
 
