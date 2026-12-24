@@ -117,7 +117,7 @@ class _AssetsHubPageState extends State<AssetsHubPage> {
 
 /// 连接器页: 只剩连接器; 预算已并入账本一级入口概览 (第 11 条),
 /// 不再埋在连接器二级页签里。密钥管理在存储页。
-class AdminHubPage extends StatelessWidget {
+class AdminHubPage extends StatefulWidget {
   const AdminHubPage(
       {super.key, this.initialTab = 0, this.visitGeneration = 0});
 
@@ -128,8 +128,13 @@ class AdminHubPage extends StatelessWidget {
   final int visitGeneration;
 
   @override
+  State<AdminHubPage> createState() => _AdminHubPageState();
+}
+
+class _AdminHubPageState extends State<AdminHubPage> {
+  @override
   Widget build(BuildContext context) {
-    return ConnectorsPage(visitGeneration: visitGeneration);
+    return ConnectorsPage(visitGeneration: widget.visitGeneration);
   }
 }
 
