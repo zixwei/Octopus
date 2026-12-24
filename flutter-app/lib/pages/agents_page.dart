@@ -839,8 +839,9 @@ class _AgentsPageState extends ConsumerState<AgentsPage> {
     }
     if (_openAgentId != null) {
       final Agent? current = _agentById(_openAgentId);
-      final bool inProject =
-          allowed == null || allowed.contains(_openAgentId);
+      final bool inProject = allowed == null ||
+          allowed.contains(_openAgentId) ||
+          (current != null && _isConnected(current));
       if (current == null || !inProject) {
         _openAgentId = null;
       }
