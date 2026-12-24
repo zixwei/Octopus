@@ -955,8 +955,9 @@ CREATE TABLE IF NOT EXISTS deliveries (
     UNIQUE (tenant_id, kind, ref_id, recipient_agent_id)
 );
 CREATE INDEX IF NOT EXISTS idx_deliveries_due ON deliveries (status, next_retry_at);
-CREATE INDEX IF NOT EXISTS idx_deliveries_reply_due
-    ON deliveries (level, reply_state, reply_deadline);
+-- idx_deliveries_reply_due is created in init_db's migration
+-- section only: on a pre-item-6 DB the reply_state column does
+-- not exist yet when this SCHEMA script runs (wuse B1).
 CREATE INDEX IF NOT EXISTS idx_deliveries_recipient ON deliveries (tenant_id, recipient_agent_id, status);
 -- Realtime step 4 (0.1.68): API adapter + identity feeding
 -- (app/api_adapter.py). The agent identity (memory summary / static
@@ -1664,6 +1665,14 @@ def init_db() -> None:
             conn.execute(
                 "CREATE INDEX IF NOT EXISTS idx_deliveries_reply_due "
                 "ON deliveries (level, reply_state, reply_deadline)")
+            # Stock rows predate reply closure (deadline NULL, not
+            # notice): an already-acked row is not still awaiting.
+            # Pending stock rows stay awaiting but carry no deadline,
+            # so sweep/health exclude them (no permanent虚高).
+            conn.execute(
+                "UPDATE deliveries SET reply_state = 'acked' "
+                "WHERE reply_deadline IS NULL AND level != 'notice' "
+                "AND status = 'acked' AND reply_state = 'awaiting'")
         cost_cols = {
             r[1] for r in conn.execute(
                 "PRAGMA table_info(cost_ledger)").fetchall()
@@ -5186,7 +5195,7 @@ def ack_delivery(tenant_id, delivery_id, recipient_agent_id, now=None):
             "UPDATE deliveries SET status = 'acked', acked_at = ?, "
             "next_retry_at = NULL, updated_at = ?, "
             "reply_state = CASE WHEN reply_state IN "
-            "('awaiting', 'escalated') THEN 'acked' ELSE reply_state END "
+            "('awaiting') THEN 'acked' ELSE reply_state END "
             "WHERE delivery_id = ? AND status != 'acked'",
             (now, now, delivery_id))
         if cur.rowcount == 0:
@@ -5230,7 +5239,7 @@ def ack_deliveries_for_task_in_txn(conn, *, tenant_id, task_id,
             "UPDATE deliveries SET status = 'acked', acked_at = ?, "
             "next_retry_at = NULL, updated_at = ?, "
             "reply_state = CASE WHEN reply_state IN "
-            "('awaiting', 'escalated') THEN 'acked' ELSE reply_state END "
+            "('awaiting') THEN 'acked' ELSE reply_state END "
             "WHERE delivery_id = ? AND status = 'pending'",
             (now, now, row["delivery_id"]))
         if cur.rowcount == 0:
@@ -5393,6 +5402,7 @@ def urgent_reply_candidates(now_iso_str, limit=200):
         rows = conn.execute(
             "SELECT * FROM deliveries WHERE level = 'urgent' "
             "AND reply_state IN ('awaiting', 'acked') "
+            "AND escalated_at IS NULL "
             "AND reply_deadline IS NOT NULL AND reply_deadline <= ? "
             "ORDER BY reply_deadline LIMIT ?",
             (_plus_seconds(now_iso_str, 40), limit)).fetchall()
@@ -5423,7 +5433,7 @@ def delivery_health(tenant_id, recipient_agent_id=None):
     of message bodies."""
     sql = ("SELECT reply_state, COUNT(*) AS n, "
            "MIN(reply_deadline) AS oldest_deadline FROM deliveries "
-           "WHERE tenant_id = ?")
+           "WHERE tenant_id = ? AND reply_deadline IS NOT NULL")
     params = [tenant_id]
     if recipient_agent_id:
         sql += " AND recipient_agent_id = ?"
@@ -5439,27 +5449,57 @@ def delivery_health(tenant_id, recipient_agent_id=None):
 def dual_run_reconcile(tenant_id, recipient_agent_id, since=0):
     """Phase-A dual-run evidence: push path (watch rows past cursor)
     vs poll path (list since_cursor) must agree on the pending set.
-    Returns missing/extra/duplicates; all empty = safe to retire
-    this agent's old listener (per-person, with this as evidence)."""
-    push = watch_deliveries(tenant_id, recipient_agent_id,
-                            since=since, limit=500)
-    poll = [r for r in list_deliveries(
-        tenant_id, recipient_agent_id=recipient_agent_id,
-        status="pending", limit=500, since_cursor=since)]
+    Both paths are paged to exhaustion (500/page) -- a silently
+    truncated sample must never report zero-missing (wuse B4).
+    A gone cursor raises ValueError('delivery_cursor_gone') so the
+    endpoint answers 410, same as the stream. Returns
+    missing/extra/duplicates; all empty + truncated False = safe
+    to retire this agent's old listener (per-person evidence)."""
+    since = int(since or 0)
+    if delivery_cursor_gone(tenant_id, recipient_agent_id, since):
+        raise ValueError("delivery_cursor_gone")
+    push, cursor = [], since
+    while True:
+        page = watch_deliveries(tenant_id, recipient_agent_id,
+                                since=cursor, limit=500)
+        if not page:
+            break
+        push.extend(page)
+        nxt = max(r["cursor"] for r in page)
+        if nxt <= cursor:
+            break
+        cursor = nxt
+        if len(page) < 500:
+            break
+    poll, cursor = [], since
+    while True:
+        page = list_deliveries(
+            tenant_id, recipient_agent_id=recipient_agent_id,
+            status="pending", limit=500, since_cursor=cursor)
+        if not page:
+            break
+        poll.extend(page)
+        nxt = max(r["cursor"] for r in page)
+        if nxt <= cursor:
+            break
+        cursor = nxt
+        if len(page) < 500:
+            break
+    from collections import Counter
     push_ids = [r["delivery_id"] for r in push]
     poll_ids = [r["delivery_id"] for r in poll]
+    counts = Counter(push_ids)
     return {
-        "since": int(since or 0),
+        "since": since,
         "push_count": len(push_ids),
         "poll_count": len(poll_ids),
         "missing_in_push": sorted(set(poll_ids) - set(push_ids)),
         "extra_in_push": sorted(set(push_ids) - set(poll_ids)),
         "duplicates_in_push": sorted(
-            {i for i in push_ids if push_ids.count(i) > 1}),
-        "next_cursor": max([int(since or 0)]
-                           + [r["cursor"] for r in push]),
+            i for i, n in counts.items() if n > 1),
+        "truncated": False,
+        "next_cursor": max([since] + [r["cursor"] for r in push]),
     }
-
 
 def claim_delivery_stage(delivery_id, column, now):
     """Once-only CAS claim for a ladder stage stamp (repush_at /
@@ -5484,8 +5524,8 @@ def escalate_delivery(delivery_id, now):
     with connect() as conn:
         cur = conn.execute(
             "UPDATE deliveries SET reply_state = 'escalated', "
-            "escalated_at = COALESCE(escalated_at, ?), updated_at = ? "
-            "WHERE delivery_id = ? "
+            "escalated_at = ?, updated_at = ? "
+            "WHERE delivery_id = ? AND escalated_at IS NULL "
             "AND reply_state IN ('awaiting', 'acked')",
             (now, now, delivery_id))
         conn.commit()

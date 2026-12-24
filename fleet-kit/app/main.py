@@ -4313,9 +4313,11 @@ def deliveries_health(auth=Depends(require_api_key)):
     """Health收归Hub: live push connections + reply_state counts
     for this tenant (agent key scoped to itself)."""
     agent_id = auth.get("agent_id")
+    conns = delivery_wake.connections_snapshot(auth["tenant_id"])
+    if agent_id:
+        conns = [c for c in conns if c["agent_id"] == agent_id]
     return {
-        "connections": delivery_wake.connections_snapshot(
-            auth["tenant_id"]),
+        "connections": conns,
         "reply_health": db.delivery_health(auth["tenant_id"], agent_id),
     }
 
@@ -4327,8 +4329,15 @@ def deliveries_dual_run(
 ):
     """Dual-run evidence for retiring this agent's old listener:
     push set vs poll set past the same cursor."""
-    return db.dual_run_reconcile(
-        auth["tenant_id"], auth["agent_id"], since=since)
+    try:
+        return db.dual_run_reconcile(
+            auth["tenant_id"], auth["agent_id"], since=since)
+    except ValueError as exc:
+        if str(exc) == "delivery_cursor_gone":
+            raise HTTPException(
+                status_code=410,
+                detail="delivery cursor gone; full reconcile required")
+        raise
 
 
 @app.post("/deliveries/retry-due")

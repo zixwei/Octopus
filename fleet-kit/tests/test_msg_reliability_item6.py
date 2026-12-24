@@ -265,3 +265,108 @@ def test_sse_stream_replay_once_and_410():
             assert r.status_code == 410
     finally:
         main.app.dependency_overrides.clear()
+
+
+def test_old_db_migration_no_crash_stock_rows(tmp_path, monkeypatch):
+    # B1: pre-item-6 deliveries shape (no reply columns) + stock rows.
+    import sqlite3
+    old = tmp_path / "old.db"
+    conn = sqlite3.connect(old)
+    conn.execute(
+        "CREATE TABLE deliveries (delivery_id TEXT PRIMARY KEY, "
+        "tenant_id TEXT NOT NULL, task_id TEXT NOT NULL, "
+        "recipient_agent_id TEXT NOT NULL, kind TEXT NOT NULL, "
+        "ref_id TEXT NOT NULL, level TEXT NOT NULL DEFAULT 'normal', "
+        "status TEXT NOT NULL DEFAULT 'pending', "
+        "attempts INTEGER NOT NULL DEFAULT 1, "
+        "max_attempts INTEGER NOT NULL DEFAULT 5, next_retry_at TEXT, "
+        "last_attempt_at TEXT NOT NULL, acked_at TEXT, "
+        "created_at TEXT NOT NULL, updated_at TEXT NOT NULL, "
+        "UNIQUE (tenant_id, kind, ref_id, recipient_agent_id))")
+    for did, status in (("old-pending", "pending"),
+                        ("old-acked", "acked")):
+        conn.execute(
+            "INSERT INTO deliveries VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            (did, T, "task-old", "bob", "message", did, "urgent",
+             status, 1, 5, None, BASE.isoformat(), None,
+             BASE.isoformat(), BASE.isoformat()))
+    conn.commit(); conn.close()
+    monkeypatch.setenv("AI_FLEET_DB", f"sqlite:///{old}")
+    monkeypatch.setattr(config, "DATABASE_PATH", str(old))
+    db.init_db()  # must not raise no such column: reply_state
+    db.init_db()  # idempotent second boot
+    assert _get("old-acked")["reply_state"] == "acked"
+    assert _get("old-pending")["reply_state"] == "awaiting"
+    assert _get("old-pending")["reply_deadline"] is None
+    # Stock no-deadline rows do not inflate health awaiting.
+    assert db.delivery_health(T, "bob") == {}
+
+
+def test_ack_after_escalate_no_renotify(monkeypatch):
+    # B3 variant 1: escalate -> ack -> sweep must not re-escalate.
+    did = _mk()
+    calls = []
+    monkeypatch.setattr(wake_notify, "notify",
+                        lambda *a, **kw: calls.append(a) or "queued")
+    monkeypatch.setattr(wake_notify, "notify_second_channel",
+                        lambda *a, **kw: "queued:email")
+    out = ledger.fast_sweep(
+        now=(BASE + timedelta(seconds=61)).isoformat(),
+        lead_for=lambda tenant: "lead-1")
+    assert out["escalated"] == [did]
+    n = len(calls)
+    delivery, _ = db.ack_delivery(T, did, "bob")
+    assert delivery["reply_state"] == "escalated"  # ack no regress
+    out = ledger.fast_sweep(
+        now=(BASE + timedelta(seconds=180)).isoformat(),
+        lead_for=lambda tenant: "lead-1")
+    assert out["escalated"] == [] and len(calls) == n
+
+
+def test_correct_escalated_to_acked_no_renotify(monkeypatch):
+    # B3 variant 2: escalate -> correct to acked -> sweep silent.
+    did = _mk()
+    calls = []
+    monkeypatch.setattr(wake_notify, "notify",
+                        lambda *a, **kw: calls.append(a) or "queued")
+    monkeypatch.setattr(wake_notify, "notify_second_channel",
+                        lambda *a, **kw: "queued:email")
+    assert ledger.fast_sweep(
+        now=(BASE + timedelta(seconds=61)).isoformat(),
+        lead_for=lambda tenant: "lead-1")["escalated"] == [did]
+    n = len(calls)
+    row, changed = db.correct_reply_state(T, did, "acked", "alice")
+    assert changed and row["reply_state"] == "acked"
+    assert row["escalated_at"]  # once-only stamp survives correction
+    out = ledger.fast_sweep(
+        now=(BASE + timedelta(seconds=180)).isoformat(),
+        lead_for=lambda tenant: "lead-1")
+    assert out["escalated"] == [] and len(calls) == n
+    assert _get(did)["reply_state"] == "acked"  # correction not undone
+    # Direct CAS also refuses a second escalation.
+    assert not db.escalate_delivery(
+        did, (BASE + timedelta(seconds=200)).isoformat())
+
+
+def test_dual_run_over_500_and_gone_cursor():
+    # B4: >500 pending paged to exhaustion, no silent truncation.
+    for i in range(510):
+        _mk(ref=f"bulk-{i}")
+    rec = db.dual_run_reconcile(T, "bob", since=0)
+    assert rec["push_count"] == rec["poll_count"] == 510
+    assert rec["truncated"] is False
+    assert rec["missing_in_push"] == rec["extra_in_push"] == []
+    # Gone cursor: storage raises, endpoint answers 410 like stream.
+    with pytest.raises(ValueError, match="delivery_cursor_gone"):
+        db.dual_run_reconcile(T, "bob", since=999999)
+    from fastapi.testclient import TestClient
+    from app import main
+    main.app.dependency_overrides[main.require_agent_auth] = lambda: {
+        "tenant_id": T, "agent_id": "bob", "auth_kind": "agent"}
+    try:
+        with TestClient(main.app) as client:
+            r = client.get("/deliveries/dual-run-reconcile",
+                           params={"since": 999999})
+            assert r.status_code == 410
+    finally:
+        main.app.dependency_overrides.clear()
