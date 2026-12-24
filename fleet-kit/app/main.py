@@ -336,6 +336,7 @@ from app import policy_gate
 from app.messaging import loads_stored_json
 from app.messaging.bus import bus
 from app import orchestration
+from app import traffic as traffic_service
 from app import storage as db
 from app import events as events_service
 from app import outbox as outbox_service
@@ -421,7 +422,11 @@ class _HubGZipMiddleware(_GZipMiddleware):
         await super().__call__(scope, receive, send)
 
 
-app.add_middleware(_HubGZipMiddleware, minimum_size=512)
+# Traffic (ETag/304, polling rate limit, counters) sits INSIDE
+# gzip: it must see the identity body; gzip stays outermost so
+# 304 empty bodies never gain Content-Encoding (#jty691 D1/D4).
+app.add_middleware(traffic_service.TrafficMiddleware)
+app.add_middleware(_HubGZipMiddleware, minimum_size=256)
 
 
 # These routes mint or authorize credentials. Emergency stop denies them
@@ -3539,10 +3544,12 @@ def _assert_direct_console_send(task: dict, recipient_id: str) -> None:
 
 @app.get("/tasks")
 def list_tasks(
+    request: Request,
     group_id: str | None = None,
     project_id: str | None = None,
-    limit: int = Query(default=200, ge=1, le=500),
+    limit: int = Query(default=50, ge=1, le=500),
     before_task_id: str | None = None,
+    updated_after: str | None = None,
     auth=Depends(require_api_key),
 ):
     # #qela9z: tenant key sees its whole tenant; an agent credential
@@ -3554,12 +3561,32 @@ def list_tasks(
             raise HTTPException(status_code=404, detail="project not found")
         if auth["agent_id"] not in proj["member_agent_ids"]:
             raise HTTPException(status_code=403, detail="not a member of this project")
+    # #jty691 D2/M2: incremental (updated_at,id) cursor, orthogonal
+    # to before_task_id paging; duplicates/conflicts/malformed -> 422.
+    # Deletions and visibility removals have no tombstone by design:
+    # clients must full-reconcile periodically (daily / on reconnect).
+    updated_cursor = None
+    if updated_after is not None:
+        if len(request.query_params.getlist("updated_after")) > 1:
+            raise HTTPException(status_code=422,
+                                detail="duplicate updated_after")
+        if before_task_id is not None:
+            raise HTTPException(
+                status_code=422,
+                detail="updated_after and before_task_id are exclusive")
+        try:
+            updated_cursor = traffic_service.parse_updated_cursor(
+                updated_after)
+        except ValueError as e:
+            raise HTTPException(status_code=422, detail=str(e))
     try:
         tasks = orchestration.list_tasks(
             auth["tenant_id"], group_id=group_id,
             participant_agent_id=auth.get("agent_id"),
-            project_id=clean_pid, limit=limit,
+            project_id=clean_pid,
+            limit=limit + 1 if updated_cursor else limit,
             before_task_id=before_task_id, with_cursor=True,
+            updated_after=updated_cursor,
         )
         total = orchestration.count_tasks_filtered(
             auth["tenant_id"], group_id=group_id,
@@ -3570,8 +3597,16 @@ def list_tasks(
             before_task_id=before_task_id)
     except ValueError:
         raise HTTPException(status_code=422, detail="invalid cursor")
-    has_more = remaining > len(tasks)
-    next_cursor = tasks[0].get("_cursor", "") if has_more and tasks else ""
+    if updated_cursor:
+        has_more = len(tasks) > limit
+        tasks = tasks[:limit]
+        total = remaining = len(tasks) + (1 if has_more else 0)
+        next_cursor = (traffic_service.encode_updated_cursor(
+            tasks[-1].get("updated_at", ""), tasks[-1].get("task_id", ""))
+            if tasks else "")
+    else:
+        has_more = remaining > len(tasks)
+        next_cursor = tasks[0].get("_cursor", "") if has_more and tasks else ""
     for t in tasks:
         t.pop("_cursor", None)
     # Pagination contract in headers: body shape unchanged (bare list),
@@ -4062,30 +4097,51 @@ def register_nexus_proof(body: dict, auth=Depends(require_agent_auth)):
 
 
 @app.get("/deliveries/mine")
-def my_deliveries(status: str | None = None,
-                  limit: int = Query(default=200, ge=1, le=500),
+def my_deliveries(request: Request,
+                  status: str | None = None,
+                  limit: int = Query(default=50, ge=1, le=500),
                   before_cursor: int | None = Query(default=None, ge=0, le=9223372036854775807),
+                  since_cursor: int | None = Query(default=None, ge=0, le=9223372036854775807),
                   auth=Depends(require_agent_auth)):
     """Newest first; page older with before_cursor=<last cursor>.
     Each row carries send_state (room-ops three-state). Pagination
     contract rides in headers (body stays a bare list)."""
+    # #jty691 D2/M2: since_cursor = only rows newer than the cursor,
+    # ascending, advance point = last row. Exclusive with paging.
+    if since_cursor is not None:
+        if len(request.query_params.getlist("since_cursor")) > 1:
+            raise HTTPException(status_code=422,
+                                detail="duplicate since_cursor")
+        if before_cursor is not None:
+            raise HTTPException(
+                status_code=422,
+                detail="since_cursor and before_cursor are exclusive")
     rows = [room_ops_service.with_send_state(row)
-            for row in db.list_deliveries(auth["tenant_id"],
-                                          recipient_agent_id=auth["agent_id"],
-                                          status=status, limit=limit,
-                                          before_cursor=before_cursor)]
+            for row in db.list_deliveries(
+                auth["tenant_id"],
+                recipient_agent_id=auth["agent_id"],
+                status=status,
+                limit=limit + 1 if since_cursor is not None else limit,
+                before_cursor=before_cursor, since_cursor=since_cursor)]
     total = db.count_deliveries_filtered(
         auth["tenant_id"], recipient_agent_id=auth["agent_id"], status=status)
     remaining = db.count_deliveries_filtered(
         auth["tenant_id"], recipient_agent_id=auth["agent_id"], status=status,
         before_cursor=before_cursor)
-    has_more = remaining > len(rows)
+    if since_cursor is not None:
+        has_more = len(rows) > limit
+        rows = rows[:limit]
+        total = remaining = len(rows) + (1 if has_more else 0)
+        next_cursor = str(rows[-1]["cursor"]) if rows else str(since_cursor)
+    else:
+        has_more = remaining > len(rows)
+        next_cursor = str(rows[-1]["cursor"]) if has_more and rows else ""
     return JSONResponse(
         content=jsonable_encoder(rows),
         headers={
             "X-Total-Count": str(total),
             "X-Has-More": "true" if has_more else "false",
-            "X-Next-Cursor": str(rows[-1]["cursor"]) if has_more and rows else "",
+            "X-Next-Cursor": next_cursor,
         })
 
 
@@ -6974,6 +7030,15 @@ def ops_verify_audit(
         return audit.verify_chain(after_seq=after_seq, anchor_hash=anchor_hash)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
+
+
+@app.get("/ops/traffic")
+def ops_traffic(auth=Depends(require_operator_auth)):
+    """#jty691 D7/M6: per-route polling traffic counters (operator).
+    Counting window = process uptime; restart resets. Removal gate
+    for the temporary 64KB/s cap is in docs/06-realtime-and-limits.md.
+    """
+    return traffic_service.COUNTERS.snapshot()
 
 
 @app.get("/ops/audit")
