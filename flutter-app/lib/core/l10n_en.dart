@@ -2314,4 +2314,7 @@ const Map<String, String> kEnglishStrings = <String, String>{
   '窗口内已用 {0} / 上限 {1}': 'Used {0} / limit {1} in window',
   '最小间隔 {0} 秒': 'Minimum interval {0}s',
   '{0} 名成员健康, {1} 名需关注, {2} 名未登记唤醒': '{0} healthy, {1} need attention, {2} without a wake channel',
+  '{0} 名成员健康, {1} 名需关注, {2} 名未登记唤醒, {3} 名状态未知': '{0} healthy, {1} need attention, {2} without a wake channel, {3} unknown',
+  '金额未知': 'Amount unknown',
+  'Hub 直唤': 'Hub direct wake',
 };

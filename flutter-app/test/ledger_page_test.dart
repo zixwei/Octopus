@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:octopus/core/api_client.dart';
+import 'package:octopus/core/errors.dart';
 import 'package:octopus/core/event_stream.dart';
 import 'package:octopus/core/models.dart';
 import 'package:octopus/pages/ledger_page.dart';
@@ -139,5 +141,94 @@ void main() {
     expect(find.textContaining('实时连接'), findsOneWidget);
     expect(find.textContaining('健康'), findsWidgets);
     expect(find.textContaining('example.com'), findsOneWidget);
+  });
+
+  // B-1 五变体钉测: 未知不显示成确定事实。
+  group('B-1 unknown variants', () {
+    test('parseLedgerRows rejects malformed payloads, keeps valid rows', () {
+      expect(() => parseLedgerRows('nope'), throwsA(isA<ApiException>()));
+      expect(() => parseLedgerRows(null), throwsA(isA<ApiException>()));
+      expect(() => parseLedgerRows(<dynamic>[42]),
+          throwsA(isA<ApiException>()));
+      expect(
+          parseLedgerRows(<dynamic>[
+            <String, dynamic>{'a': 1}
+          ]).length,
+          1);
+      expect(parseLedgerRows(<dynamic>[]), isEmpty);
+    });
+
+    Future<void> pumpLedger(WidgetTester tester,
+        {required int tab,
+        List<Map<String, dynamic>> costs = const <Map<String, dynamic>>[],
+        List<PushHealthRow> push = const <PushHealthRow>[]}) async {
+      await tester.pumpWidget(ProviderScope(
+        child: MaterialApp(
+          home: Scaffold(
+            body: LedgerPage(
+              initialTab: tab,
+              streamStatus: EventStreamStatus.connected,
+              costLoader: () async => costs,
+              auditLoader: () async => <Map<String, dynamic>>[],
+              pushLoader: () async => push,
+            ),
+          ),
+        ),
+      ));
+      await tester.pumpAndSettle();
+    }
+
+    testWidgets('amount missing shows unknown, not zero',
+        (WidgetTester tester) async {
+      await pumpLedger(tester, tab: 1, costs: <Map<String, dynamic>>[
+        <String, dynamic>{'agent_id': 'zuse', 'tier': 'hub_measured'},
+        <String, dynamic>{
+          'agent_id': 'yuse',
+          'amount_cents': 'bad',
+          'tier': 'subscription'
+        },
+      ]);
+      expect(find.textContaining('金额未知'), findsNWidgets(2));
+      expect(find.textContaining('\$0.00'), findsNothing);
+    });
+
+    testWidgets('channel null is unknown never-woken, summary counts it',
+        (WidgetTester tester) async {
+      await pumpLedger(tester, tab: 3, push: const <PushHealthRow>[
+        PushHealthRow(agent: Agent(agentId: 'zuse', name: 'zuse')),
+      ]);
+      expect(find.textContaining('最近唤醒: 未知'), findsOneWidget);
+      expect(find.textContaining('从未唤醒'), findsNothing);
+      expect(find.textContaining('1 名状态未知'), findsOneWidget);
+    });
+
+    testWidgets('budget used null shows unknown, not used 0',
+        (WidgetTester tester) async {
+      await pumpLedger(tester, tab: 3, push: const <PushHealthRow>[
+        PushHealthRow(
+          agent: Agent(agentId: 'zuse', name: 'zuse'),
+          channel: AgentWakeChannel(
+              webhookUrl: 'https://example.com/wake', wakeBudgetMax: 10),
+        ),
+      ]);
+      expect(find.textContaining('窗口内已用 未知 / 上限 10'), findsOneWidget);
+      expect(find.textContaining('已用 0'), findsNothing);
+      // 拉到通道且无唤醒记录才可说从未唤醒。
+      expect(find.textContaining('从未唤醒'), findsOneWidget);
+    });
+
+    testWidgets('native hub wake summary matches healthy verdict',
+        (WidgetTester tester) async {
+      await pumpLedger(tester, tab: 3, push: const <PushHealthRow>[
+        PushHealthRow(
+          agent: Agent(
+              agentId: 'zuse', name: 'zuse', nativeHubCanWake: true),
+          channel: AgentWakeChannel(),
+        ),
+      ]);
+      expect(find.textContaining('Hub 直唤'), findsOneWidget);
+      expect(find.textContaining('zuse · 健康'), findsOneWidget);
+      expect(find.textContaining('0 名未登记唤醒'), findsOneWidget);
+    });
   });
 }

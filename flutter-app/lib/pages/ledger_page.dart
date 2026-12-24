@@ -301,9 +301,13 @@ class _LedgerPageState extends ConsumerState<LedgerPage> {
       itemCount: rows.length,
       itemBuilder: (BuildContext context, int i) {
         final Map<String, dynamic> row = rows[i];
-        final num cents = row['amount_cents'] is num
-            ? row['amount_cents'] as num
-            : 0;
+        // B-1: 金额缺失/脏型是未知, 不编 $0.00 (真 0 仍显 $0.00)。
+        final num? cents =
+            row['amount_cents'] is num ? row['amount_cents'] as num : null;
+        final String agentLabel =
+            (row['agent_id']?.toString().isNotEmpty ?? false)
+                ? row['agent_id'].toString()
+                : tr('未知');
         final bool verified = row['verified'] == true;
         return Card(
           child: ListTile(
@@ -312,8 +316,8 @@ class _LedgerPageState extends ConsumerState<LedgerPage> {
               color: verified ? AppColors.statusGreen : AppColors.statusAmber,
             ),
             title: Text(
-              '${row['agent_id'] ?? tr('未知')} · '
-              '\$${(cents / 100).toStringAsFixed(2)} · '
+              '$agentLabel · '
+              '${cents == null ? tr('金额未知') : '\$${(cents / 100).toStringAsFixed(2)}'} · '
               '${_tierLabel(row['tier'])}',
             ),
             subtitle: Text(
@@ -344,7 +348,10 @@ class _LedgerPageState extends ConsumerState<LedgerPage> {
         return Card(
           child: ListTile(
             leading: const Icon(Icons.fact_check_outlined),
-            title: Text('${row['action'] ?? tr('未知')}'),
+            title: Text(
+                (row['action']?.toString().isNotEmpty ?? false)
+                    ? row['action'].toString()
+                    : tr('未知')),
             subtitle: Text(
               '${_fmtTime(row['created_at'])}'
               '${row['target'] == null || row['target'].toString().isEmpty ? '' : ' · ${row['target']}'}'
@@ -363,13 +370,21 @@ class _LedgerPageState extends ConsumerState<LedgerPage> {
         PushHealth.unknown => (tr('状态未知'), AppColors.statusAmber),
       };
 
-  String _channelSummary(AgentWakeChannel? channel) {
+  String _channelSummary(AgentWakeChannel? channel,
+      {bool nativeHubCanWake = false}) {
     if (channel == null) return tr('状态未知');
     final List<String> parts = <String>[
+      // B-1: Hub 直唤与判定同口径, 摘要不再自相矛盾报未登记。
+      if (nativeHubCanWake) tr('Hub 直唤'),
       if (channel.webhookUrl?.isNotEmpty ?? false)
         '${tr('Webhook 唤醒')}: ${Uri.tryParse(channel.webhookUrl!)?.host ?? tr('已配置')}',
       if (channel.email?.isNotEmpty ?? false)
-        '${tr('邮箱唤醒')}: ${channel.emailDelivery == 'not_configured' ? tr('发信未配置') : tr('已配置')}',
+        // 发信状态只认 enabled/not_configured, 其余未知不编已配置。
+        '${tr('邮箱唤醒')}: ${switch (channel.emailDelivery) {
+          'enabled' => tr('已配置'),
+          'not_configured' => tr('发信未配置'),
+          _ => tr('未知'),
+        }}',
     ];
     return parts.isEmpty ? tr('未登记唤醒') : parts.join(' · ');
   }
@@ -396,7 +411,8 @@ class _LedgerPageState extends ConsumerState<LedgerPage> {
             const SizedBox(width: AppSpacing.md),
             Expanded(
               child: Text(
-                trf('{0} 名成员健康, {1} 名需关注, {2} 名未登记唤醒',
+                trf(
+                    '{0} 名成员健康, {1} 名需关注, {2} 名未登记唤醒, {3} 名状态未知',
                     <Object?>[
                       rows
                           .where((PushHealthRow r) =>
@@ -410,6 +426,11 @@ class _LedgerPageState extends ConsumerState<LedgerPage> {
                           .where((PushHealthRow r) =>
                               pushHealthVerdict(r) ==
                               PushHealth.notRegistered)
+                          .length,
+                      // B-1: 未知单列计数, 全未知不显 0/0/0 失真。
+                      rows
+                          .where((PushHealthRow r) =>
+                              pushHealthVerdict(r) == PushHealth.unknown)
                           .length,
                     ]),
                 style: theme.textTheme.bodySmall,
@@ -453,13 +474,15 @@ class _LedgerPageState extends ConsumerState<LedgerPage> {
               final (String label, Color color) =
                   _verdictView(pushHealthVerdict(row));
               final List<String> lines = <String>[
-                _channelSummary(channel),
+                _channelSummary(channel,
+                    nativeHubCanWake: agent.nativeHubCanWake),
                 '${tr('心跳')}: ${agent.heartbeatStatus.isEmpty ? tr('未知') : agent.heartbeatStatus}'
                     ' · ${tr('最近在线')}: ${agent.lastSeenAt == null ? tr('未知') : _fmtTime(agent.lastSeenAt!.toIso8601String())}',
-                '${tr('最近唤醒')}: ${channel?.lastWakeAt == null ? tr('从未唤醒') : _fmtTime(channel!.lastWakeAt!.toIso8601String())}'
+                // B-1: 通道拉不到是未知, 拉到且无记录才说从未唤醒。
+                '${tr('最近唤醒')}: ${channel == null ? tr('未知') : channel.lastWakeAt == null ? tr('从未唤醒') : _fmtTime(channel.lastWakeAt!.toIso8601String())}'
                     '${channel?.lastStatus == null ? '' : ' · ${tr('最近状态')}: ${channel!.lastStatus}'}',
                 if (channel?.wakeBudgetMax != null)
-                  '${tr('唤醒预算')}: ${trf('窗口内已用 {0} / 上限 {1}', <Object?>[channel!.wakeBudgetUsed ?? 0, channel.wakeBudgetMax])}'
+                  '${tr('唤醒预算')}: ${trf('窗口内已用 {0} / 上限 {1}', <Object?>[channel!.wakeBudgetUsed ?? tr('未知'), channel.wakeBudgetMax])}'
                       '${channel.minIntervalSeconds == null ? '' : ' · ${trf('最小间隔 {0} 秒', <Object?>[channel.minIntervalSeconds])}'}',
                 if (channel?.lastError?.isNotEmpty ?? false)
                   channel!.lastError!,
