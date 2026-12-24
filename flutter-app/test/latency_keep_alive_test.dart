@@ -260,7 +260,6 @@ void main() {
         'FilesPage',
         'MemoryPage',
         'ConnectorsPage',
-        'BudgetPage',
         'SecretsPage',
       ]) {
         expect(
@@ -269,8 +268,8 @@ void main() {
       }
       final String main = File('lib/main.dart').readAsStringSync();
       expect(main, contains('_visitGenerations[index]++'));
-      expect(main,
-          contains('SkillpediaPage(visitGeneration: _visitGenerations[3])'));
+      expect(main, contains('LedgerPage('));
+      expect(main, contains('visitGeneration: _visitGenerations[3]'));
     });
   });
 

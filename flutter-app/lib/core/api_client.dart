@@ -1340,6 +1340,22 @@ class ApiClient {
     return get('/costs/summary');
   }
 
+  /// GET /costs: 成本流水 (最近 200 条, Hub 按时间倒序)。
+  Future<List<Map<String, dynamic>>> listCostEntries() async {
+    final Map<String, dynamic> data = await get('/costs');
+    final dynamic raw = data['entries'];
+    if (raw is! List) return <Map<String, dynamic>>[];
+    return raw.map((dynamic item) => asJsonMap(item)).toList();
+  }
+
+  /// GET /audit: 本租户全局审计列表 (最近 limit 条, 倒序)。
+  Future<List<Map<String, dynamic>>> listAuditEntries(
+      {int limit = 100}) async {
+    final List<dynamic> data =
+        await getList('/audit?limit=${limit.clamp(1, 1000)}');
+    return data.map((dynamic item) => asJsonMap(item)).toList();
+  }
+
   /// GET /quota: 派活前额度 (剩余/已用/周期/能不能接活) + 能力标签。
   Future<Map<String, dynamic>> getQuota() async {
     return get('/quota');

@@ -1,7 +1,6 @@
 import 'package:flutter/material.dart';
 
 import '../theme/app_theme.dart';
-import 'budget_page.dart';
 import 'connectors_page.dart';
 import 'files_page.dart';
 import 'memory_page.dart';
@@ -116,56 +115,21 @@ class _AssetsHubPageState extends State<AssetsHubPage> {
   }
 }
 
-/// 连接器聚合页 (2026-12-22 改名):「连接器」「预算」两页。
-/// 连接器不会回复, 不能 @ 不能派单; 密钥管理在存储页。
-class AdminHubPage extends StatefulWidget {
+/// 连接器页: 只剩连接器; 预算已并入账本一级入口概览 (第 11 条),
+/// 不再埋在连接器二级页签里。密钥管理在存储页。
+class AdminHubPage extends StatelessWidget {
   const AdminHubPage(
       {super.key, this.initialTab = 0, this.visitGeneration = 0});
 
-  /// 0 = 连接器, 1 = 预算
+  /// 兼容旧调用; 预算页签已迁账本, 此值不再使用。
   final int initialTab;
 
-  /// 顶层导航 visit 代际, 转交当前子页 (连接器/预算) 静默重拉。
+  /// 顶层导航 visit 代际, 转交连接器页静默重拉。
   final int visitGeneration;
 
   @override
-  State<AdminHubPage> createState() => _AdminHubPageState();
-}
-
-class _AdminHubPageState extends State<AdminHubPage> {
-  late int _tab;
-
-  @override
-  void initState() {
-    super.initState();
-    _tab = widget.initialTab.clamp(0, 1);
-  }
-
-  @override
-  void didUpdateWidget(AdminHubPage oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    if (oldWidget.initialTab != widget.initialTab) {
-      _tab = widget.initialTab.clamp(0, 1);
-    }
-  }
-
-  @override
   Widget build(BuildContext context) {
-    final Widget body = switch (_tab) {
-      1 => BudgetPage(visitGeneration: widget.visitGeneration),
-      _ => ConnectorsPage(visitGeneration: widget.visitGeneration),
-    };
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: <Widget>[
-        _HubTabBar(
-          tabs: <String>[tr('连接器'), tr('预算')],
-          selected: _tab,
-          onSelected: (int i) => setState(() => _tab = i),
-        ),
-        Expanded(child: body),
-      ],
-    );
+    return ConnectorsPage(visitGeneration: visitGeneration);
   }
 }
 
