@@ -415,7 +415,7 @@ class ApiClient {
     final dynamic raw = await _cachedGetData(
       '/bootstrap',
       null,
-      (Options options) async {
+      (Options options, String? etag) async {
         final Response<dynamic> response = await _request(
           () => _dio.get<dynamic>(
             '/bootstrap',
@@ -428,7 +428,11 @@ class ApiClient {
           ),
           retryable: false,
         );
-        return response.data;
+        return (
+          data: response.data,
+          etag: response.headers.value('etag'),
+          notModified: false,
+        );
       },
     );
     final Map<String, dynamic> data = asJsonMap(raw);
@@ -1223,16 +1227,28 @@ class ApiClient {
       final dynamic raw = await _cachedGetData(
         '/fleet/board',
         null,
-        (Options options) async {
+        (Options options, String? etag) async {
+          final Options opts = options.copyWith(
+            headers: <String, dynamic>{
+              ...?options.headers,
+              if (etag != null) 'If-None-Match': etag,
+            },
+            validateStatus: (int? s) =>
+                s != null && ((s >= 200 && s < 300) || s == 304),
+          );
           final Response<dynamic> response = await _request(
-            () => _dio.get<dynamic>('/fleet/board', options: options),
+            () => _dio.get<dynamic>('/fleet/board', options: opts),
             retryable: true,
             retryReceiveTimeout: false,
           );
-          return <String, dynamic>{
-            '_board': response.data,
-            '_date_header': response.headers.value('date'),
-          };
+          return (
+            data: <String, dynamic>{
+              '_board': response.data,
+              '_date_header': response.headers.value('date'),
+            },
+            etag: response.headers.value('etag'),
+            notModified: response.statusCode == 304,
+          );
         },
       );
       final Map<String, dynamic> wrapped = asJsonMap(raw);
