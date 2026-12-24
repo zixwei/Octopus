@@ -228,15 +228,18 @@ def parse_updated_cursor(value: str, now=None):
         raise ValueError("updated_after requires a timezone")
     if parsed > now + timedelta(minutes=5):
         raise ValueError("updated_after is in the future")
-    # B2: canonical UTC form; storage compares via julianday so
-    # Z / +00:00 / fractional stored forms compare by instant.
+    # B2: canonical UTC form; storage compares integer epoch
+    # microseconds so Z / offset / fractional stored forms
+    # compare by exact instant (float julianday quantizes ~1ms).
     return parsed.astimezone(timezone.utc).isoformat(), row_id
 
 
 class TrafficMiddleware:
     """ASGI middleware, registered inside gzip (identity body seen
     here, gzip outside). Only the six polling GET routes get
-    ETag/304 + rate limiting; counters see every GET. Auth runs in
+    ETag/304 + rate limiting; counters see only these six
+    polling routes (non-polling GETs pass through uncounted,
+    B1). Auth runs in
     the endpoint first, so 401 always beats 304 (M1) and ETags are
     computed on the auth-filtered body (no cross-tenant sharing).
     Limiter/counter faults fail open (D5)."""

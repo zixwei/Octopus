@@ -382,3 +382,50 @@ def test_b3_route_template_no_id_leak():
     for i in range(300):
         counters.record(f"/unknown-{i}/x", 404, 1, 1)
     assert len(counters.snapshot()["routes"]) == 1
+
+
+def test_b2_cursor_microsecond_no_skip(client):
+    """B2 pin: same-millisecond microsecond gaps + reversed ids.
+
+    julianday() quantized .000100/.000200 to the same float, so the
+    later row with the smaller id was skipped forever. Integer
+    epoch-microsecond comparison must return it, in exact order,
+    and advancing the cursor must neither drop nor repeat rows.
+    """
+    rows = (("task-z", "2026-01-01T00:00:00.000100+00:00"),
+            ("task-a", "2026-01-01T00:00:00.000200+00:00"),
+            ("task-b", "2026-01-01T00:00:00.000900Z"),
+            ("task-y", "2026-01-01T00:00:00.000001+00:00"),
+            ("task-x", "2026-01-01T00:00:00.000010+08:00"),
+            ("task-w", "2026-01-01T08:00:00.000050+08:00"))
+    with storage.connect() as conn:
+        for tid, ts in rows:
+            conn.execute(
+                "INSERT INTO tasks (task_id, tenant_id, agent_id,"
+                " title, status, created_at, updated_at)"
+                " VALUES (?,?,?,?,?,?,?)",
+                (tid, "t-traffic", "agent-a", tid, "working", ts, ts))
+        conn.commit()
+    # task-x is 2025-12-31T16:00:00.000010Z (before the cursor);
+    # task-w is 2026-01-01T00:00:00.000050Z (also before).
+    cursor = traffic.encode_updated_cursor(
+        "2026-01-01T00:00:00.000100+00:00", "task-z")
+    r = client.get("/tasks", params={"updated_after": cursor})
+    assert [t["task_id"] for t in r.json()] == ["task-a", "task-b"]
+    # Bare whole-second cursor: microsecond rows after it all return,
+    # sorted by exact instant then id (w .000050 < z .000100 ...).
+    r = client.get("/tasks", params={
+        "updated_after": "2026-01-01T00:00:00Z"})
+    assert [t["task_id"] for t in r.json()] == [
+        "task-y", "task-w", "task-z", "task-a", "task-b"]
+    # Advance one row at a time: no drop, no repeat.
+    seen, cur = [], "2026-01-01T00:00:00Z"
+    for _ in range(6):
+        r = client.get("/tasks", params={
+            "updated_after": cur, "limit": 1})
+        batch = [t["task_id"] for t in r.json()]
+        if not batch:
+            break
+        seen.extend(batch)
+        cur = r.headers["x-next-cursor"]
+    assert seen == ["task-y", "task-w", "task-z", "task-a", "task-b"]

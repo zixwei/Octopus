@@ -3811,24 +3811,63 @@ def _task_filter(tenant_id, group_id, participant_agent_id, project_id,
     return where, params
 
 
+_EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
+
+
+def _iso_epoch_us(value):
+    """Exact integer epoch microseconds for a stored ISO timestamp.
+
+    B2 root fix: julianday()/unixepoch() floats quantize to ~1ms,
+    so rows microseconds apart compare equal and the (ts, id)
+    tiebreak silently skips the later row when its id sorts first.
+    Integer microseconds have no quantization. Accepts Z / offset /
+    fractional forms; naive is read as UTC (the old julianday
+    reading). Unparseable -> None (excluded, as julianday NULL was).
+    """
+    if not isinstance(value, str):
+        return None
+    try:
+        parsed = datetime.fromisoformat(
+            value.strip().replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    delta = parsed.astimezone(timezone.utc) - _EPOCH
+    return (delta.days * 86400 + delta.seconds) * 1_000_000 \
+        + delta.microseconds
+
+
 def list_tasks(tenant_id=None, group_id=None, participant_agent_id=None, project_id=None, limit=200, before_task_id=None, with_cursor=False, updated_after=None):
     with connect() as conn:
         where, params = _task_filter(tenant_id, group_id, participant_agent_id,
                                      project_id, before_task_id, conn)
         if updated_after is not None:
-            # #jty691 M2: (updated_at, task_id) composite, ascending;
-            # same-second rows neither dropped nor repeated.
-            cond = ("(julianday(updated_at) > julianday(?) OR "
-                    "(julianday(updated_at) = julianday(?) "
-                    "AND task_id > ?))")
+            # #jty691 M2/B2: (updated_at, task_id) composite,
+            # ascending; same-instant rows neither dropped nor
+            # repeated, microsecond differences included. SQL only
+            # coarse-prefilters a window ending 2s before the cursor
+            # (julianday quantization is ~1ms, so nothing newer than
+            # the cursor can fall outside); the exact filter and
+            # sort run on integer epoch microseconds, same caliber.
+            cursor_us = _iso_epoch_us(updated_after[0])
+            if cursor_us is None:
+                raise ValueError("invalid updated_after cursor")
+            cond = "julianday(updated_at) >= julianday(?) - ?"
             where = where + (" AND " if where else " WHERE ") + cond
-            params = list(params) + [updated_after[0], updated_after[0],
-                                     updated_after[1]]
+            params = list(params) + [updated_after[0], 2.0 / 86400.0]
             lim = max(1, min(int(limit or 50), 1000))
-            rows = conn.execute(
-                f"SELECT *, rowid AS _rowid FROM tasks{where} "
-                "ORDER BY julianday(updated_at), task_id LIMIT ?",
-                tuple(params) + (lim,)).fetchall()
+            fetched = conn.execute(
+                f"SELECT *, rowid AS _rowid FROM tasks{where}",
+                tuple(params)).fetchall()
+            keyed = []
+            for r in fetched:
+                us = _iso_epoch_us(r["updated_at"])
+                if us is not None and (us, r["task_id"]) > \
+                        (cursor_us, updated_after[1]):
+                    keyed.append((us, r["task_id"], r))
+            keyed.sort(key=lambda item: (item[0], item[1]))
+            rows = [item[2] for item in keyed[:lim]]
         elif limit is None:
             rows = conn.execute(
                 f"SELECT *, rowid AS _rowid FROM tasks{where} ORDER BY created_at, rowid",
