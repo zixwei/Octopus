@@ -1,7 +1,7 @@
 {
-  "notes": "0.1.95: subscription section user view in settings (#412), embedded-Hub disable gate sunk to the _startOnce root so every startup path shares it (#414), connected members no longer hidden by the project filter (#415), payment entry UI with Neon account DB plan, collection fail-closed (#416). Entitlement/device gates default off, real collection fail-closed. Reconnect cloud Hub after update.",
-  "version": "0.1.95",
-  "windows_sha256": "14e65d25cd8cf03f745b72d728ea7ceb3a35fc2eec68faa70ad556195ca662e9",
+  "notes": "0.1.96: lead may void a deadlocked non-held card (#418), swallowed errors on core paths now logged (#419), Hub polling traffic root fix - ETag/304, incremental cursor, bounded pagination, rate limit and /ops/traffic counters (#420), lead agent env passthrough in compose (#421), PWA premium micro-interactions (#422). Reconnect cloud Hub after update.",
+  "version": "0.1.96",
+  "windows_sha256": "35c1e2579aa5336fa55d8c0a31297aa1e5a2fa0c986e34c99667bb328542ec1e",
   "windows_size_mb": 52.3,
-  "windows_url": "https://github.com/zixwei/Octopus/releases/download/v0.1.95/octopus-setup-0.1.95.exe"
+  "windows_url": "https://github.com/zixwei/Octopus/releases/download/v0.1.96/octopus-setup-0.1.96.exe"
 }
