@@ -179,11 +179,12 @@ def test_forged_lead_role_and_agent_id_lead_refused(client):
     r = _void(client, "T-V7", OUTSIDER, role="lead", actor="lead-agent")
     assert r.status_code == 409, r.text
     # an agent whose id is literally "lead" cannot even register
-    # (reserved_agent_id), and its key namespaces to agent:lead
+    # (reserved_agent_id); unregistered/unadmitted, its key is refused
+    # at the auth layer with 401 before the void guard ever runs
     reg = client.post("/agents", json={"agent_id": "lead", "name": "lead",
                                        "endpoint": "http://lead"}, headers=ADMIN)
     assert reg.status_code == 400 and "reserved_agent_id" in reg.text
-    assert _void(client, "T-V7", FAKE_LEAD).status_code == 409
+    assert _void(client, "T-V7", FAKE_LEAD).status_code == 401
     assert _status(client, "T-V7")["status"] == "in_review"
 
 
