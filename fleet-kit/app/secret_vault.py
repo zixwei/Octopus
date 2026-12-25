@@ -1345,13 +1345,29 @@ def set_grants(tenant_id: str, name: str, agent_ids) -> dict:
     return _metadata(row, grants)
 
 
+def _require_authenticated_requester(tenant_id, requester_tenant_id):
+    """[B2] requester_tenant_id is the AUTHENTICATED caller's tenant
+    (from the agent credential / auth context in main.py/api_adapter),
+    never a client-supplied field and never defaulted to tenant_id:
+    defaulting made the check a tautology. Missing/cross-tenant fails
+    closed with the same VaultError as ungranted, no existence oracle,
+    and list never leaks a raw PermissionError. Production callers
+    (main.py/api_adapter, not in this file) MUST pass
+    requester_tenant_id=auth tenant; omitting it now refuses."""
+    try:
+        check_tenant_access(tenant_id, requester_tenant_id)
+    except PermissionError:
+        raise VaultError("secret_not_granted") from None
+
+
 def list_for_agent(tenant_id: str, agent_id: str, requester_tenant_id=None) -> list[dict]:
     """Names this agent may read. Ungranted secrets are invisible.
     Expired ones stay listed with expired=true so the agent can tell
     the owner to renew instead of failing blind; reading one is
-    still refused exactly like an ungranted name."""
-    # Item5 wiring: fail closed on missing/cross tenant before any read.
-    check_tenant_access(tenant_id, tenant_id if requester_tenant_id is None else requester_tenant_id)
+    still refused exactly like an ungranted name.
+    requester_tenant_id (authenticated caller tenant) is required in
+    effect: missing/cross raises VaultError("secret_not_granted")."""
+    _require_authenticated_requester(tenant_id, requester_tenant_id)
     now = datetime.now(timezone.utc)
     return [
         {"name": row["name"], "updated_at": row["updated_at"],
@@ -1366,11 +1382,9 @@ def get_for_agent(tenant_id: str, agent_id: str, name: str, requester_tenant_id=
     """The one place plaintext leaves the vault. Raises VaultError
     ("secret_not_granted") for ungranted AND nonexistent names alike,
     so an agent cannot probe which secrets exist."""
-    # Item5 wiring: fail closed on missing/cross tenant before plaintext.
-    try:
-        check_tenant_access(tenant_id, tenant_id if requester_tenant_id is None else requester_tenant_id)
-    except PermissionError:
-        raise VaultError("secret_not_granted")
+    # [B2] Same fail-closed requester check as list; see
+    # _require_authenticated_requester for the caller contract.
+    _require_authenticated_requester(tenant_id, requester_tenant_id)
     if (not valid_secret_name(name) or name in HUB_ONLY_SECRETS
             or _is_pair_record_name(name)):
         raise VaultError("secret_not_granted")
