@@ -98,9 +98,10 @@ class ApiClient {
       <String, ({dynamic data, DateTime expiresAt})>{};
 
   /// #jty691 M5: ETag per cache key (endpoint+identity scope+
-  /// normalized query, same key as _getCache). Cleared with the
-  /// cache on write/logout/profile switch; a per-key sequence
-  /// stops a slow older response overwriting a newer ETag.
+  /// normalized query, same key as _getCache); a per-key sequence
+  /// stops a slow older response overwriting a newer ETag. The
+  /// key already carries hubUrl + tenant-key hash, so a retained
+  /// ETag can only revalidate inside its own auth scope.
   final Map<String, String> _etagByKey = <String, String>{};
   final Map<String, int> _etagSeqByKey = <String, int>{};
 
@@ -115,10 +116,27 @@ class ApiClient {
 
   void _invalidateGetCache() {
     _cacheGeneration++;
-    _getCache.clear();
     _inFlightGets.clear();
-    _etagByKey.clear();
-    _etagSeqByKey.clear();
+    // Zero-304 fix (2026-12-25): invalidation must NOT drop the
+    // ETag. Clearing body+ETag on every write/SSE event made the
+    // next GET unconditional, so the Hub answered 200 with the
+    // full body every poll (258 messages GETs, zero 304s). Keep
+    // body+ETag as an UNVERIFIED pair: expiresAt is forced to
+    // the epoch, so the retained body is never served directly;
+    // the next GET revalidates with If-None-Match and only a
+    // server 304 (auth checked server-side before 304) may
+    // serve it and refresh the TTL, while a 200 replaces it.
+    // Bodies without an ETag cannot revalidate, so they drop.
+    // The per-key sequence stays monotonic across invalidation
+    // so a pre-write in-flight response can never refill.
+    final DateTime epoch = DateTime.fromMillisecondsSinceEpoch(0);
+    for (final String k in _getCache.keys.toList()) {
+      if (_etagByKey.containsKey(k)) {
+        _getCache[k] = (data: _getCache[k]!.data, expiresAt: epoch);
+      } else {
+        _getCache.remove(k);
+      }
+    }
   }
 
   /// SSE 事件到达时调用: 事件意味着服务端状态已变, 缓存必须
@@ -198,13 +216,23 @@ class ApiClient {
     }
     final int seq = (_etagSeqByKey[key] ?? 0) + 1;
     _etagSeqByKey[key] = seq;
+    // Only send If-None-Match when the retained body it guards
+    // is still here; an orphan ETag (body evicted) is dropped
+    // with its body, never sent alone.
+    final String? sentEtag = hit == null ? null : _etagByKey[key];
+    if (hit == null) {
+      _etagByKey.remove(key);
+    }
     late final Future<dynamic> future;
-    future = load(_snapshotOptions(hubUrl, tenantKey), _etagByKey[key])
+    future = load(_snapshotOptions(hubUrl, tenantKey), sentEtag)
         .then((({dynamic data, String? etag, bool notModified}) result) {
-      // 304: serve stale copy, refresh TTL, clear error state by
-      // succeeding; no redraw data change for callers (M5).
+      // 304: serve the retained copy only when we actually sent
+      // its ETag, refresh TTL, clear error state by succeeding;
+      // no redraw data change for callers (M5). Errors (401/403/
+      // 5xx) never reach here: load throws, the retained body
+      // is not replayed and its TTL is not refreshed.
       final dynamic data = result.notModified
-          ? _deepCopy(hit?.data)
+          ? (sentEtag == null ? null : _deepCopy(hit?.data))
           : result.data;
       if (data == null) {
         throw StateError('304 without cached body for $path');
@@ -222,6 +250,11 @@ class ApiClient {
             (data: copy, expiresAt: DateTime.now().add(_getCacheTtl));
         if (result.etag != null) {
           _etagByKey[key] = result.etag!;
+        } else if (!result.notModified) {
+          // 200 without an ETag: the old ETag guards the old
+          // body, not this one; drop it so a later 304 can
+          // never serve a body the server did not confirm.
+          _etagByKey.remove(key);
         }
       }
       return data;
