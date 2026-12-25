@@ -26,6 +26,7 @@ import re
 from datetime import datetime, timedelta, timezone
 
 from app import storage as db
+from app.hub_upgrade_integration import guard_create, onboarding_defaults
 from app.mentions import is_all_alias, strip_non_mention_spans
 
 CORE_SIX = ("guse", "muse", "xuse", "wuse", "yuse", "zuse")
@@ -418,10 +419,24 @@ def mirror(tenant_id, payload, *, now=None):
     from_text, text_unresolved = parse_text_mentions(text, reg)
     named = list(dict.fromkeys(named + from_text))
     unresolved += [t for t in text_unresolved if t not in unresolved]
-    booked = record_named(tenant_id, channel="crosswalk_mirror",
-                          message_ref=message_ref, sender=sender,
-                          named_for=named, created_at=created, wake=False,
-                          now=now)
+    # Item7 wiring: mirror booking runs under the idempotency guard, so a
+    # replayed mirror POST creates once; concurrent replays poll and then
+    # report replay instead of double-booking. Pending (winner still
+    # creating past wait) is a retryable 409, never a second create.
+    booked_holder = {}
+    def _book():
+        booked_holder["booked"] = record_named(
+            tenant_id, channel="crosswalk_mirror", message_ref=message_ref,
+            sender=sender, named_for=named, created_at=created, wake=False,
+            now=now)
+        return message_ref
+    with db.connect() as conn:
+        ensure_tables(conn)
+        result_id, created_new = guard_create(
+            conn, f"{tenant_id}:{message_ref}", "crosswalk_mirror", "mirror", _book)
+    if result_id is None:
+        raise NamedAckError(409, "mirror booking in progress; retry")
+    booked = booked_holder.get("booked", [])
     if unresolved:
         with db.connect() as conn:
             ensure_tables(conn)
@@ -432,7 +447,8 @@ def mirror(tenant_id, payload, *, now=None):
                         f"named-ack:{tenant_id}:crosswalk_mirror:{message_ref}:unresolved:{tok}")
             conn.commit()
     return {"booked": booked, "unresolved": unresolved,
-            "message_ref": message_ref, "created_at": _iso(created)}
+            "message_ref": message_ref, "created_at": _iso(created),
+            "idempotent_replay": not created_new}
 
 
 # ---------- presence [B4][B5][B9] ----------
@@ -511,8 +527,11 @@ def presence_view(tenant_id, now=None):
     def entry(agent_id):
         row = rows.get(agent_id)
         state = presence_state_of(row, now)
+        # Item9 wiring: every roster entry carries the onboarding
+        # connection defaults (push, no watchdog/polling).
         return {"agent_id": agent_id,
                 "name": reg[agent_id].get("name") or agent_id,
+                "connection_defaults": onboarding_defaults(agent_id),
                 "state": state,
                 "online": state not in ("lost", "not_connected"),
                 "at": row["at"] if row else None,
