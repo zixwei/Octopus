@@ -9,7 +9,8 @@ D2 fleet.transition maps the configured lead agent to LEAD_ROLE for
 D3 Forgery closed: agent id "lead" namespaces to agent:lead; a client
    supplied role field is never read; lead lookup is per tenant and
    unconfigured/cross-tenant fails closed.
-D4 complete/review guards unchanged.
+D4 complete/review: lead non-holder may review/complete with note
+   (cw-wk21tf complete deadlock); holder self-accept still refused.
 
 Variant matrix (10): lead non-holder ok / lead=holder refused /
 third party refused / forged LEAD_ROLE refused / agent id=lead
@@ -232,14 +233,100 @@ def test_terminal_done_and_void_refuse_void(client):
     assert _status(client, "T-V13")["status"] == "done"
 
 
-def test_lead_complete_and_review_guards_unchanged(client):
+def test_lead_complete_deadlocked_card(client):
     _deadlocked(client, "T-V14")
-    # lead is neither dispatcher nor reviewer: complete stays refused
-    r = client.post("/fleet/tasks/T-V14/complete", json={"reason": "x"}, headers=LEAD)
+    # cw-wk21tf shape: lead is neither dispatcher nor reviewer, but is
+    # the configured lead and not the holder: complete now succeeds.
+    r = client.post("/fleet/tasks/T-V14/complete",
+                    json={"reason": "reviewer offline, lead acceptance"},
+                    headers=LEAD)
+    assert r.status_code == 200 and r.json()["status"] == "done", r.text
+    assert _status(client, "T-V14")["status"] == "done"
+
+
+def test_lead_review_return_and_note_required(client):
+    _deadlocked(client, "T-V15")
+    r = client.post("/fleet/tasks/T-V15/review", json={"accept": True},
+                    headers=LEAD)
+    assert r.status_code == 409, r.text  # lead note required
+    assert _status(client, "T-V15")["status"] == "in_review"
+    r = client.post("/fleet/tasks/T-V15/review",
+                    json={"accept": False, "note": "needs rework"},
+                    headers=LEAD)
+    assert r.status_code == 200, r.text
+    assert _status(client, "T-V15")["status"] != "in_review"
+
+
+def test_lead_equals_holder_complete_refused(client):
+    _add(client, "T-V16", headers=LEAD, assignee="lead-agent",
+         reviewer="researcher")
+    attempt = _claim(client, "T-V16", LEAD)
+    _deliver(client, attempt, LEAD)
+    r = client.post("/fleet/tasks/T-V16/complete",
+                    json={"reason": "self accept"}, headers=LEAD)
     assert r.status_code == 409, r.text
-    r = client.post("/fleet/tasks/T-V14/review", json={"accept": True}, headers=LEAD)
+    assert _status(client, "T-V16")["status"] == "in_review"
+
+
+def test_third_party_and_holder_complete_refused(client):
+    _deadlocked(client, "T-V17")
+    for headers in (OUTSIDER, CODER, FAKE_LEAD):
+        r = client.post("/fleet/tasks/T-V17/complete",
+                        json={"reason": "x"}, headers=headers)
+        assert r.status_code in (401, 409), r.text
+    assert _status(client, "T-V17")["status"] == "in_review"
+    # dispatcher/reviewer original path still completes
+    r = client.post("/fleet/tasks/T-V17/review", json={"accept": True},
+                    headers=RESEARCHER)
+    assert r.status_code == 200 and r.json()["status"] == "done", r.text
+
+
+def test_unconfigured_lead_complete_fails_closed(client, monkeypatch):
+    _deadlocked(client, "T-V18")
+    monkeypatch.delenv("AI_FLEET_FLEET_LEAD_AGENT", raising=False)
+    r = client.post("/fleet/tasks/T-V18/complete",
+                    json={"reason": "x"}, headers=LEAD)
     assert r.status_code == 409, r.text
-    # holder self-accept stays refused
-    r = client.post("/fleet/tasks/T-V14/review", json={"accept": True}, headers=CODER)
-    assert r.status_code == 409, r.text
-    assert _status(client, "T-V14")["status"] == "in_review"
+    assert _status(client, "T-V18")["status"] == "in_review"
+
+
+def test_deliver_notification_sender_is_delivering_agent(client):
+    # B1 regression pin (#433): deliver() referenced undefined `actor`;
+    # the fleet_review notification must be created with
+    # sender_agent_id = the delivering agent.
+    _deadlocked(client, "T-V19")
+    from app import storage as db
+
+    rows = [d for d in db.list_deliveries("tenant-a", task_id="T-V19")
+            if d["kind"] == "fleet_review"]
+    assert len(rows) == 1, rows
+    assert rows[0]["recipient_agent_id"] == "researcher", rows[0]
+    assert rows[0]["sender_agent_id"] == "coder", rows[0]
+
+
+def test_lead_executor_diverged_holder_complete_refused(client):
+    # B2 regression pin (#433): executor == lead-agent but holder
+    # diverged to None / another agent (legacy/imported rows) must
+    # still refuse lead self-accept; holder-only comparison let it
+    # through to DONE.
+    from app import _p0_path  # noqa: F401
+    from octopus.fleet import Board, FleetError
+    from octopus.fleet.constants import LEAD_ROLE
+    from octopus.fleet.models import TaskStatus
+
+    for holder in (None, "coder"):
+        board = Board()
+        board.add_task("T-B2", "t", dispatcher="coder",
+                       reviewer="researcher", assignee="lead-agent")
+        attempt = board.claim("T-B2", "lead-agent")
+        assert board.deliver(attempt, "lead-agent", "out") is True
+        task = board.tasks["T-B2"]
+        assert task.status == TaskStatus.IN_REVIEW
+        task.holder = holder  # diverged legacy/imported state
+        with pytest.raises(FleetError):
+            board.review("T-B2", LEAD_ROLE, True, note="self accept",
+                         actor="lead-agent")
+        assert task.status == TaskStatus.IN_REVIEW
+        # Legitimate reviewer original path still completes.
+        board.review("T-B2", "researcher", True)
+        assert task.status == TaskStatus.DONE

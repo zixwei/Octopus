@@ -850,16 +850,43 @@ class Board:
             return True
 
     def review(self, task_id, reviewer, accept: bool, note="", head=None,
-               instruction_version=None) -> None:
+               instruction_version=None, actor=None) -> None:
         with self._lock:
             head = clean_surrogates(head)
             t = self._task(task_id)
             if t.status != TaskStatus.IN_REVIEW:
                 raise FleetError(f"{task_id} is not in review")
             reviewer = self._norm(reviewer)
-            if reviewer == t.holder:
+            # Executor of record: current attempt + last attempt roles.
+            # Holder can diverge (legacy/imported rows: holder None or
+            # another agent while executor delivered), so self-accept
+            # checks must compare against the attempt roles, not only
+            # t.holder (wuse #433 B2).
+            executor_roles = {self._norm(a.role) for a in t.attempts
+                              if a.id == t.current_attempt} \
+                | ({self._norm(t.attempts[-1].role)} if t.attempts else set())
+            executor_roles.discard(None)
+            if reviewer == t.holder or reviewer in executor_roles:
                 raise FleetError("executor may not accept own task （执行者不能自己标完成）")
-            if not self._can_close(t, reviewer):
+            if reviewer == LEAD_ROLE:
+                # Complete deadlock (cw-wk21tf): dispatcher == holder and
+                # reviewer unavailable leaves the configured lead (mapped
+                # server-side only, fleet.review) unable to accept a
+                # delivered card. Lead non-holder may review with a note;
+                # lead == holder is self-acceptance and refused.
+                if self._norm(actor) == t.holder \
+                        or self._norm(actor) in executor_roles:
+                    raise FleetError(
+                        "executor may not accept own task; lead holder included")
+                if self._norm(actor) in {self._norm(t.dispatcher),
+                                         self._norm(t.reviewer)}:
+                    pass  # original dispatcher/reviewer path, note optional
+                elif not (note or "").strip():
+                    raise FleetError("lead review requires a note")
+                else:
+                    note = (f"actor={self._norm(actor) or LEAD_ROLE} "
+                            f"role={LEAD_ROLE} note={note.strip()}")
+            elif not self._can_close(t, reviewer):
                 raise FleetError(
                     f"only the dispatcher ({t.dispatcher}) or reviewer ({t.reviewer}) "
                     f"may complete {task_id}; {reviewer} may not")
