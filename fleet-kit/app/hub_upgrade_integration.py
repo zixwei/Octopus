@@ -52,7 +52,7 @@ def guard_create(conn, source_id, target, card_type, create_fn, wait_secs=5.0, l
     judged by heartbeat_at (winner renews while create_fn runs, so a slow
     create past lease_secs is not stolen); takeover only after heartbeat
     stops and lease expires, via conditional delete on the seen heartbeat.
-    None/empty create result deletes the claim and raises, never stored."""
+    Non-str/empty create result (0/False/None/bytes) deletes the claim and raises, never stored."""
     ensure_idempotency_table(conn)
     key = idempotency_key(source_id, target, card_type)
     owner = uuid.uuid4().hex
@@ -77,19 +77,23 @@ def guard_create(conn, source_id, target, card_type, create_fn, wait_secs=5.0, l
                 conn.commit()
                 raise
             stop.set()
-            if result_id is None or (isinstance(result_id, str) and not result_id.strip()):
+            if not isinstance(result_id, str) or not result_id.strip():
+                # 0/False/None/bytes/empty: not a real id; never store
+                # str(result) ("0"/"False"/"None") as a fake result.
                 conn.execute("DELETE FROM idempotency_keys WHERE idem_key=? AND owner=? AND result_id IS NULL", (key, owner))
                 conn.commit()
-                raise ValueError("create_fn returned empty result; claim released, nothing stored")
+                raise ValueError(
+                    f"create_fn must return a non-empty str id, got {type(result_id).__name__}; "
+                    "claim released, nothing stored")
             cur = conn.execute("UPDATE idempotency_keys SET result_id=?, status='done' WHERE idem_key=? AND owner=? AND result_id IS NULL",
-                               (str(result_id), key, owner))
+                               (result_id, key, owner))
             conn.commit()
             if cur.rowcount == 0:  # claim was taken over; report stored winner
                 row = conn.execute("SELECT result_id FROM idempotency_keys WHERE idem_key=?", (key,)).fetchone()
                 if row and row[0] is not None:
                     return row[0], False
                 return None, False
-            return str(result_id), True
+            return result_id, True
         row = conn.execute("SELECT result_id, heartbeat_at, created_at FROM idempotency_keys WHERE idem_key=?", (key,)).fetchone()
         if row and row[0] is not None:
             return row[0], False
