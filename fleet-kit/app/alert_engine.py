@@ -27,7 +27,11 @@ class AlertEngine:
         return e
 
     def ingest(self, cause, severity, cls, now):
-        """Return list of events to emit (possibly empty when suppressed)."""
+        """Return list of events to emit (possibly empty when suppressed).
+        Invalid severity never raises: returns an invalid event, no cycle."""
+        if severity not in SEVERITY_RANK:
+            return [{"kind": "invalid", "reason": "INVALID_SEVERITY",
+                     "cause": cause, "severity": severity, "cls": cls, "at": now}]
         with self._lock:
             cyc = self._cycles.get(cause)
             if cyc is None or cyc["state"] == "recovered":
@@ -35,9 +39,19 @@ class AlertEngine:
                 cyc = {"cause": cause, "cycle_id": self._seq, "state": "open",
                        "first_seen": now, "window_start": now,
                        "severity_max": severity, "suppressed": 0,
-                       "escalated": False, "recovered_reported": False}
+                       "escalated": False, "recovered_reported": False,
+                       "reported_classes": {cls},
+                       "reported_immediate": {cls} if cls in IMMEDIATE_CLASSES else set()}
                 self._cycles[cause] = cyc
-                return [self._event("immediate" if cls in IMMEDIATE_CLASSES else "alert", cyc, now)]
+                return [self._event("immediate" if cls in IMMEDIATE_CLASSES else "alert", cyc, now, cls=cls)]
+            # B3: an immediate class first seen mid-cycle is never swallowed
+            # by an earlier non-immediate report of the same cause.
+            if cls in IMMEDIATE_CLASSES and cls not in cyc.setdefault("reported_immediate", set()):
+                cyc["reported_immediate"].add(cls)
+                cyc.setdefault("reported_classes", set()).add(cls)
+                if SEVERITY_RANK[severity] > SEVERITY_RANK[cyc["severity_max"]]:
+                    cyc["severity_max"] = severity
+                return [self._event("immediate", cyc, now, cls=cls)]
             # open cycle: severity jump inside window is never swallowed
             if SEVERITY_RANK[severity] > SEVERITY_RANK[cyc["severity_max"]]:
                 cyc["severity_max"] = severity
@@ -94,7 +108,8 @@ class AlertEngine:
             self._seq += 1
             cyc = {"cause": cause, "cycle_id": self._seq, "state": "open",
                    "first_seen": now, "window_start": now, "severity_max": "critical",
-                   "suppressed": 0, "escalated": False, "recovered_reported": False}
+                   "suppressed": 0, "escalated": False, "recovered_reported": False,
+                   "reported_classes": {"db"}, "reported_immediate": set()}
             self._cycles[cause] = cyc
             return [self._event("alert", cyc, now)]
         return []
