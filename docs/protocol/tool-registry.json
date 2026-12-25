@@ -1,0 +1,26 @@
+{
+  "version": "1.0.0",
+  "tools": [
+    {
+      "name": "tasks.list",
+      "version": "1.0.0",
+      "write": false,
+      "permission": "read",
+      "input_schema": {
+        "type": "object"
+      }
+    },
+    {
+      "name": "tasks.update",
+      "version": "1.0.0",
+      "write": true,
+      "permission": "write",
+      "confirm": "acceptor",
+      "confirm_remind_hours": 4,
+      "confirm_timeout_hours": 24,
+      "input_schema": {
+        "type": "object"
+      }
+    }
+  ]
+}
