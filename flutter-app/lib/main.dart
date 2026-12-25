@@ -15,6 +15,7 @@ import 'package:screen_retriever/screen_retriever.dart';
 import 'package:window_manager/window_manager.dart';
 
 import 'core/api_client.dart';
+import 'core/billing_purchase.dart';
 import 'core/account_profile.dart';
 import 'core/auth_store.dart';
 import 'core/badge_refresh.dart';
@@ -2603,6 +2604,10 @@ class _SettingsPanelState extends ConsumerState<SettingsPanel> {
   String _tenantId = '';
   List<Agent>? _agents;
   String? _agentsError;
+  BillingPurchaseState _billing = const BillingPurchaseState();
+  // 购买时 fresh 拉成员表建快照期间的双击守卫: 拉取未完成前
+  // phase 仍是 idle, 不守卫会重复建会话。
+  bool _billingSnapshotLoading = false;
   late final TextEditingController _displayName = TextEditingController(
       text: prefString(appPrefs.value, 'displayName'));
 
@@ -2640,6 +2645,176 @@ class _SettingsPanelState extends ConsumerState<SettingsPanel> {
         setState(() => _agentsError = e is ApiException ? e.message : tr('加载订阅失败'));
       }
     }
+    await _loadBillingPlans();
+  }
+
+  Future<void> _loadBillingPlans() async {
+    if (mounted) {
+      setState(() => _billing = BillingPurchaseMachine.startLoading(_billing));
+    }
+    try {
+      final Map<String, dynamic> data =
+          await ref.read(apiClientProvider).getBillingPlans();
+      if (mounted) {
+        setState(() => _billing =
+            BillingPurchaseMachine.plansLoaded(_billing, parseBillingPlans(data)));
+      }
+    } catch (e) {
+      if (mounted) {
+        setState(() => _billing = BillingPurchaseMachine.failed(
+            _billing, e is ApiException ? e.message : tr('加载套餐失败, 重试')));
+      }
+    }
+  }
+
+  Future<void> _startCheckout() async {
+    if (_billingSnapshotLoading) return;
+    setState(() => _billingSnapshotLoading = true);
+    try {
+      // 购买前快照必须取购买时 fresh 数据 (B3'): 面板 init 时的
+      // _agents 可能已陈旧, 久开期间他处到账/续费不在旧表内,
+      // 用旧表建快照会假报到账。现拉 listAgents (同
+      // isDisplayMember 过滤) 建快照; 拉取失败 fail-closed
+      // 转 failed, 不建会话、不报到账。
+      final BillingPurchaseState next =
+          await startCheckoutWithFreshSnapshot<Agent>(
+        _billing,
+        fetchAgents: () async {
+          final List<Agent> agents =
+              await ref.read(apiClientProvider).listAgents();
+          if (mounted) {
+            setState(() =>
+                _agents = agents.where(isDisplayMember).toList());
+          }
+          return agents;
+        },
+        include: isDisplayMember,
+        agentId: (Agent a) => a.agentId,
+        subscriptionStatus: (Agent a) => a.subscriptionStatus,
+        subscriptionExpiresAt: (Agent a) => a.subscriptionExpiresAt,
+        newIdempotencyKey: () =>
+            'checkout-${DateTime.now().microsecondsSinceEpoch}-'
+            '${Random.secure().nextInt(1 << 31)}',
+      );
+      if (!mounted) return;
+      if (next.phase != BillingPurchasePhase.creatingSession) return;
+      setState(() => _billing = next);
+      final String planId = _billing.selectedPlanId ?? '';
+      final Map<String, dynamic> data = await ref
+          .read(apiClientProvider)
+          .createBillingCheckoutSession(
+              planId, _billing.idempotencyKey ?? '');
+      final CheckoutSession? session = parseCheckoutSession(data);
+      if (!mounted) return;
+      setState(() => _billing = session == null
+          ? BillingPurchaseMachine.failed(_billing, tr('支付会话无效, 重试'))
+          : BillingPurchaseMachine.sessionCreated(_billing, session));
+    } catch (e) {
+      // fresh 拉取失败与建会话失败同走这里: 转 failed, 不建会话。
+      if (mounted) {
+        setState(() => _billing = BillingPurchaseMachine.failed(
+            _billing, e is ApiException ? e.message : tr('创建支付会话失败, 重试')));
+      }
+    } finally {
+      if (mounted) setState(() => _billingSnapshotLoading = false);
+    }
+  }
+
+  /// 待回跳 -> 待到账: 只刷新 Hub 订阅核验, 不本地授予权益。
+  Future<void> _verifyCredit() async {
+    if (_billing.phase == BillingPurchasePhase.awaitingRedirect) {
+      setState(() => _billing = BillingPurchaseMachine.markPaid(_billing));
+    }
+    try {
+      final List<Agent> agents = await ref.read(apiClientProvider).listAgents();
+      if (!mounted) return;
+      final List<Agent> shown = agents.where(isDisplayMember).toList();
+      // 只认相对购买前快照的变化; 无快照不报到账 (fail-closed)。
+      final bool credited = _billing.creditSnapshot?.isCredited(
+              <String, DateTime?>{
+                for (final Agent a in shown)
+                  if (a.subscriptionStatus == 'valid')
+                    a.agentId: a.subscriptionExpiresAt,
+              }) ??
+          false;
+      setState(() {
+        _agents = shown;
+        _billing = credited
+            ? BillingPurchaseMachine.creditConfirmed(_billing)
+            : BillingPurchaseMachine.tick(_billing);
+      });
+      showGlobalError(credited ? tr('订阅已到账') : tr('尚未到账, 请稍后再核验'));
+    } catch (e) {
+      if (mounted) {
+        setState(() => _billing = BillingPurchaseMachine.failed(
+            _billing, e is ApiException ? e.message : tr('购买失败, 重试')));
+      }
+    }
+  }
+
+  Widget _billingPurchase() {
+    final BillingPurchaseState b = _billing;
+    final List<Widget> children = <Widget>[];
+    if (b.plans != null && b.plans!.plans.isNotEmpty) {
+      children.add(Row(
+        children: <Widget>[
+          Expanded(child: Text(tr('选择套餐'))),
+          DropdownButton<String>(
+            value: b.selectedPlanId,
+            items: <DropdownMenuItem<String>>[
+              for (final BillingPlan plan in b.plans!.plans)
+                DropdownMenuItem<String>(
+                    value: plan.id,
+                    enabled: plan.purchasable,
+                    child: Text(plan.display)),
+            ],
+            onChanged: b.gateOpen && !b.busy && !_billingSnapshotLoading
+                ? (String? v) => setState(
+                    () => _billing = b.copyWith(selectedPlanId: v))
+                : null,
+          ),
+        ],
+      ));
+    }
+    switch (b.phase) {
+      case BillingPurchasePhase.loadingPlans:
+        children.add(FilledButton(
+            onPressed: null, child: Text(tr('加载套餐中'))));
+      case BillingPurchasePhase.creatingSession:
+        children.add(FilledButton(
+            onPressed: null, child: Text(tr('创建支付会话中'))));
+      case BillingPurchasePhase.awaitingRedirect:
+        children.add(Text(tr('支付会话已创建, 完成支付后点下方核验')));
+        children.add(FilledButton(
+            onPressed: _verifyCredit, child: Text(tr('我已完成支付, 核验到账'))));
+      case BillingPurchasePhase.awaitingCredit:
+        children.add(Text(tr('待到账核验中')));
+        children.add(FilledButton(
+            onPressed: _verifyCredit, child: Text(tr('再次核验'))));
+      case BillingPurchasePhase.failed:
+        if (b.error != null) children.add(Text(b.error!));
+        children.add(FilledButton(
+            onPressed: () {
+              setState(() => _billing = BillingPurchaseMachine.retry(_billing));
+              _loadBillingPlans();
+            },
+            child: Text(tr('购买失败, 重试'))));
+      case BillingPurchasePhase.idle:
+        children.add(FilledButton(
+          onPressed:
+              b.gateOpen && !_billingSnapshotLoading ? _startCheckout : null,
+          child: Text(b.gateOpen ? tr('购买') : tr('收款未开放')),
+        ));
+    }
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: <Widget>[
+        for (final Widget c in children) ...<Widget>[
+          c,
+          const SizedBox(height: AppSpacing.sm),
+        ],
+      ],
+    );
   }
 
   Widget _group(String title, List<Widget> children) {
@@ -3183,6 +3358,8 @@ class _SettingsPanelState extends ConsumerState<SettingsPanel> {
                                         valid.isEmpty ? agents.first : valid.first),
                                 child: Text(tr('续费')),
                               ),
+                              const SizedBox(height: AppSpacing.sm),
+                              _billingPurchase(),
                             ],
                           );
                         }),
