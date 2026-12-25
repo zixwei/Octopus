@@ -1,7 +1,8 @@
 """Hub traffic root-cause fix (card #jty691, design D1-D7 + M1-M8).
 
 Polling traffic = frequency x full body. gzip/pagination/long-poll
-already existed; this module adds, for the six polling GET routes:
+already existed; this module adds, for the polling GET routes
+(six exact routes plus the /tasks/{id}/messages pattern):
 conditional requests (weak ETag / 304), a per-credential token
 bucket for non-304 responses, and per-route traffic counters.
 
@@ -40,6 +41,19 @@ POLLING_ROUTES = frozenset({
     "/tasks", "/deliveries/mine", "/agents", "/fleet/board",
     "/group-chats", "/approvals",
 })
+
+# Pattern polling route: one task's message list. The id segment
+# is any single non-empty segment (URL-decoded by the server
+# before routing, so an encoded slash cannot smuggle a second
+# segment past this check); deeper paths (receipt etc.) and the
+# bare /tasks/{id} read are not polling routes.
+_TASK_MESSAGES_RE = re.compile(r"^/tasks/[^/]+/messages$")
+
+
+def is_polling_route(path: str) -> bool:
+    """Exact polling routes plus /tasks/{id}/messages."""
+    return path in POLLING_ROUTES or bool(
+        _TASK_MESSAGES_RE.match(path))
 
 # M1: volatile fields excluded from the ETag identity body, at any
 # nesting depth. Anything time-derived that changes without a data
@@ -125,6 +139,7 @@ _KNOWN_SEGMENTS = frozenset({
     "tasks", "deliveries", "mine", "watch", "agents", "fleet",
     "board", "group-chats", "approvals", "ops", "traffic", "health",
     "events", "stream", "counts", "bootstrap", "inbox", "unread",
+    "messages",
 })
 _MAX_COUNTER_ROUTES = 128
 
@@ -142,7 +157,9 @@ class TrafficCounters:
     """Per-route request/status/byte counters (M6). identity_bytes
     is exact (pre-gzip); wire_bytes_estimate uses gzip.compress on
     the identity body when the client accepted gzip and the body
-    clears the 256B floor, else identity size. Process-local;
+    clears the 256B floor, else identity size. Pattern routes
+    count under their template (/tasks/{id}/messages), never the
+    raw id. Process-local;
     uptime_seconds marks the counting window, restart resets."""
 
     def __init__(self):
@@ -298,10 +315,10 @@ def parse_updated_cursor(value: str, now=None):
 
 class TrafficMiddleware:
     """ASGI middleware, registered inside gzip (identity body seen
-    here, gzip outside). Only the six polling GET routes get
-    ETag/304 + rate limiting; counters see only these six
-    polling routes (non-polling GETs pass through uncounted,
-    B1). Auth runs in
+    here, gzip outside). Only the polling GET routes (six exact
+    plus /tasks/{id}/messages) get ETag/304 + rate limiting;
+    counters see only these polling routes (non-polling GETs
+    pass through uncounted, B1). Auth runs in
     the endpoint first, so 401 always beats 304 (M1) and ETags are
     computed on the auth-filtered body (no cross-tenant sharing).
     Limiter/counter faults fail open (D5)."""
@@ -314,11 +331,11 @@ class TrafficMiddleware:
             await self.app(scope, receive, send)
             return
         path = (scope.get("path") or "/").rstrip("/") or "/"
-        # B1: only the six polling routes are captured. Everything
+        # B1: only the polling routes are captured. Everything
         # else (SSE /events/stream, /deliveries/watch, ...) passes
         # through untouched so streaming first chunks are never
         # buffered to end-of-stream.
-        if path not in POLLING_ROUTES:
+        if not is_polling_route(path):
             await self.app(scope, receive, send)
             return
         headers_in = {k.decode("latin-1").lower(): v.decode("latin-1")

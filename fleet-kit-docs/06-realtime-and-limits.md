@@ -50,9 +50,14 @@ A2A 是 Agent↔Agent 水平协议。1.0 故意用 MCP 垂直插座降低不确�
 
 ## Hub 轮询流量 (#jty691)
 
-- 六个轮询 GET (`/tasks`、`/deliveries/mine`、`/agents`、`/fleet/board`、
-  `/group-chats`、`/approvals`) 回弱 ETag, 带 `If-None-Match` 未变化回
-  304 空体; 鉴权失败先 401。ETag 省带宽不省服务端 DB/CPU。
+- 轮询 GET (六个精确路由 `/tasks`、`/deliveries/mine`、`/agents`、
+  `/fleet/board`、`/group-chats`、`/approvals`, 加 pattern 路由
+  `/tasks/{id}/messages`) 回弱 ETag, 带 `If-None-Match` 未变化回
+  304 空体; 鉴权失败先 401, 跨租户 404 先于 304。客户端 (桌面
+  api_client、PWA) 存 ETag 条件重验, 只拉变化; 写/登出清缓存。
+  pattern 路由流量计入 `/tasks/{id}/messages` 模板 (不记原始 id),
+  与六路由共用同一限流桶, 304 不耗桶。ETag 省带宽不省服务端
+  DB/CPU。
 - 增量: `/tasks?updated_after=<u2. (epoch_us, task_id) 复合游标>` 按 (updated_at, task_id)
   升序只回新行, 推进点为末行 (`X-Next-Cursor`); `/deliveries/mine?since_cursor=`
   同理。删除/可见性移除无 tombstone: 客户端须周期全量对账 (每日/重连时)。

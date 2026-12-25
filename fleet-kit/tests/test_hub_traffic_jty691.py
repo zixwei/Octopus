@@ -14,6 +14,12 @@ D5 rate limit: V10 test_rate_limit_bucket_and_304_exempt,
   test_rate_limit_per_credential_isolation
 D6 client: flutter test/api_etag_cache_test.dart (M5)
 D7 counters: V11 test_ops_traffic_auth_and_counters
+Pattern route /tasks/{id}/messages (2026-12-25):
+  test_task_messages_etag_304_and_change,
+  test_task_messages_pattern_boundaries,
+  test_task_messages_auth_and_tenant_beat_304,
+  test_task_messages_since_query_etag,
+  test_task_messages_rate_limit_and_counter_template
 V12 regression: existing tasks/deliveries/events/watch suites in CI.
 Degradation (M7): test_malformed_body_etag_never_500,
   test_limiter_fault_fails_open.
@@ -531,3 +537,138 @@ def test_b4_bounded_fetch_limit_in_sql(client):
     import inspect
     src = inspect.getsource(storage.list_tasks)
     assert "ORDER BY _epoch_us, task_id LIMIT ?" in src
+
+
+def _insert_message(task_id="task-0", message_id="msg-1",
+                    text="hi"):
+    import json as _json
+    with storage.connect() as conn:
+        conn.execute(
+            "INSERT INTO messages (idempotency_key, message_id,"
+            " event_id, task_id, tenant_id, sender_agent_id,"
+            " recipient_agent_id, event_type, payload, created_at)"
+            " VALUES (?,?,?,?,?,?,?,?,?,?)",
+            (f"idem-{message_id}", message_id, f"ev-{message_id}",
+             task_id, "t-traffic", "agent-a", "console", "note",
+             _json.dumps({"text": text}),
+             "2026-01-01T00:00:00Z"))
+        conn.commit()
+
+
+def test_task_messages_etag_304_and_change(client):
+    """Pattern route: empty list ETags, unchanged poll 304s with
+    empty body, a new message changes the ETag and serves 200."""
+    _seed_tasks(1)
+    r = client.get("/tasks/task-0/messages")
+    assert r.status_code == 200 and r.json() == []
+    etag = r.headers["etag"]
+    assert etag.startswith('W/"')
+    assert r.headers["cache-control"] == "private, no-cache"
+    r2 = client.get("/tasks/task-0/messages",
+                    headers={"If-None-Match": etag})
+    assert r2.status_code == 304 and r2.content == b""
+    assert r2.headers["etag"] == etag
+    _insert_message()
+    r3 = client.get("/tasks/task-0/messages",
+                    headers={"If-None-Match": etag})
+    assert r3.status_code == 200
+    assert r3.headers["etag"] != etag
+    assert len(r3.json()) == 1
+    # Garbage conditional never 500s, serves the body.
+    r4 = client.get("/tasks/task-0/messages",
+                    headers={"If-None-Match": "garbage"})
+    assert r4.status_code == 200
+
+
+def test_task_messages_pattern_boundaries(client):
+    """Only exactly /tasks/{id}/messages is a polling route:
+    deeper paths, the bare task read and sibling subroutes keep
+    passing through without ETag capture."""
+    assert traffic.is_polling_route("/tasks/task-0/messages")
+    assert traffic.is_polling_route("/tasks/counts/messages")
+    assert not traffic.is_polling_route("/tasks/task-0")
+    assert not traffic.is_polling_route("/tasks/messages")
+    assert not traffic.is_polling_route(
+        "/tasks/task-0/messages/msg-1/receipt")
+    assert not traffic.is_polling_route("/tasks/task-0/ledger")
+    assert not traffic.is_polling_route("/tasks//messages")
+    assert traffic.route_template("/tasks/task-0/messages") == \
+        "/tasks/{id}/messages"
+    # Two different ids collapse to the one counter template.
+    assert traffic.route_template("/tasks/other-9/messages") == \
+        traffic.route_template("/tasks/task-0/messages")
+    _seed_tasks(1)
+    r = client.get("/tasks/task-0/ledger")
+    assert "etag" not in r.headers
+
+
+def test_task_messages_auth_and_tenant_beat_304(client):
+    """401/404 beat 304 on the pattern route: an ETag never
+    confirms a task to another tenant or an unauthenticated
+    caller."""
+    _seed_tasks(1)
+    etag = client.get("/tasks/task-0/messages").headers["etag"]
+    main.app.dependency_overrides[main.require_api_key] = \
+        lambda: {"tenant_id": "t-other", "agent_id": None}
+    r = client.get("/tasks/task-0/messages",
+                   headers={"If-None-Match": etag})
+    assert r.status_code == 404
+    main.app.dependency_overrides.clear()
+    r = client.get("/tasks/task-0/messages",
+                   headers={"If-None-Match": etag,
+                            "X-API-Key": "bogus-key-value"})
+    assert r.status_code == 401
+
+
+def test_task_messages_since_query_etag(client):
+    """The ?since= incremental shape ETags on its own body:
+    conditional revalidation 304s, and its ETag differs from
+    the bare-list ETag so shapes never cross-304."""
+    _seed_tasks(1)
+    _insert_message()
+    bare_etag = client.get(
+        "/tasks/task-0/messages").headers["etag"]
+    r = client.get("/tasks/task-0/messages",
+                   params={"since": 0})
+    assert r.status_code == 200
+    since_etag = r.headers["etag"]
+    assert since_etag != bare_etag
+    r2 = client.get("/tasks/task-0/messages",
+                    params={"since": 0},
+                    headers={"If-None-Match": since_etag})
+    assert r2.status_code == 304 and r2.content == b""
+    r3 = client.get("/tasks/task-0/messages",
+                    params={"since": 0},
+                    headers={"If-None-Match": bare_etag})
+    assert r3.status_code == 200
+
+
+def test_task_messages_rate_limit_and_counter_template(
+        client, monkeypatch):
+    """Pattern route shares the polling bucket (304 exempt)
+    and counts under /tasks/{id}/messages, raw id never in
+    the counter keys."""
+    _seed_tasks(1)
+    before = traffic.COUNTERS.snapshot()["routes"].get(
+        "/tasks/{id}/messages", {"requests": 0,
+                                  "not_modified_304": 0})
+    monkeypatch.setattr(traffic, "BUCKET",
+                        traffic.TokenBucket(capacity=1,
+                                            refill_per_second=0.001))
+    h = {"X-API-Key": "cred-msg"}
+    r = client.get("/tasks/task-0/messages", headers=h)
+    assert r.status_code == 200
+    etag = r.headers["etag"]
+    for _ in range(3):
+        assert client.get("/tasks/task-0/messages", headers={
+            **h, "If-None-Match": etag}).status_code == 304
+    r = client.get("/tasks/task-0/messages", headers=h)
+    assert r.status_code == 429
+    assert int(r.headers["retry-after"]) >= 1
+    routes = traffic.COUNTERS.snapshot()["routes"]
+    row = routes["/tasks/{id}/messages"]
+    assert row["requests"] - before["requests"] == 5
+    assert row["not_modified_304"] \
+        - before["not_modified_304"] == 3
+    assert row["rate_limited_429"] >= 1
+    assert all("task-0" not in k for k in routes)

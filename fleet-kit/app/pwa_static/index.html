@@ -428,6 +428,11 @@
   let agentsCache = [];
   let tasksCache = [];
   let approvalsCache = [];
+  // /tasks/{id}/messages ETag cache (path -> {etag, body}):
+  // unchanged re-polls send If-None-Match and a 304 reuses the
+  // cached list, so only changes pull a body. Memory only;
+  // cleared on any write and on logout (identity switch).
+  const taskMessagesEtagCache = new Map();
 
   if (location.hash.startsWith("#key=")) {
     apiKey = decodeURIComponent(location.hash.slice(5));  // memory only
@@ -444,12 +449,22 @@
 
   async function api(path, opts = {}) {
     const headers = Object.assign({}, opts.headers || {});
+    const method = opts.method || "GET";
     if (!sessionActive && apiKey) headers["X-API-Key"] = apiKey;
-    if (sessionActive && opts.method && opts.method !== "GET") {
+    if (sessionActive && method !== "GET") {
       headers["X-Octopus-CSRF"] = csrfToken;
     }
     if (opts.body && !headers["Content-Type"]) headers["Content-Type"] = "application/json";
+    const isTaskMessages = method === "GET" &&
+      /^\/tasks\/[^/]+\/messages(\?.*)?$/.test(path);
+    const cached = isTaskMessages
+      ? taskMessagesEtagCache.get(path) : null;
+    if (cached && cached.etag) headers["If-None-Match"] = cached.etag;
     const res = await fetch(path, Object.assign({}, opts, { headers }));
+    if (method !== "GET") taskMessagesEtagCache.clear();
+    if (res.status === 304 && cached) {
+      return JSON.parse(JSON.stringify(cached.body));
+    }
     if (res.status === 401) {
       logout();
       throw new Error("API Key 无效或已失效");
@@ -458,7 +473,25 @@
       const txt = await res.text();
       throw new Error(txt || `HTTP ${res.status}`);
     }
-    return res.json();
+    const data = await res.json();
+    if (isTaskMessages) {
+      const etag = res.headers.get("etag");
+      if (etag) {
+        if (taskMessagesEtagCache.size >= 64 &&
+            !taskMessagesEtagCache.has(path)) {
+          taskMessagesEtagCache.delete(
+            taskMessagesEtagCache.keys().next().value);
+        }
+        // Store a copy: callers may mutate the returned list
+        // (optimistic bubble), the cached body must stay the
+        // exact server body the ETag identifies.
+        taskMessagesEtagCache.set(path, {
+          etag, body: JSON.parse(JSON.stringify(data)) });
+      } else {
+        taskMessagesEtagCache.delete(path);
+      }
+    }
+    return data;
   }
 
   function makeBubble(sender, timeStr, body) {
@@ -783,6 +816,7 @@
     apiKey = "";
     csrfToken = "";
     sessionActive = false;
+    taskMessagesEtagCache.clear();
     localStorage.removeItem(KEY_STORAGE);
     if (sseAbort) sseAbort.abort();
     closeCmdk();
