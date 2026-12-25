@@ -14,6 +14,7 @@ Overall PASS requires every check PASS; any FAIL fails the whole drill.
 """
 from __future__ import annotations
 
+import posixpath
 import random
 import re
 from datetime import datetime, timezone
@@ -41,6 +42,65 @@ FORBIDDEN_EVIDENCE_KEYS = frozenset({
 })
 _HEX64 = re.compile(r"^[0-9a-f]{64}$")
 
+# B1: a whole-drill PASS needs every section, each with at least the
+# checks its verifier emits on the success path. A missing/arbitrary/
+# zero-check section can never aggregate to PASS.
+REQUIRED_SECTIONS = {
+    "manifest": 6,
+    "sample": 2,
+    "secrets": 2,
+    "production_zero": 2,
+    "timing": 7,
+    "version": 3,
+    "cleanup": 5,
+    "manifest_trust": 3,
+    "smoke": 8,
+}
+_VERDICT_STATUSES = frozenset({"PASS", "FAIL", "UNKNOWN"})
+# Evidence keys that name secret *metadata* (counts only), not values.
+_FORBIDDEN_ALLOWLIST = frozenset({"secrets", "secrets_metadata_rows",
+                                  "real_password_used"})  # declaration flag, not a value
+_FORBIDDEN_TOKENS = frozenset({
+    "secret", "password", "passwd", "token", "credential", "credentials",
+    "private", "plaintext", "cookie", "authorization", "bearer",
+})
+_FORBIDDEN_JOINED = frozenset({
+    "value", "apikey", "accesstoken", "refreshtoken", "authtoken",
+    "bearertoken", "privatekey", "privkey", "secretvalue", "secretkey",
+    "clientsecret", "sharedsecret",
+})
+
+
+def _is_strict_int(v, *, minimum=None):
+    """True int only: bool is not a count, float/str never coerce."""
+    return (isinstance(v, int) and not isinstance(v, bool)
+            and (minimum is None or v >= minimum))
+
+
+def _is_count(v):
+    return _is_strict_int(v, minimum=0)
+
+
+def _key_tokens(k):
+    # apiKey -> [api, key]; access_token/private-key -> [access, token]...
+    spaced = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "_", str(k))
+    spaced = re.sub(r"(?<=[A-Z])(?=[A-Z][a-z])", "_", spaced)
+    return [t for t in re.split(r"[^A-Za-z0-9]+", spaced.lower()) if t]
+
+
+def _is_forbidden_key(k):
+    tokens = _key_tokens(k)
+    joined = "".join(tokens)
+    if joined in _FORBIDDEN_ALLOWLIST or "_".join(tokens) in _FORBIDDEN_ALLOWLIST:
+        return False
+    if joined in _FORBIDDEN_JOINED:
+        return True
+    if any(t in _FORBIDDEN_TOKENS for t in tokens):
+        return True
+    # Concatenated spellings: secretvalue, mypassword, clientsecret...
+    return any(frag in joined for frag in
+               ("secret", "password", "privatekey", "apikey", "accesstoken"))
+
 
 def _check(name, ok, detail):
     return {"name": name, "status": "PASS" if ok else "FAIL", "detail": detail}
@@ -65,7 +125,7 @@ def find_forbidden_keys(obj, path="$"):
     hits = []
     if isinstance(obj, dict):
         for k, v in obj.items():
-            if str(k).lower() in FORBIDDEN_EVIDENCE_KEYS:
+            if _is_forbidden_key(k):
                 hits.append(f"{path}.{k}")
             hits += find_forbidden_keys(v, f"{path}.{k}")
     elif isinstance(obj, (list, tuple)):
@@ -108,7 +168,11 @@ def verify_manifest(manifest, object_sha256, file_hashes, core_counts, shared_fi
 
     exp_files = manifest["files"] if isinstance(manifest["files"], dict) else {}
     got_files = file_hashes if isinstance(file_hashes, dict) else {}
-    bad_fmt = [p for p, h in exp_files.items() if not is_sha256(h or "")]
+    if not isinstance(manifest["files"], dict) or not isinstance(file_hashes, dict) \
+            or not exp_files:
+        exp_files, got_files = {}, {}
+    bad_fmt = [p for p, h in list(exp_files.items()) + list(got_files.items())
+               if not isinstance(p, str) or not p or not is_sha256(h)]
     diff = sorted(p for p in set(exp_files) | set(got_files)
                   if exp_files.get(p) != got_files.get(p))
     checks.append(_check("file_sha256", not diff and not bad_fmt,
@@ -120,7 +184,11 @@ def verify_manifest(manifest, object_sha256, file_hashes, core_counts, shared_fi
     got_counts = core_counts if isinstance(core_counts, dict) else {}
     count_diff = {t: {"manifest": exp_counts.get(t), "restored": got_counts.get(t)}
                   for t in CORE_TABLES if exp_counts.get(t) != got_counts.get(t)
-                  or not isinstance(exp_counts.get(t), int)}
+                  or not _is_count(exp_counts.get(t))
+                  or not _is_count(got_counts.get(t))}
+    if set(exp_counts) != set(CORE_TABLES) or set(got_counts) != set(CORE_TABLES):
+        count_diff["<table_set>"] = {"manifest": sorted(map(str, exp_counts)),
+                                     "restored": sorted(map(str, got_counts))}
     checks.append(_check("core_table_counts_exact", not count_diff,
                          f"count mismatch: {count_diff}" if count_diff
                          else f"exact: { {t: exp_counts[t] for t in CORE_TABLES} }"))
@@ -139,15 +207,23 @@ def _shared_files_ok(exp, got):
     def norm(items):
         out = {}
         for it in items:
-            if isinstance(it, dict) and it.get("path"):
-                out[it["path"]] = it.get("sha256")
-            else:
+            if not isinstance(it, dict) or set(it) != {"path", "sha256"} \
+                    or not isinstance(it["path"], str) or not it["path"].strip():
                 return None
+            # "./a", "a//b", "a/" spellings of one path are one entry.
+            norm_path = posixpath.normpath(it["path"].strip())
+            if norm_path in (".", "..") or norm_path.startswith("../") \
+                    or posixpath.isabs(norm_path):
+                return None
+            if norm_path in out:
+                return None  # duplicate path must not overwrite an earlier hash
+            out[norm_path] = it["sha256"]
         return out
     e, g = norm(exp), norm(got)
     if e is None or g is None:
-        return False, "shared_files entries must be {path, sha256} (hashless entries unverifiable)"
-    bad = [p for p, h in e.items() if not is_sha256(h or "")]
+        return False, ("shared_files entries must be unique {path, sha256} "
+                       "(hashless/duplicate entries unverifiable)")
+    bad = [p for p, h in list(e.items()) + list(g.items()) if not is_sha256(h)]
     diff = sorted(p for p in set(e) | set(g) if e.get(p) != g.get(p))
     if bad or diff:
         return False, f"shared-files mismatch: {diff}; bad hash format: {bad}"
@@ -162,13 +238,26 @@ def sample_tasks(backup_tasks, restored_tasks, seed, sample_size=SAMPLE_SIZE,
     Any field difference fails the whole drill; never resample (proposal
     AMD fold-in #3). Evidence records task id + differing field names only.
     """
-    checks, ev = [], {"seed": seed, "fields": list(fields), "sample_size": sample_size}
-    if seed is None or seed == "":
-        checks.append(_check("sample_seed_recorded", False, "fixed seed must be recorded"))
+    fields_ok = (isinstance(fields, (list, tuple))
+                 and len(fields) == len(SAMPLE_FIELDS)
+                 and set(fields) == set(SAMPLE_FIELDS))
+    checks, ev = [], {"seed": seed,
+                      "fields": list(fields) if isinstance(fields, (list, tuple)) else fields,
+                      "sample_size": sample_size}
+    if not fields_ok or not _is_strict_int(sample_size, minimum=1) \
+            or isinstance(seed, bool) or seed is None or seed == "" \
+            or not isinstance(seed, (int, str)):
+        checks.append(_check(
+            "sample_seed_recorded", False,
+            "fixed seed, positive integer sample_size and the exact "
+            f"SAMPLE_FIELDS list are required (fields={fields!r})"))
         return _verdict(checks, ev)
     backup = list(backup_tasks or [])
     ids = [t.get("id") for t in backup if isinstance(t, dict)]
-    dup = len(ids) != len(set(ids)) or None in ids or len(ids) != len(backup)
+    def _id_ok(v):
+        return _is_strict_int(v) or (isinstance(v, str) and bool(v.strip()))
+    dup = len(ids) != len(set(ids)) or not all(map(_id_ok, ids)) \
+        or len(ids) != len(backup)
     checks.append(_check("sample_population_ids", not dup,
                          "backup tasks need unique non-null ids" if dup
                          else f"population={len(backup)}"))
@@ -185,7 +274,22 @@ def sample_tasks(backup_tasks, restored_tasks, seed, sample_size=SAMPLE_SIZE,
         chosen = random.Random(seed).sample(ordered, sample_size)
         ev["population_note"] = f"population {len(ordered)} >= {sample_size}: fixed-seed sample"
     ev["sampled_ids"] = [t["id"] for t in chosen]
-    restored_by_id = {t.get("id"): t for t in (restored_tasks or []) if isinstance(t, dict)}
+    restored_list = list(restored_tasks) if isinstance(restored_tasks, (list, tuple)) else []
+    restored_ids = [t.get("id") for t in restored_list if isinstance(t, dict)]
+    restored_bad = (len(restored_ids) != len(restored_list)
+                    or len(restored_ids) != len(set(restored_ids))
+                    or not all(map(_id_ok, restored_ids))
+                    or set(restored_ids) != set(ids))
+    checks.append(_check(
+        "sample_restored_ids", not restored_bad,
+        "restored tasks must be dicts with unique ids exactly matching "
+        "the backup population (duplicate/extra/missing ids unverifiable)"
+        if restored_bad else f"restored population={len(restored_list)} ids match"))
+    if restored_bad:
+        ev["diff_count"] = None
+        ev["diffs"] = []
+        return _verdict(checks, ev)
+    restored_by_id = {t["id"]: t for t in restored_list}
     diffs = []
     for t in chosen:
         r = restored_by_id.get(t["id"])
@@ -207,10 +311,12 @@ def verify_secrets_metadata(manifest_count, restored_count, vault_decrypt_ok, va
     """Secrets: metadata row count + vault decrypt n/n only, never values."""
     checks = []
     checks.append(_check("secrets_metadata_count",
-                         isinstance(manifest_count, int) and manifest_count == restored_count,
+                         _is_count(manifest_count) and _is_count(restored_count)
+                         and manifest_count == restored_count,
                          f"manifest={manifest_count} restored={restored_count} (metadata rows only)"))
     checks.append(_check("vault_decrypt_n_of_n",
-                         isinstance(vault_total, int) and isinstance(vault_decrypt_ok, int)
+                         _is_count(vault_total) and _is_count(vault_decrypt_ok)
+                         and _is_count(restored_count)
                          and vault_total == restored_count and vault_decrypt_ok == vault_total,
                          f"vault decrypt {vault_decrypt_ok}/{vault_total}"))
     return _verdict(checks, {"secrets_metadata_rows": restored_count,
@@ -218,53 +324,89 @@ def verify_secrets_metadata(manifest_count, restored_count, vault_decrypt_ok, va
 
 
 # ------------------------------------------------------- production zero-new
+_MUTATION_KINDS = frozenset({"insert", "update", "delete"})
+
+
+def _is_drill_source(src):
+    # "restore drill" / "Restore_Drill" / "drill-1" / glued spellings
+    # ("admindrill") are drill sources: substring, fail-closed.
+    return "drill" in "".join(_key_tokens(src))
+
+
 def verify_production_zero(baseline, new_events):
     """C1: attributable zero-new. Baseline = {max_id, captured_at}.
 
-    new_events: insert/update/delete rows seen after baseline,
-    each {id, created_at, source, kind} (kind=insert|update|delete).
-    Only id > baseline.max_id counts. Drill-sourced new rows must be 0;
-    non-drill rows are listed by count; unattributed rows FAIL (cannot
-    prove they are not drill leakage). Literal zero-new needs a declared
-    quiet window instead -- see runbook.
+    new_events: mutation events observed AFTER the baseline was
+    captured, each {id, kind: insert|update|delete, source}. An
+    update/delete of a pre-baseline row (id <= max_id) is still a
+    post-baseline mutation and is attributed like any other; it is
+    never skipped for having an old id. An insert with id <= max_id
+    contradicts the baseline and fails closed as unattributed.
+    Drill-sourced mutations must be 0; non-drill mutations are listed
+    by count; malformed/unattributed events FAIL (cannot prove they
+    are not drill leakage). Literal zero-new needs a declared quiet
+    window instead -- see runbook.
     """
     checks, ev = [], {}
-    if not isinstance(baseline, dict) or baseline.get("max_id") is None \
-            or not baseline.get("captured_at"):
+    if not isinstance(baseline, dict) or not _is_count(baseline.get("max_id")) \
+            or _parse_ts(baseline.get("captured_at")) is None:
         return _verdict([_check("prod_baseline", False,
-                                "baseline needs max_id + captured_at")], ev)
+                                "baseline needs strict-int max_id >= 0 + "
+                                "parseable captured_at")], ev)
+    if not isinstance(new_events, (list, tuple)):
+        return _verdict([_check("prod_events_present", False,
+                                "new_events must be a list (unscanned != zero)")], ev)
     ev["baseline"] = {"max_id": baseline["max_id"], "captured_at": baseline["captured_at"]}
     drill, other, unknown = [], {}, []
-    for e in new_events or []:
-        if not isinstance(e, dict) or e.get("id") is None:
-            unknown.append(e)
+    for e in new_events:
+        if not isinstance(e, dict) or not _is_count(e.get("id")) \
+                or not isinstance(e.get("kind"), str) \
+                or e["kind"].strip().lower() not in _MUTATION_KINDS:
+            unknown.append(e.get("id") if isinstance(e, dict) else None)
             continue
-        if e["id"] <= baseline["max_id"]:
-            continue
-        src = str(e.get("source") or e.get("origin") or "").strip().lower()
-        if src in DRILL_SOURCES:
-            drill.append(e["id"])
-        elif src:
-            other[src] = other.get(src, 0) + 1
+        for ts_key in ("created_at", "occurred_at", "at"):
+            if ts_key in e:
+                ev_ts = _parse_ts(e[ts_key])
+                if ev_ts is None or ev_ts < _parse_ts(baseline["captured_at"]):
+                    unknown.append(e["id"])  # stale/malformed: fail closed
+                    break
         else:
-            unknown.append(e["id"])
+            kind = e["kind"].strip().lower()
+            if kind == "insert" and e["id"] <= baseline["max_id"]:
+                unknown.append(e["id"])  # contradicts baseline: fail closed
+                continue
+            src = e.get("source", e.get("origin"))
+            if not isinstance(src, str) or not src.strip():
+                unknown.append(e["id"])
+            elif _is_drill_source(src):
+                drill.append(e["id"])
+            else:
+                key = src.strip().lower()
+                other[key] = other.get(key, 0) + 1
     ev.update({"drill_new_count": len(drill), "drill_new_ids": drill,
                "non_drill_new_by_source": other,
                "non_drill_new_count": sum(other.values()),
                "unattributed_new_ids": unknown})
     checks.append(_check("prod_drill_new_zero", not drill,
-                         f"drill-sourced new rows: {drill}" if drill
-                         else "drill-sourced new rows = 0"))
+                         f"drill-sourced mutations (insert/update/delete): {drill}"
+                         if drill else "drill-sourced mutations = 0"))
     checks.append(_check("prod_attribution_complete", not unknown,
-                         f"unattributed new rows (cannot prove non-drill): {unknown}"
-                         if unknown else "every new row attributed"))
+                         f"unattributed/malformed mutations (cannot prove non-drill): {unknown}"
+                         if unknown else "every post-baseline mutation attributed"))
     return _verdict(checks, ev)
 
 
 # ------------------------------------------------------------------- timing
 def _parse_ts(v):
+    if isinstance(v, bool):
+        return None
     if isinstance(v, (int, float)):
-        return datetime.fromtimestamp(v, tz=timezone.utc)
+        if v != v or v in (float("inf"), float("-inf")):
+            return None
+        try:
+            return datetime.fromtimestamp(v, tz=timezone.utc)
+        except (OverflowError, OSError, ValueError):
+            return None
     if not isinstance(v, str) or not v.strip():
         return None
     s = v.strip().replace("Z", "+00:00")
@@ -299,7 +441,10 @@ def verify_timing(ts, rto_threshold=RTO_THRESHOLD_SECONDS, rpo_threshold=RPO_THR
     rpo = (parsed["drill_start"] - parsed["backup_created_at"]).total_seconds()
     gap = (parsed["backup_created_at"] - parsed["prev_backup_created_at"]).total_seconds()
     if ts.get("key_wait_seconds") is not None:
-        key_wait = float(ts["key_wait_seconds"])
+        kw = ts["key_wait_seconds"]
+        key_wait = float(kw) if (isinstance(kw, (int, float))
+                                 and not isinstance(kw, bool)
+                                 and kw == kw and abs(kw) != float("inf")) else -1.0
     elif _parse_ts(ts.get("key_wait_start")) and _parse_ts(ts.get("key_wait_end")):
         key_wait = (_parse_ts(ts["key_wait_end"]) - _parse_ts(ts["key_wait_start"])).total_seconds()
     else:
@@ -349,7 +494,8 @@ def verify_version_alignment(manifest, runtime):
     checks.append(_check("migration_declared", isinstance(runtime.get("migration_executed"), bool),
                          "migration_executed must be explicit true/false"))
     checks.append(_check("schema_aligned_after",
-                         manifest.get("schema_version") is not None
+                         _is_strict_int(manifest.get("schema_version"))
+                         and _is_strict_int(runtime.get("schema_version_after"))
                          and runtime.get("schema_version_after") == manifest.get("schema_version"),
                          f"manifest schema={manifest.get('schema_version')} "
                          f"after={runtime.get('schema_version_after')}"))
@@ -428,14 +574,61 @@ def verify_smoke(steps, declarations):
 
 
 def aggregate(verdicts):
-    """Whole-drill verdict from section verdicts; also R-03 evidence guard."""
+    """Whole-drill verdict from section verdicts; also R-03 evidence guard.
+
+    PASS requires exactly the REQUIRED_SECTIONS, each a well-formed
+    verdict whose status agrees with its checks and which carries at
+    least the section's minimum check count. Missing, extra,
+    malformed, zero-check or self-contradictory sections FAIL: a
+    verifier must not PASS what it did not check.
+    """
     checks, ev = [], {}
-    for name, v in (verdicts or {}).items():
-        status = (v or {}).get("status", "UNKNOWN")
-        checks.append({"name": name, "status": status,
-                       "detail": f"{sum(1 for c in (v or {}).get('checks', []) if c['status'] == 'PASS')}"
-                                 f"/{len((v or {}).get('checks', []))} checks PASS"})
-        ev[name] = (v or {}).get("evidence", {})
+    if not isinstance(verdicts, dict):
+        verdicts = {}
+    missing = sorted(set(REQUIRED_SECTIONS) - set(verdicts))
+    extra = sorted(set(verdicts) - set(REQUIRED_SECTIONS))
+    checks.append(_check(
+        "required_sections", not missing and not extra,
+        f"missing sections: {missing}; unknown sections: {extra}"
+        if (missing or extra)
+        else f"all {len(REQUIRED_SECTIONS)} required sections present"))
+    for name in sorted(REQUIRED_SECTIONS):
+        if name not in verdicts:
+            continue
+        v = verdicts[name]
+        well_formed = isinstance(v, dict) \
+            and v.get("status") in _VERDICT_STATUSES \
+            and isinstance(v.get("checks"), list) \
+            and isinstance(v.get("evidence"), dict) \
+            and all(isinstance(c, dict) and c.get("status") in _VERDICT_STATUSES
+                    and isinstance(c.get("name"), str) and c["name"]
+                    for c in v["checks"])
+        if not well_formed:
+            checks.append(_check(name, False, "malformed section verdict"))
+            ev[name] = {}
+            continue
+        section_checks = v["checks"]
+        derived = ("FAIL" if any(c["status"] == "FAIL" for c in section_checks)
+                   else "UNKNOWN" if (not section_checks or any(
+                       c["status"] == "UNKNOWN" for c in section_checks))
+                   else "PASS")
+        enough = len(section_checks) >= REQUIRED_SECTIONS[name]
+        ok = enough and v["status"] == derived and derived == "PASS"
+        if v["status"] == derived and derived in ("FAIL", "UNKNOWN") and enough:
+            # Honest non-PASS section: propagate its status, not a PASS.
+            checks.append({"name": name, "status": derived,
+                           "detail": f"{sum(1 for c in section_checks if c['status'] == 'PASS')}"
+                                     f"/{len(section_checks)} checks PASS"})
+        else:
+            checks.append(_check(
+                name, ok,
+                f"{sum(1 for c in section_checks if c['status'] == 'PASS')}"
+                f"/{len(section_checks)} checks PASS"
+                + ("" if enough else
+                   f"; below minimum {REQUIRED_SECTIONS[name]} checks")
+                + ("" if v["status"] == derived else
+                   f"; status {v['status']} contradicts checks ({derived})")))
+        ev[name] = v["evidence"]
     forbidden = find_forbidden_keys(ev)
     checks.append(_check("evidence_no_secret_values", not forbidden,
                          f"forbidden keys in evidence: {forbidden}" if forbidden

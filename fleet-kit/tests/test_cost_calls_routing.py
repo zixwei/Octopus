@@ -113,7 +113,7 @@ class PriceTest(unittest.TestCase):
         self.assertEqual(r.price_source, "vendor pricing page")
 
     def test_unmeasured_priced_side_unknown(self):
-        entry = PriceEntry("m", 1.0, 2.0, "v1", "src")
+        entry = PriceEntry("DeepSeek-V4.1-Flash", 1.0, 2.0, "v1", "src")
         r = priced_row(row(tokens_in=100, tokens_out=None), entry)
         self.assertIsNone(r.usd)
 
@@ -163,14 +163,20 @@ class ReconcileTest(unittest.TestCase):
     def test_views_and_reconciled_when_diff_zero(self):
         rows = [row("c1", tokens_in=10, tokens_out=3, points=0.5),
                 row("c2", agent_id="wuse", model="Qwen4-35B-A3B",
-                    task_id="yt6e0n", tokens_in=20)]
+                    task_id="yt6e0n", tokens_in=20, tokens_out=4,
+                    points=0.25)]
         win = day_window(date(2026, 12, 21))
         # T0 is 12:00 UTC = 07:00 ET on 2026-12-21: inside the ET day.
-        rec = reconcile(rows, list(rows), win)
+        # usd/gpu_hours declared NA for this window (B3); without the
+        # declaration their NULLs would block reconciliation.
+        rec = reconcile(rows, list(rows), win,
+                        not_applicable_units=("usd", "gpu_hours"))
         self.assertTrue(rec.reconciled, rec.per_unit)
         self.assertEqual(rec.views["by_agent"]["xuse"]["tokens_in"]["total"], 10)
         self.assertEqual(rec.views["by_model"]["Qwen4-35B-A3B"]["points"],
-                         {"count": 0, "total": None})
+                         {"count": 1, "total": 0.25})
+        self.assertEqual(rec.unknown_units, ())
+        self.assertTrue(rec.identity_match)
         self.assertEqual(rec.views["by_task"]["yt6e0n"]["tokens_in"]["total"], 20)
 
     def test_nonzero_diff_not_reconciled(self):
@@ -387,3 +393,132 @@ class SecondReadFixesTest(unittest.TestCase):
                        call_id="c1")],
             [row("c1", usd=None)])
         self.assertEqual(len(out["superseded_without_usd"]), 1)
+
+
+class FailOpenB3B5B6Test(unittest.TestCase):
+    """wuse PR #438 FAIL B3/B5/B6 sibling variants, pinned."""
+
+    def test_b3_unknown_never_reconciled(self):
+        win = day_window(date(2026, 12, 21))
+        rec = reconcile([row("c1")], [row("c1")], win)  # all units NULL
+        self.assertFalse(rec.reconciled)
+        self.assertEqual(set(rec.unknown_units),
+                         {"tokens_in", "tokens_out", "points", "usd",
+                          "gpu_hours"})
+        # Equal measured subset + equal unknowns still not reconciled.
+        rows = [row("c1", tokens_in=10), row("c2")]
+        rec = reconcile(rows, list(rows), win)
+        self.assertFalse(rec.reconciled)
+        # Declaring every NULL unit NA is the only escape, and is recorded.
+        rec = reconcile([row("c1", tokens_in=10, tokens_out=1, points=1.0)],
+                        [row("c1", tokens_in=10, tokens_out=1, points=1.0)],
+                        win, not_applicable_units=("usd", "gpu_hours"))
+        self.assertTrue(rec.reconciled, rec.per_unit)
+        self.assertTrue(rec.per_unit["usd"]["not_applicable"])
+        # Measured value inside a declared-NA unit contradicts.
+        rec = reconcile([row("c1", tokens_in=10, tokens_out=1, points=1.0,
+                             usd=1.0, usd_source="provider_reported")],
+                        [row("c1", tokens_in=10, tokens_out=1, points=1.0,
+                             usd=1.0, usd_source="provider_reported")],
+                        win, not_applicable_units=("usd", "gpu_hours"))
+        self.assertFalse(rec.reconciled)
+        # Identity: equal totals from different rows / empty / dup ids.
+        full = dict(tokens_in=10, tokens_out=1, points=1.0)
+        na = ("usd", "gpu_hours")
+        self.assertFalse(reconcile([row("c1", **full)], [row("c2", **full)],
+                                   win, not_applicable_units=na).reconciled)
+        self.assertFalse(reconcile([], [], win,
+                                   not_applicable_units=na).reconciled)
+        self.assertFalse(reconcile([row("c1", **full), row("c1", **full)],
+                                   [row("c1", **full), row("c1", **full)],
+                                   win, not_applicable_units=na).reconciled)
+        with self.assertRaises(CostCallError):
+            reconcile([], [], win, not_applicable_units=("bogus",))
+
+    def test_b5_price_gpu_attempt_validity(self):
+        other = PriceEntry("OTHER", 1.0, 2.0, "v1", "src")
+        r = priced_row(row(model="m", tokens_in=1_000_000,
+                           tokens_out=1_000_000), other)
+        self.assertIsNone(r.usd)  # another model's price never applies
+        from app.cost_calls import validate_gpu_allocations
+        # allocated without job id: refused at row construction...
+        with self.assertRaises(CostCallError):
+            row(gpu_hours=1.0, gpu_source="s",
+                gpu_association="allocated_by_time",
+                gpu_allocation_share=1.0)
+        # ...and flagged by the validator for duck-typed rows.
+        class Duck:
+            gpu_association = "allocated_by_time"
+            gpu_job_id = None
+            gpu_allocation_share = 1.0
+        self.assertIn("<missing gpu_job_id>",
+                      validate_gpu_allocations([Duck(), Duck()]))
+        # share range/type checked under every association.
+        for assoc, kw in (("job_id", dict(gpu_job_id="j")),
+                          ("direct_call", {}),
+                          ("allocated_by_time", dict(gpu_job_id="j"))):
+            for share in (5, 0, -0.5, True, "0.5", float("nan")):
+                with self.assertRaises(CostCallError, msg=(assoc, share)):
+                    row(gpu_hours=1.0, gpu_source="s", gpu_association=assoc,
+                        gpu_allocation_share=share, **kw)
+        with self.assertRaises(CostCallError):  # share only when allocated
+            row(gpu_hours=1.0, gpu_source="s", gpu_association="job_id",
+                gpu_job_id="j", gpu_allocation_share=0.5)
+        for bad in (1.5, 2.0, True, "2", 0, -1):
+            with self.assertRaises(CostCallError, msg=bad):
+                row("x", parent_call_id="root", attempt_index=bad)
+        with self.assertRaises(CostCallError):
+            row(status="unknown")
+        with self.assertRaises(CostCallError):
+            PriceEntry("", 1.0, 2.0, "v1", "src")
+
+    def test_b6_malformed_classify_never_crashes(self):
+        from app.model_routing import classify_response
+        malformed = [
+            {"status": 200, "choices": [{"message": {"content": {"a": 1}}}]},
+            {"status": 200, "choices": [{"message": {"content": ["x"]}}]},
+            {"status": 200, "choices": [{"message": {"content": 42}}]},
+            {"status": 200, "choices": [{"message": "hello"}]},
+            {"status": 200, "choices": [{"message": None}]},
+            {"status": 200, "choices": [{"message": {}}]},
+            {"status": 200, "choices": ["hello"]},
+            {"status": 200, "choices": [None]},
+            {"status": "200", "choices": [{"message": {"content": "x"}}]},
+            {"status": 200.0, "choices": [{"message": {"content": "x"}}]},
+            {"status": True, "choices": [{"message": {"content": "x"}}]},
+            None, "nope", 42, [],
+            {"status": 200, "data": {"data": {"data": {"data": {}}}}},
+        ]
+        for resp in malformed:
+            self.assertEqual(classify_response(resp),
+                             (False, "malformed_reply"), resp)
+        self.assertEqual(classify_response(ok_resp("hi")), (True, None))
+        self.assertEqual(classify_response(ok_resp("  ")),
+                         (False, "empty_reply"))
+        # route_call falls back on malformed instead of crashing.
+        seen = []
+        def caller(model):
+            seen.append(model)
+            return ({"status": 200, "choices": [{"message": "hi"}]}
+                    if len(seen) == 1 else ok_resp("ok"))
+        result = route_call("summary", caller)
+        self.assertEqual(result.switches, 1)
+        self.assertIn("malformed_reply", result.fallback_reason)
+
+
+class AmdSecondRead1225CostTest(unittest.TestCase):
+    def test_nan_and_coercion_probes_rejected(self):
+        for kw in (dict(points=float("nan")), dict(points=float("inf")),
+                   dict(points="1.0"), dict(tokens_in=True),
+                   dict(gpu_hours=1.0, gpu_source="s",
+                        gpu_association="allocated_by_time",
+                        gpu_job_id="  ", gpu_allocation_share=0.5),
+                   dict(gpu_hours=1.0, gpu_source="s",
+                        gpu_association="allocated_by_time",
+                        gpu_job_id="j", gpu_allocation_share=float("nan"))):
+            with self.assertRaises(CostCallError, msg=kw):
+                row(**kw)
+        with self.assertRaises(CostCallError):
+            row(model=None)
+        with self.assertRaises(CostCallError):
+            PriceEntry(None, 1.0, 2.0, "v", "s")

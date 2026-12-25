@@ -152,19 +152,20 @@ class RoutedResult:
                 f"(替补 {self.switches} 次, 原因: {self.fallback_reason})")
 
 
-def classify_response(resp):
+def classify_response(resp, _depth=0):
     """Return (ok, reason). ``resp`` is the provider JSON-ish dict.
 
     Triggers: non-200 429/503 (other non-200 also fail the attempt but
     are reported distinctly), empty content, truncated
     (finish_reason=length), malformed (no choices/message/content
-    structure at all).
+    structure at all, non-string content, non-dict message/choice,
+    non-integer status). Malformed shapes classify, never crash (B6).
     """
-    if not isinstance(resp, dict):
+    if not isinstance(resp, dict) or _depth > 3:
         return False, "malformed_reply"
     status = resp.get("status", 200)
-    if status in TRIGGER_STATUSES:
-        return False, f"http_{status}"
+    if isinstance(status, bool) or not isinstance(status, int):
+        return False, "malformed_reply"
     if status != 200:
         return False, f"http_{status}"
     choices = resp.get("choices")
@@ -172,35 +173,56 @@ def classify_response(resp):
         # Some helpers wrap the payload one level deep.
         data = resp.get("data")
         if isinstance(data, dict):
-            return classify_response({**data, "status": 200})
+            return classify_response({**data, "status": 200}, _depth + 1)
         return False, "malformed_reply"
-    choice = choices[0] if isinstance(choices[0], dict) else {}
+    choice = choices[0]
+    if not isinstance(choice, dict):
+        return False, "malformed_reply"
     if choice.get("finish_reason") == "length":
         return False, "truncated_reply"
-    message = choice.get("message") or {}
-    content = message.get("content")
-    if content is None:
+    message = choice.get("message")
+    if not isinstance(message, dict):
         return False, "malformed_reply"
-    if not str(content).strip():
+    content = message.get("content")
+    if not isinstance(content, str):
+        return False, "malformed_reply"
+    if not content.strip():
         return False, "empty_reply"
     return True, None
 
 
+def _payload(resp):
+    # Only called after classify_response said ok; still fail-safe.
+    data = resp.get("data") if isinstance(resp, dict) \
+        and isinstance(resp.get("data"), dict) \
+        and "choices" not in resp else resp
+    return data if isinstance(data, dict) else {}
+
+
 def _content_of(resp):
-    data = resp.get("data") if isinstance(resp.get("data"), dict) else resp
-    return data["choices"][0]["message"]["content"]
+    data = _payload(resp)
+    try:
+        content = data["choices"][0]["message"]["content"]
+    except (KeyError, IndexError, TypeError):
+        return ""
+    return content if isinstance(content, str) else ""
 
 
 def _usage_of(resp):
-    data = resp.get("data") if isinstance(resp.get("data"), dict) else resp
-    usage = data.get("usage") or {}
+    data = _payload(resp)
+    usage = data.get("usage")
+    if not isinstance(usage, dict):
+        return {}
     out = {}
-    if usage.get("prompt_tokens") is not None:
-        out["tokens_in"] = usage["prompt_tokens"]
-    if usage.get("completion_tokens") is not None:
-        out["tokens_out"] = usage["completion_tokens"]
-    if usage.get("cost") is not None:
-        out["points"] = usage["cost"]
+    for src, dst in (("prompt_tokens", "tokens_in"),
+                     ("completion_tokens", "tokens_out")):
+        v = usage.get(src)
+        if isinstance(v, int) and not isinstance(v, bool) and v >= 0:
+            out[dst] = v
+    cost = usage.get("cost")
+    if isinstance(cost, (int, float)) and not isinstance(cost, bool) \
+            and math.isfinite(cost) and cost >= 0:
+        out["points"] = cost
     return out
 
 
@@ -208,14 +230,18 @@ def _wait_seconds(resp, switch_number):
     """Retry-After honoured (capped); else exponential backoff."""
     retry_after = None
     if isinstance(resp, dict):
-        headers = resp.get("headers") or {}
+        headers = resp.get("headers")
+        if not isinstance(headers, dict):
+            headers = {}
         retry_after = resp.get("retry_after", headers.get("Retry-After",
                                                            headers.get("retry-after")))
-    if retry_after is not None:
+    if retry_after is not None and not isinstance(retry_after, bool):
         try:
-            return min(max(float(retry_after), 0.0), RETRY_AFTER_CAP_SECONDS)
+            wait = float(retry_after)
         except (TypeError, ValueError):
-            pass
+            wait = None
+        if wait is not None and math.isfinite(wait):
+            return min(max(wait, 0.0), RETRY_AFTER_CAP_SECONDS)
     return min(BACKOFF_BASE_SECONDS * (2 ** (switch_number - 1)),
                BACKOFF_CAP_SECONDS)
 
@@ -317,6 +343,12 @@ QUALITY_SAMPLING = {
 def sampling_decision(pairs, candidate_passes, preferred_passes,
                       candidate_critical_errors):
     """Deterministic downgrade decision from one sampling round."""
+    for v in (pairs, candidate_passes, preferred_passes,
+              candidate_critical_errors):
+        if isinstance(v, bool) or not isinstance(v, int) or v < 0:
+            return "insufficient_sample"
+    if candidate_passes > pairs or preferred_passes > pairs:
+        return "insufficient_sample"
     if pairs < 20:
         return "insufficient_sample"
     candidate_rate = candidate_passes / pairs

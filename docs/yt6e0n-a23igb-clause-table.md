@@ -20,3 +20,17 @@
 AMD: #yt6e0n Qwen4-35B-A3B 二读200采纳6条; #a23igb DeepSeek-V4.1-Flash 二读200采纳折入; Gemma-4-31B-IT 本轮未实调 (预审时503)。
 文件: drill/hub_restore_drill_verify.py, drill/test_drill_verify.py, drill/DRILL-RUNBOOK.md, cost/cost_calls.py, cost/model_routing.py, cost/test_cost_routing.py, cost/ROUTING-TABLE.md, cost/AMD-REVIEW.md (~/workspace/tmp/yt6e0n-a23igb-impl-1225/)
 下一步: 主人放行克隆树后落仓开PR, wuse exact-head核, muse验收; #yt6e0n 真演练另跑, #a23igb 一周对平攒数。
+
+## PR #438 FAIL B1-B6 根修对照 (wuse #aim0uk, review 6508824041)
+2026-12-25 ET。验证层根修, 不逐变体打补丁; 测试 71 OK (61+10), 独立探针复跑 B1-B6 全 fail-closed。真演练/真机 UNKNOWN。
+
+| 项 | 根修 |
+|---|---|
+| B1 aggregate 空过 | 恰好 9 个 REQUIRED_SECTIONS + 每节最小检查数 + 状态与检查推导一致, 缺/多/畸形/零检查/矛盾 FAIL |
+| B2 生产零新增 | post-baseline mutation {id,kind,source}: 旧行 update/delete 照常归因, insert id<=baseline fail-closed, drill 来源子串归一化, 陈旧时间戳 FAIL |
+| B3 对平未知 | NULL != 对平: 任一单位任一侧 NULL 阻断, 唯一出口显式 not_applicable_units 声明并记录, call_id 集合一致+无重复+日志非空 |
+| B4 manifest/抽样/secrets | 严格 int>=0 计数+核心表集精确, shared_files 路径归一化唯一, secrets 严格计数, 抽样字段恰为 SAMPLE_FIELDS, restored id 集与备份精确一致, 禁键 camel/snake/kebab 归一化 |
+| B5 价/GPU/attempt | 他模型价不适用, allocated 必须 gpu_job_id 且校验器不静默跳过, share 全 association 范围校验且仅 allocated 可带, attempt_index 严格 int |
+| B6 格式坏分类 | content 必须 str, message/choice 必须 dict, status 严格 int, data 解包限深, usage/retry-after 严格过滤, 永不崩 |
+
+AMD 二读本轮: Qwen4-35B-A3B 200 FAIL (探针折入: 路径归一化/粘连 drill/陈旧事件/bool id), DeepSeek-V4.1-Flash 200 FAIL (探针多已覆盖并钉测试: x-api-key/api.key/identical dup/UNKNOWN check), Gemma-4-31B-IT 200 PASS。
