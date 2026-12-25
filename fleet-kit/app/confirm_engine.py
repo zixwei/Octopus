@@ -12,7 +12,7 @@ class ConfirmEngine:
         self.store_path = store_path
         self.assignees = set(registered_assignees)
         self.envelopes = set(registered_envelopes)
-        self.r01_check = r01_check or (lambda req: True)  # R-01: hard gate, no bypass switch
+        self.r01_check = r01_check  # R-01 fail-closed: missing hook rejects confirm, no bypass
         self._lock = threading.Lock()
         self._reqs = {}
         if store_path and os.path.exists(store_path):
@@ -37,7 +37,8 @@ class ConfirmEngine:
                    "decided_at": None, "decided_by": None, "decision_source": None,
                    "reason": None, "version": 0}
             bad_envelope = (not isinstance(envelope, dict)
-                            or any(not envelope.get(k) for k in ENVELOPE_FIELDS)
+                            or any(not isinstance(envelope.get(k), str)
+                                   or not envelope.get(k).strip() for k in ENVELOPE_FIELDS)
                             or envelope.get("envelope_id") not in self.envelopes)
             if bad_envelope or assignee not in self.assignees:
                 req.update(state="rejected", decided_at=now, decision_source="default_deny",
@@ -65,8 +66,14 @@ class ConfirmEngine:
                 return self._terminal(req, "timeout_rejected", "system", "timeout", now)
             if actor != req["assignee"]:
                 return dict(req, error="NOT_ASSIGNEE")  # incl. old assignee after reassign
-            if not self.r01_check(req):
-                return self._terminal(req, "rejected", actor, "r01", now, reason="R01")
+            if decision == "confirm":
+                # B2 fail-closed: no hook / hook exception / non-True = reject.
+                try:
+                    r01_ok = callable(self.r01_check) and self.r01_check(req) is True
+                except Exception:
+                    r01_ok = False
+                if not r01_ok:
+                    return self._terminal(req, "rejected", actor, "r01", now, reason="R01")
             state = "confirmed" if decision == "confirm" else "rejected"
             return self._terminal(req, state, actor, decision, now)
 
@@ -81,13 +88,19 @@ class ConfirmEngine:
                     self._terminal(req, "timeout_rejected", "system", "timeout", now)
                     events.append({"kind": "timeout_rejected", "req_id": req["req_id"], "at": now})
                     continue
-                slot = int((now - req["created_at"]) // REMIND_EVERY)
-                if slot >= 1 and slot not in req["reminded_slots"]:
-                    req["reminded_slots"].append(slot)
+                # B4: late tick backfills every due slot 1..5 once, in order
+                # (no coalesce), idempotent via persisted reminded_slots.
+                due = min(5, int((now - req["created_at"]) // REMIND_EVERY))
+                changed = False
+                for slot in range(1, due + 1):
+                    if slot not in req["reminded_slots"]:
+                        req["reminded_slots"].append(slot)
+                        changed = True
+                        events.append({"kind": "remind", "req_id": req["req_id"],
+                                       "assignee": req["assignee"], "slot": slot, "at": now})
+                if changed:
                     req["version"] += 1
                     self._save()
-                    events.append({"kind": "remind", "req_id": req["req_id"],
-                                   "assignee": req["assignee"], "slot": slot, "at": now})
         return events
 
     def reassign(self, req_id, new_assignee, now, reason="absent"):
@@ -96,6 +109,8 @@ class ConfirmEngine:
             req = self._reqs.get(req_id)
             if req is None or req["state"] != "pending":
                 return req
+            if now >= req["deadline"]:  # B4: reassign past deadline = timeout terminal
+                return self._terminal(req, "timeout_rejected", "system", "timeout", now)
             if new_assignee not in self.assignees:
                 return dict(req, error="UNREGISTERED_ASSIGNEE")
             req["reassign_history"].append(
