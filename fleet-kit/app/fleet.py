@@ -415,7 +415,7 @@ def deliver(tenant_id, auth, attempt_id, output_ref, head=""):
             db.create_delivery_in_txn(
                 conn, tenant_id=tenant_id, task_id=task_id,
                 recipient_agent_id=recipient, kind="fleet_review",
-                ref_id=attempt_id, sender_agent_id=role)
+                ref_id=attempt_id, sender_agent_id=actor)
     return mutate(tenant_id, lambda b: b.deliver(attempt_id, role, output_ref, head=head),
                   acting_agent_id=auth.get("agent_id"), after_extra=after)
 
@@ -439,7 +439,7 @@ def review(tenant_id, auth, task_id, accept, note="", head=None, instruction_ver
                 conn, tenant_id=tenant_id, task_id=task_id,
                 recipient_agent_id=executor, kind="fleet_review_result",
                 ref_id=f"{task_id}:{'accepted' if accept else 'rework'}:{now_iso()}",
-                sender_agent_id=role)
+                sender_agent_id=actor)
     return mutate(tenant_id, lambda b: b.review(task_id, role, accept, note,
                                                 head=head,
                                                 instruction_version=instruction_version,
