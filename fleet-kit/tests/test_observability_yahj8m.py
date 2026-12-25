@@ -264,12 +264,33 @@ def test_sanitize_lowercase_compound_and_nested_matrix():
             "APIKEY=%s" % secret, "x-api-key=%s" % secret,
             "apikeyid=%s" % secret, "accesskey=%s" % secret,
             "sshkey=%s" % secret,
-            "secrets=%s" % secret, "tokens=%s" % secret):
+            "secrets=%s" % secret, "tokens=%s" % secret,
+            # B2(c) (i) quoted inner key consumed as outer value:
+            # sensitive-first quoted-pair scan, not value rescan
+            'msg="token":"%s"' % secret,
+            'note="apikey":"%s"' % secret,
+            "msg=%22token%22%3A%22" + secret + "%22",
+            "msg='token':'%s'" % secret,
+            'msg="token" : "%s"' % secret,
+            'msg="token"=%s' % secret,
+            'msg="a":"token":"%s"' % secret,
+            'msg=msg="token":"%s"' % secret,
+            'token="design":"%s"' % secret,
+            # B2(c) (ii) percent-encoded query delimiters decode
+            # in the unescape layer before the KV scan
+            "redirect=/cb?next=/x%3Ftoken%3D" + secret,
+            "url=/x%3Ftoken=" + secret,
+            "url=/x%3ftoken=" + secret,
+            "url=/x%26token=" + secret,
+            "url=/x%23token=" + secret):
         assert secret not in m.sanitize_log_text(text), text
     for text in (
             "design=abc123", "author=abc123", "keyboard=abc123",
             "signal=abc123", "tokenizer=abc123",
             "secretary=abc123", "monkey=abc123",
             "url=https://h/p?page=2", "a=1&b=2",
-            "note=design=abc123"):
+            "note=design=abc123",
+            'msg="design":"abc123"',
+            'note="author":"abc123"',
+            'msg="tokenizer":"abc123"'):
         assert m.sanitize_log_text(text) == text, text

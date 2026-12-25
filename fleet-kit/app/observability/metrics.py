@@ -440,7 +440,25 @@ _KV_RE = re.compile(
     r"(?<![A-Za-z0-9_.-])"
     r"([\"']?[A-Za-z_][A-Za-z0-9_.-]*[\"']?)"
     r"(\s*[:=]\s*)"
-    r"(\{[^{}]*\}|\[[^\[\]]*\]|\"[^\"]*\"|'[^']*'|[^\s,;}\]]+)")
+    # B2(c): a quoted value followed by :/= quoted pairs is one
+    # chained value, never a value plus an unscanned remainder
+    # (msg="token":"<v>", token="design":"<v>"). The rescan in
+    # _redact_kv judges each chained key; non-sensitive chains
+    # reconstruct verbatim.
+    r"(\{[^{}]*\}|\[[^\[\]]*\]"
+    r"|\"[^\"]*\"(?:\s*[:=]\s*(?:\"[^\"]*\"|'[^']*'))*"
+    r"|'[^']*'(?:\s*[:=]\s*(?:\"[^\"]*\"|'[^']*'))*"
+    r"|[^\s,;}\]]+)")
+# B2(c) sensitive-first quoted-pair scan: a quoted sensitive key
+# pair is judged before any generic outer match can consume the
+# quoted key as its value (msg="token":"<v>"). Non-sensitive
+# quoted pairs advance one character so a sensitive pair nested
+# inside/after them is still found (msg="a":"token":"<v>").
+_QUOTED_KV_RE = re.compile(
+    r"([\"'])([^\"'\r\n]{1,80}?)\1"
+    r"(\s*[:=]\s*)"
+    r"(\{[^{}]*\}|\[[^\[\]]*\]|\"[^\"]*\"|'[^']*'"
+    r"|[^\s,;}\]]+)")
 
 
 def _key_parts(key):
@@ -502,9 +520,42 @@ _LONG_OPAQUE_RE = re.compile(
     r"\b(?=[A-Za-z0-9._~+/=-]{32,}\b)"
     r"(?=[A-Za-z0-9._~+/=-]*[A-Za-z])"
     r"(?=[A-Za-z0-9._~+/=-]*[0-9])[A-Za-z0-9._~+/=-]{32,}\b")
+def _redact_quoted_pairs(text):
+    out = []
+    pos = 0
+    while True:
+        match = _QUOTED_KV_RE.search(text, pos)
+        if match is None:
+            out.append(text[pos:])
+            return "".join(out)
+        if _is_sensitive_key(match.group(2)):
+            out.append(text[pos:match.start()])
+            out.append(match.group(1) + match.group(2)
+                       + match.group(1) + match.group(3)
+                       + "[redacted]")
+            pos = match.end()
+        else:
+            # Advance one character, not past the pair: the
+            # quoted key/value may contain or precede a nested
+            # sensitive pair that a whole-pair skip would hide.
+            out.append(text[pos:match.start() + 1])
+            pos = match.start() + 1
+
+
 _ZERO_WIDTH_RE = re.compile(r"[\u200b-\u200f\ufeff]")
 _UNICODE_ESCAPE_RE = re.compile(r"\\u([0-9a-fA-F]{4})")
 _HEX_ESCAPE_RE = re.compile(r"\\x([0-9a-fA-F]{2})")
+_PERCENT_RE = re.compile(r"%([0-9a-fA-F]{2})")
+
+
+def _percent_decode_printable(match):
+    code = int(match.group(1), 16)
+    # B2(c): percent-encoded structural delimiters decode in the
+    # same unescape layer as %22/%3A/%3D already did, so a query
+    # pair cannot stay glued to %3F/%26/%23/%2F and dodge the KV
+    # lookbehind. Printable ASCII only: control bytes (e.g. %0A)
+    # are never minted into the log line.
+    return chr(code) if 0x20 <= code <= 0x7E else match.group(0)
 
 
 def _unescape_layers(text):
@@ -515,13 +566,11 @@ def _unescape_layers(text):
             lambda m: chr(int(m.group(1), 16)), out)
         out = _HEX_ESCAPE_RE.sub(
             lambda m: chr(int(m.group(1), 16)), out)
+        out = _PERCENT_RE.sub(_percent_decode_printable, out)
         out = (out.replace('\\"', '"').replace("\\'", "'")
                .replace("\\/", "/")
                .replace("&quot;", '"').replace("&#34;", '"')
-               .replace("&#x22;", '"').replace("&apos;", "'")
-               .replace("%22", '"').replace("%27", "'")
-               .replace("%3A", ":").replace("%3a", ":")
-               .replace("%3D", "=").replace("%3d", "="))
+               .replace("&#x22;", '"').replace("&apos;", "'"))
         if out == before:
             break
     return out
@@ -534,6 +583,7 @@ def sanitize_log_text(text):
     out = _PEM_RE.sub("[redacted]", out)
     out = _HEADER_RE.sub(
         lambda m: m.group(1) + m.group(2) + "[redacted]", out)
+    out = _redact_quoted_pairs(out)
     out = _KV_RE.sub(_redact_kv, out)
     out = _BARE_SCHEME_RE.sub(lambda m: m.group(1) + " [redacted]", out)
     out = _URL_USERINFO_RE.sub(r"\1[redacted]@", out)
