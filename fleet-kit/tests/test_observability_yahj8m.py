@@ -282,7 +282,34 @@ def test_sanitize_lowercase_compound_and_nested_matrix():
             "url=/x%3Ftoken=" + secret,
             "url=/x%3ftoken=" + secret,
             "url=/x%26token=" + secret,
-            "url=/x%23token=" + secret):
+            "url=/x%23token=" + secret,
+            # B2(d) chained quoted value remainder: the whole
+            # chain is the sensitive value, never a tail
+            'msg="token":"a":"%s"' % secret,
+            'msg="token":"a":"b":"%s"' % secret,
+            "msg='token':'a':'%s'" % secret,
+            'msg="apikey":"x":"%s"' % secret,
+            'msg="token"="a"="%s"' % secret,
+            'msg="token" : "a" : "%s"' % secret,
+            "msg=%22token%22%3A%22a%22%3A%22" + secret + "%22",
+            # B2(d) siblings: mixed quotes/separators, nested
+            # sensitive in chain, object/array/unquoted and
+            # whitespace-quoted remainders, generic KV chain
+            "msg=\"token\":'a':\"%s\"" % secret,
+            'msg="token":"a"="%s"' % secret,
+            'msg="a":"token":"x":"%s"' % secret,
+            'msg="token":{"x":1}:"%s"' % secret,
+            'msg="token":[1,2]:"%s"' % secret,
+            'msg="token":"a":%s' % secret,
+            'msg="token":"a" "%s"' % secret,
+            'msg="token"::"%s"' % secret,
+            'token="a":"%s"' % secret,
+            'token="a":%s' % secret,
+            'token={"x":1}:"%s"' % secret,
+            'token=[1,2]:"%s"' % secret,
+            'token="a" "%s"' % secret,
+            # rescan depth cap fails closed, never verbatim
+            "msg=" * 12 + "token=" + secret):
         assert secret not in m.sanitize_log_text(text), text
     for text in (
             "design=abc123", "author=abc123", "keyboard=abc123",
@@ -292,5 +319,12 @@ def test_sanitize_lowercase_compound_and_nested_matrix():
             "note=design=abc123",
             'msg="design":"abc123"',
             'note="author":"abc123"',
-            'msg="tokenizer":"abc123"'):
+            'msg="tokenizer":"abc123"',
+            # B2(d) baselines: non-sensitive chains and
+            # comma-separated pairs stay verbatim
+            'msg="design":"a":"abc123"',
+            'msg="author" : "a" : "abc123"',
+            '{"design": "abc123", "author": "abc123"}',
+            'note="hello" "world"',
+            'design="a":"abc123"'):
         assert m.sanitize_log_text(text) == text, text

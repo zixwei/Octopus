@@ -445,10 +445,20 @@ _KV_RE = re.compile(
     # (msg="token":"<v>", token="design":"<v>"). The rescan in
     # _redact_kv judges each chained key; non-sensitive chains
     # reconstruct verbatim.
-    r"(\{[^{}]*\}|\[[^\[\]]*\]"
-    r"|\"[^\"]*\"(?:\s*[:=]\s*(?:\"[^\"]*\"|'[^']*'))*"
-    r"|'[^']*'(?:\s*[:=]\s*(?:\"[^\"]*\"|'[^']*'))*"
-    r"|[^\s,;}\]]+)")
+    r"((?:\{[^{}]*\}|\[[^\[\]]*\]|\"[^\"]*\"|'[^']*'"
+    r"|[^\s,;}\]]+)"
+    # B2(d): the chained remainder after any first value form
+    # is part of the same value, whatever atom follows each
+    # separator (quoted/object/array/unquoted, repeated
+    # separators, whitespace-quoted remainder). The chain
+    # stops at comma/semicolon, so normal JSON/query pairs
+    # are never swallowed; every iteration consumes a
+    # separator or a quoted atom, never empty.
+    r"(?:(?:\s*[:=])+\s*"
+    r"(?:\{[^{}]*\}|\[[^\[\]]*\]|\"[^\"]*\"|'[^']*'"
+    r"|[^\s,;}\]]+)"
+    r"|\s+(?:\"[^\"]*\"|'[^']*')"
+    r"|\s*[}\]]+(?=(?:\s*[:=])+\s*\S))*)")
 # B2(c) sensitive-first quoted-pair scan: a quoted sensitive key
 # pair is judged before any generic outer match can consume the
 # quoted key as its value (msg="token":"<v>"). Non-sensitive
@@ -459,6 +469,22 @@ _QUOTED_KV_RE = re.compile(
     r"(\s*[:=]\s*)"
     r"(\{[^{}]*\}|\[[^\[\]]*\]|\"[^\"]*\"|'[^']*'"
     r"|[^\s,;}\]]+)")
+# B2(d): chained remainder after a sensitive quoted pair
+# (msg="token":"a":"<v>"): redacting only the first quoted
+# value left the remainder unscanned. The sensitive branch
+# consumes the whole chain -- repeated :/= separators plus
+# quoted/object/array/unquoted atoms, whitespace-quoted
+# atoms, and stray closers of a nested object/array value
+# when a separator chain follows them. Consumption happens
+# only on the sensitive branch, so non-sensitive chains keep
+# the advance-one scan (no quadratic rescan of a long chain)
+# and comma/semicolon-separated pairs are never swallowed.
+_CHAIN_RE = re.compile(
+    r"(?:(?:\s*[:=])+\s*"
+    r"(?:\{[^{}]*\}|\[[^\[\]]*\]|\"[^\"]*\"|'[^']*'"
+    r"|[^\s,;}\]]+)"
+    r"|\s+(?:\"[^\"]*\"|'[^']*')"
+    r"|\s*[}\]]+(?=(?:\s*[:=])+\s*\S))")
 
 
 def _key_parts(key):
@@ -500,7 +526,9 @@ def _redact_kv(match, _depth=0):
     # {"msg": "token=..."}). Rescan the value with bounded
     # recursion; each level scans a strictly shorter string.
     if _depth >= 8:
-        return match.group(0)
+        # Fail closed at the rescan cap: an unscanned deep
+        # remainder is redacted, never returned verbatim.
+        return match.group(1) + match.group(2) + "[redacted]"
     value = match.group(3)
     rescanned = _KV_RE.sub(
         lambda inner: _redact_kv(inner, _depth + 1), value)
@@ -533,7 +561,15 @@ def _redact_quoted_pairs(text):
             out.append(match.group(1) + match.group(2)
                        + match.group(1) + match.group(3)
                        + "[redacted]")
+            # B2(d): consume the chained remainder whole;
+            # it is part of the sensitive value, never an
+            # unscanned tail.
             pos = match.end()
+            while True:
+                chain = _CHAIN_RE.match(text, pos)
+                if chain is None or chain.end() == pos:
+                    break
+                pos = chain.end()
         else:
             # Advance one character, not past the pair: the
             # quoted key/value may contain or precede a nested
