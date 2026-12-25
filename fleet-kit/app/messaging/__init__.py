@@ -265,7 +265,10 @@ def build_envelope(
         "trace_id": trace_id or str(uuid.uuid4()),
         "signature": None,
         # Realtime step 2: wake level urgent/normal/notice (default normal).
-        "level": level or "normal",
+        # Stock degradation: unknown/surrogate-degraded level
+        # normalizes to normal, never breaks the send.
+        "level": level if level in ("urgent", "normal", "notice")
+        else "normal",
         "payload": payload,
     }
     # #w7fptq E2: single exit validation (hand-written, no new dep).

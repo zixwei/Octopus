@@ -97,8 +97,10 @@
     },
     "event_type": {
       "type": "string",
-      "pattern": "^[a-z][a-z0-9_.\\-]{0,63}$",
-      "description": "Known types in event-type-registry.json; unknown well-formed types counted, malformed rejected"
+      "minLength": 1,
+      "maxLength": 128,
+      "pattern": "^(?=.*\\S)[^\\u0000-\\u001f\\u007f]+$",
+      "description": "Stock client string; known types in registry, unknown counted"
     },
     "created_at": {
       "type": "string",

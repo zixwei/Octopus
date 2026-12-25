@@ -36,7 +36,7 @@ def test_large_payload_soft_cap_non_breaking():
 def test_golden_invalid_vectors():
     for kw, field in [
             (dict(signature="x"), "signature"),
-            (dict(event_type="Bad Type!"), "event_type"),
+            (dict(event_type="bad\ntype"), "event_type"),
             (dict(payload={"api_key": "k"}), "payload"),
             (dict(level="loud"), "level"),
             (dict(level=["normal"]), "level"),
@@ -56,9 +56,9 @@ def test_golden_invalid_vectors():
 
 def test_unknown_event_type_counted_not_rejected():
     # B6 root cause: stock client/group types must not break.
-    env = _env(event_type="note")
+    env = _env(event_type="a:b")  # stock delimiter form
     e.validate_envelope(env)
-    assert e.counters_snapshot()["unknown_event_type"].get("note", 0) >= 1
+    assert e.counters_snapshot()["unknown_event_type"].get("a:b", 0) >= 1
 
 
 def test_secret_scan_normalized_full_depth_list():

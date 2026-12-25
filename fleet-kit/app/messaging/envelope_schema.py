@@ -82,8 +82,12 @@ UUID_PATTERN = (r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-"
                 r"[0-9a-f]{4}-[0-9a-f]{12}$")
 CREATED_AT_PATTERN = (r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}"
                       r"(\.\d+)?(Z|[+-]\d{2}:\d{2})$")
-EVENT_TYPE_PATTERN = r"^[a-z][a-z0-9_.\-]{0,63}$"
+# Stock contract: event_type is a nonempty client string (colon
+# delimiters and surrogate-degraded forms included); known types
+# are registered, unknown counted, only blank/control/overlong
+# rejected.
 STRING_PATTERN = r"^(?=.*\S)[^\u0000-\u001f\u007f]+$"
+EVENT_TYPE_PATTERN = STRING_PATTERN
 _UUID_RE = re.compile(UUID_PATTERN)
 _EVENT_RE = re.compile(EVENT_TYPE_PATTERN)
 _CREATED_RE = re.compile(CREATED_AT_PATTERN)
@@ -267,7 +271,7 @@ def validate_envelope(env, *, write=True):
                   "recipient_agent_id", "correlation_id",
                   "trace_id", "protocol", "protocol_version"):
         _nonempty(env[field], field)
-    event_type = _nonempty(env["event_type"], "event_type", 64)
+    event_type = _nonempty(env["event_type"], "event_type", 128)
     if not _EVENT_RE.match(event_type):
         raise EnvelopeError("event_type", "malformed event_type")
     if event_type not in EVENT_TYPES:
