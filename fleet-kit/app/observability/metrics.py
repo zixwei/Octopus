@@ -426,12 +426,15 @@ _SENSITIVE_PARTS = frozenset({
     "token", "secret", "password", "passwd", "pwd", "credential",
     "credentials", "session", "csrf", "xsrf", "totp", "hmac",
     "nonce", "signature", "assertion", "jwt", "bearer",
+    "tokens", "secrets", "passwords", "cookies",
     "authorization", "cookie",
 })
 _SENSITIVE_COMPOUNDS = frozenset({
     "apikey", "accesskey", "privatekey", "secretkey",
     "signingkey", "encryptionkey", "clientsecret", "accesstoken",
-    "refreshtoken", "sessiontoken", "sessionid",
+    "refreshtoken", "sessiontoken", "sessionid", "sshkey",
+    "masterkey", "bearertoken", "tokenvalue", "secretvalue",
+    "passwordhash", "authorizationheader",
 })
 _KV_RE = re.compile(
     r"(?<![A-Za-z0-9_.-])"
@@ -451,16 +454,39 @@ def _is_sensitive_key(key):
     parts = _key_parts(key.strip("\"'"))
     if any(part in _SENSITIVE_PARTS for part in parts):
         return True
+    # B2(a) root fix at the normalization layer: the joined key
+    # itself is a candidate, so a single lowercase concatenated
+    # part (apikey=, accesstoken=) hits the compound set exactly
+    # like its camel/underscore spellings. Explicit compounds
+    # also match as a substring of the joined key (apikeyid,
+    # useraccesstoken); stems never substring-match, so the
+    # baselines tokenizer/secretary/monkey/keyboard stay verbatim.
+    joined = "".join(parts)
+    if joined in _SENSITIVE_COMPOUNDS:
+        return True
     joins = {"".join(parts[i:j])
              for i in range(len(parts))
-             for j in range(i + 2, len(parts) + 1)}
-    return bool(joins & _SENSITIVE_COMPOUNDS)
+             for j in range(i + 1, len(parts) + 1)}
+    if joins & _SENSITIVE_COMPOUNDS:
+        return True
+    return any(compound in joined
+               for compound in _SENSITIVE_COMPOUNDS)
 
 
-def _redact_kv(match):
+def _redact_kv(match, _depth=0):
     if _is_sensitive_key(match.group(1)):
         return match.group(1) + match.group(2) + "[redacted]"
-    return match.group(0)
+    # B2(b) root fix, one pipeline: a non-sensitive outer pair
+    # must not swallow a nested sensitive pair in its value
+    # (msg=token=..., url=...?token=..., a=1&token=...,
+    # {"msg": "token=..."}). Rescan the value with bounded
+    # recursion; each level scans a strictly shorter string.
+    if _depth >= 8:
+        return match.group(0)
+    value = match.group(3)
+    rescanned = _KV_RE.sub(
+        lambda inner: _redact_kv(inner, _depth + 1), value)
+    return match.group(1) + match.group(2) + rescanned
 
 
 _BARE_SCHEME_RE = re.compile(

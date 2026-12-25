@@ -222,3 +222,54 @@ def test_alert_sender_no_channel_is_failure(monkeypatch):
     assert main._alert_sender("audit_chain", "p0", "x") is False
     monkeypatch.delenv("AI_FLEET_FLEET_LEAD_AGENT")
     assert main._alert_sender("audit_chain", "p0", "x") is False
+
+
+def test_sanitize_lowercase_compound_and_nested_matrix():
+    # B2 round 3: (a) single lowercase concatenated compounds
+    # hit the compound set via the joined key; (b) a
+    # non-sensitive outer pair rescans its value so nested /
+    # query sensitive pairs cannot hide inside it. Full matrix:
+    # camel + lowercase concatenated + nested/query + prior
+    # forms; baselines stay verbatim.
+    secret = "abc123secretvalue"
+    for text in (
+            # (a) lowercase concatenated compounds (wuse 8)
+            "apikey=%s" % secret, "privatekey=%s" % secret,
+            "accesstoken=%s" % secret, "refreshtoken=%s" % secret,
+            "clientsecret=%s" % secret, "sessionid=%s" % secret,
+            "secretkey=%s" % secret, "signingkey=%s" % secret,
+            '{"apikey": "%s"}' % secret,
+            '{"sessionid": "%s"}' % secret,
+            # camel compounds (prior round, regression pin)
+            '{"myToken": "%s"}' % secret,
+            '{"authToken": "%s"}' % secret,
+            '{"tokenValue": "%s"}' % secret,
+            '{"csrfToken": "%s"}' % secret,
+            '{"sessionId": "%s"}' % secret,
+            # (b) nested / query pairs (wuse 5)
+            "msg=token=%s" % secret,
+            '{"msg": "token=%s"}' % secret,
+            "url=https://h/p?token=%s" % secret,
+            "a=1&token=%s" % secret,
+            "redirect=/cb?sessionid=%s" % secret,
+            # hold-out siblings: deeper nesting, fragment,
+            # quoted nesting, compound with affixes, other
+            # compounds, multi-param query
+            "msg=msg=token=%s" % secret,
+            "redirect=/cb#token=%s" % secret,
+            'msg="x token=%s y"' % secret,
+            "note=apikey=%s" % secret,
+            "url=https://h/p?a=1&sessionid=%s&b=2" % secret,
+            '{"outer": {"msg": "token=%s"}}' % secret,
+            "APIKEY=%s" % secret, "x-api-key=%s" % secret,
+            "apikeyid=%s" % secret, "accesskey=%s" % secret,
+            "sshkey=%s" % secret,
+            "secrets=%s" % secret, "tokens=%s" % secret):
+        assert secret not in m.sanitize_log_text(text), text
+    for text in (
+            "design=abc123", "author=abc123", "keyboard=abc123",
+            "signal=abc123", "tokenizer=abc123",
+            "secretary=abc123", "monkey=abc123",
+            "url=https://h/p?page=2", "a=1&b=2",
+            "note=design=abc123"):
+        assert m.sanitize_log_text(text) == text, text
