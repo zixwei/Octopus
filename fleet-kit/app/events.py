@@ -40,6 +40,20 @@ def unknown_version_skipped_count() -> int:
     return _unknown_version_skipped
 
 
+def _count_message_envelope(envelope) -> bool:
+    """#w7fptq B4: message-shaped envelopes go through read_envelope
+    (dead-letter counted + skipped); outbox new-format payloads are
+    a different shape and pass through existing version logic."""
+    if not isinstance(envelope, dict):
+        return False
+    if not ("message_id" in envelope and "payload" in envelope
+            and "event_type" in envelope):
+        return False
+    from app.messaging.envelope_schema import read_envelope
+    _env, status = read_envelope(envelope)
+    return status == "dead_letter"
+
+
 def _skip_unknown_version(envelope, tenant_seq) -> bool:
     global _unknown_version_skipped
     if outbox.envelope_version_known(envelope):
@@ -190,6 +204,9 @@ async def forwarder_loop():
                 envelope = clean_surrogates_deep(loads_stored_json(
                     row["envelope_json"],
                     {"_unparseable_envelope": True}))
+                if _count_message_envelope(envelope):
+                    last_seen_seq = row["seq"]
+                    continue
                 if _skip_unknown_version(envelope, row["tenant_seq"]):
                     last_seen_seq = row["seq"]
                     continue

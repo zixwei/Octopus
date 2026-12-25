@@ -243,7 +243,8 @@ def build_envelope(
         tenant_id, sender_agent_id, task_id, event_type,
         client_idempotency_key or message_id,
     )
-    return {
+    envelope = {
+        "schema_version": 1,
         "message_id": message_id,
         "event_id": event_id,
         "task_id": task_id,
@@ -264,6 +265,12 @@ def build_envelope(
         "trace_id": trace_id or str(uuid.uuid4()),
         "signature": None,
         # Realtime step 2: wake level urgent/normal/notice (default normal).
-        "level": level or "normal",
+        # Stock degradation: unknown/surrogate-degraded level
+        # normalizes to normal, never breaks the send.
+        "level": level if level in ("urgent", "normal", "notice")
+        else "normal",
         "payload": payload,
     }
+    # #w7fptq E2: single exit validation (hand-written, no new dep).
+    from app.messaging.envelope_schema import validate_envelope
+    return validate_envelope(envelope)

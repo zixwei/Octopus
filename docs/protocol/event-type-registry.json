@@ -1,0 +1,253 @@
+{
+  "schema": "message-envelope",
+  "schema_version": 1,
+  "note": "Independent version axis; stock without schema_version=v0 read-only. Known event inventory; unknown well-formed event_type counted (unknown_event_type), malformed rejected. New system event types register here before use.",
+  "event_types": [
+    {
+      "event_type": "ack",
+      "payload_version": 1,
+      "legacy": true,
+      "subject_id": "task"
+    },
+    {
+      "event_type": "agent.reordered",
+      "payload_version": 1,
+      "legacy": false,
+      "subject_id": "task"
+    },
+    {
+      "event_type": "agent.status.changed",
+      "payload_version": 1,
+      "legacy": false,
+      "subject_id": "task"
+    },
+    {
+      "event_type": "agent.updated",
+      "payload_version": 1,
+      "legacy": false,
+      "subject_id": "task"
+    },
+    {
+      "event_type": "approval.decided",
+      "payload_version": 1,
+      "legacy": false,
+      "subject_id": "task"
+    },
+    {
+      "event_type": "approval.requested",
+      "payload_version": 1,
+      "legacy": false,
+      "subject_id": "task"
+    },
+    {
+      "event_type": "artifact.completed",
+      "payload_version": 1,
+      "legacy": false,
+      "subject_id": "task"
+    },
+    {
+      "event_type": "budget.limit.changed",
+      "payload_version": 1,
+      "legacy": false,
+      "subject_id": "task"
+    },
+    {
+      "event_type": "connector.registered",
+      "payload_version": 1,
+      "legacy": false,
+      "subject_id": "task"
+    },
+    {
+      "event_type": "connector.status.changed",
+      "payload_version": 1,
+      "legacy": false,
+      "subject_id": "task"
+    },
+    {
+      "event_type": "delivery.retry",
+      "payload_version": 1,
+      "legacy": false,
+      "subject_id": "task"
+    },
+    {
+      "event_type": "delivery_escalated",
+      "payload_version": 1,
+      "legacy": true,
+      "subject_id": "task"
+    },
+    {
+      "event_type": "delivery_replied",
+      "payload_version": 1,
+      "legacy": true,
+      "subject_id": "task"
+    },
+    {
+      "event_type": "delivery_reply_corrected",
+      "payload_version": 1,
+      "legacy": true,
+      "subject_id": "task"
+    },
+    {
+      "event_type": "delivery_retry",
+      "payload_version": 1,
+      "legacy": true,
+      "subject_id": "task"
+    },
+    {
+      "event_type": "delivery_undelivered",
+      "payload_version": 1,
+      "legacy": true,
+      "subject_id": "task"
+    },
+    {
+      "event_type": "dispatched",
+      "payload_version": 1,
+      "legacy": true,
+      "subject_id": "task"
+    },
+    {
+      "event_type": "fleet.decision_needed",
+      "payload_version": 1,
+      "legacy": false,
+      "subject_id": "task"
+    },
+    {
+      "event_type": "fleet.wake",
+      "payload_version": 1,
+      "legacy": false,
+      "subject_id": "task"
+    },
+    {
+      "event_type": "github_event",
+      "payload_version": 1,
+      "legacy": true,
+      "subject_id": "task"
+    },
+    {
+      "event_type": "group.collab.created",
+      "payload_version": 1,
+      "legacy": false,
+      "subject_id": "task"
+    },
+    {
+      "event_type": "group.context.updated",
+      "payload_version": 1,
+      "legacy": false,
+      "subject_id": "task"
+    },
+    {
+      "event_type": "group.created",
+      "payload_version": 1,
+      "legacy": false,
+      "subject_id": "task"
+    },
+    {
+      "event_type": "group.member.added",
+      "payload_version": 1,
+      "legacy": false,
+      "subject_id": "task"
+    },
+    {
+      "event_type": "group.member.removed",
+      "payload_version": 1,
+      "legacy": false,
+      "subject_id": "task"
+    },
+    {
+      "event_type": "group.message",
+      "payload_version": 1,
+      "legacy": false,
+      "subject_id": "task"
+    },
+    {
+      "event_type": "message",
+      "payload_version": 1,
+      "legacy": true,
+      "subject_id": "task"
+    },
+    {
+      "event_type": "project.reordered",
+      "payload_version": 1,
+      "legacy": false,
+      "subject_id": "task"
+    },
+    {
+      "event_type": "reply",
+      "payload_version": 1,
+      "legacy": true,
+      "subject_id": "task"
+    },
+    {
+      "event_type": "returned",
+      "payload_version": 1,
+      "legacy": true,
+      "subject_id": "task"
+    },
+    {
+      "event_type": "stream.backpressure_disconnect",
+      "payload_version": 1,
+      "legacy": false,
+      "subject_id": "task"
+    },
+    {
+      "event_type": "system.notice",
+      "payload_version": 1,
+      "legacy": false,
+      "subject_id": "task"
+    },
+    {
+      "event_type": "task.a2a_push_received",
+      "payload_version": 1,
+      "legacy": false,
+      "subject_id": "task"
+    },
+    {
+      "event_type": "task.body",
+      "payload_version": 1,
+      "legacy": false,
+      "subject_id": "task"
+    },
+    {
+      "event_type": "task.created",
+      "payload_version": 1,
+      "legacy": false,
+      "subject_id": "task"
+    },
+    {
+      "event_type": "task.message",
+      "payload_version": 1,
+      "legacy": false,
+      "subject_id": "task"
+    },
+    {
+      "event_type": "task.relayed",
+      "payload_version": 1,
+      "legacy": false,
+      "subject_id": "task"
+    },
+    {
+      "event_type": "task.status.changed",
+      "payload_version": 1,
+      "legacy": false,
+      "subject_id": "task"
+    },
+    {
+      "event_type": "task.webhook_received",
+      "payload_version": 1,
+      "legacy": false,
+      "subject_id": "task"
+    },
+    {
+      "event_type": "task_handoff_saved",
+      "payload_version": 1,
+      "legacy": true,
+      "subject_id": "task"
+    },
+    {
+      "event_type": "wake_downgraded",
+      "payload_version": 1,
+      "legacy": true,
+      "subject_id": "task"
+    }
+  ]
+}

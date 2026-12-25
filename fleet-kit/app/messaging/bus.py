@@ -8,12 +8,31 @@ effects from duplicate messages) is enforced.
 """
 from app import storage as db
 from app.messaging import build_envelope
+from app.messaging.envelope_schema import (
+    EnvelopeError, check_tenant_sender_binding, read_envelope)
 
 
 class MessageBus:
-    def publish(self, envelope: dict, direct_guard_agent_id=None) -> dict:
+    def publish(self, envelope: dict, direct_guard_agent_id=None,
+                credential_tenant_id=None, credential_agent_id=None,
+                allow_tenant_sender=False) -> dict:
         """Store a message. Returns {"stored": bool, "message": dict}.
-        stored=False means this exact delivery was already seen."""
+        stored=False means this exact delivery was already seen.
+
+        #w7fptq B4 wiring: read gate on every publish (dead-letter
+        envelopes rejected + counted, stock v0 republish ok) and,
+        when a credential principal is supplied, fail-closed
+        tenant/sender binding against it."""
+        _env, _status = read_envelope(envelope)
+        if _status == "dead_letter":
+            raise EnvelopeError("envelope", "dead-letter envelope rejected")
+        if credential_tenant_id is not None \
+                or credential_agent_id is not None:
+            check_tenant_sender_binding(
+                envelope,
+                credential_tenant_id=credential_tenant_id,
+                credential_agent_id=credential_agent_id,
+                allow_tenant_sender=allow_tenant_sender)
         # #yrqyzz: insert_message now also writes the task.message outbox
         # row in the same `with connect()` block when stored=True (see
         # storage/__init__.py). publish()'s own contract/signature is
@@ -37,6 +56,9 @@ class MessageBus:
         correlation_id: str | None = None,
         level: str = "normal",
         direct_guard_agent_id=None,
+        credential_tenant_id=None,
+        credential_agent_id=None,
+        allow_tenant_sender=False,
     ) -> dict:
         envelope = build_envelope(
             tenant_id=tenant_id,
@@ -50,7 +72,11 @@ class MessageBus:
             correlation_id=correlation_id,
             level=level,
         )
-        return self.publish(envelope, direct_guard_agent_id=direct_guard_agent_id)
+        return self.publish(
+            envelope, direct_guard_agent_id=direct_guard_agent_id,
+            credential_tenant_id=credential_tenant_id,
+            credential_agent_id=credential_agent_id,
+            allow_tenant_sender=allow_tenant_sender)
 
     def republish(self, envelope: dict) -> dict:
         """Retry a delivery with the same envelope (same idempotency key)."""
