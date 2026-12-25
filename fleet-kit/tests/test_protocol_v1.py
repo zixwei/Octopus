@@ -1,7 +1,9 @@
-import json,pathlib,sys
-sys.path.insert(0,str(pathlib.Path(__file__).resolve().parents[1]/"fleet-kit"))
+# Lives in fleet-kit/tests/ so CI (fleet-kit.yml: pytest tests/ in fleet-kit/)
+# actually collects it; root tests/ only runs test_taskflow_step1 (zuse FAIL B1).
+import json,math,pathlib,sys
+sys.path.insert(0,str(pathlib.Path(__file__).resolve().parents[1]))
 from protocol import *
-ROOT=pathlib.Path(__file__).resolve().parents[1]
+ROOT=pathlib.Path(__file__).resolve().parents[2]
 def env(**kw):
     e={"version":"1.0.0","task_id":"t1","attempt":1,"holder":"wuse","lease_expires_at":"2026-12-25T00:00:00Z","state":"进行中","acceptance":["ok"],"idempotency_key":"k1"}
     e.update(kw); return e
@@ -10,6 +12,29 @@ def test_envelope():
     assert not validate_envelope(env(state="x"))[0]
     assert not validate_envelope({k:v for k,v in env().items() if k!="holder"})[0]
     assert correlation_id(env())=="t1#1"
+    # B3: validator must reject everything envelope.schema.json rejects
+    for bad in [env(version="1.x"),env(version="1.0"),env(version=1),env(version="2.0.0"),
+                env(task_id=1),env(task_id=""),env(attempt=True),env(attempt=0),env(attempt=1.5),
+                env(holder=""),env(holder=1),env(lease_expires_at=""),env(lease_expires_at=1),
+                env(acceptance="ok"),env(acceptance=[]),env(acceptance=[""]),env(acceptance=[1]),
+                env(idempotency_key=""),env(idempotency_key=1),
+                env(deliverables="x"),env(deliverables=[1]),env(deliverables=[""]),
+                env(error_code="x"),env(correlation_id=""),env(correlation_id=1),
+                "x",[],None]:
+        assert not validate_envelope(bad)[0],bad
+    assert validate_envelope(env(deliverables=[],error_code=None,correlation_id="t1#1"))==(True,None)
+    # schema file and validator agree on the tightened fields
+    assert not validate_envelope(env(holder=" "))[0]
+    assert not validate_envelope(env(acceptance=[" "]))[0]
+    # schema<->validator sync pins (AMD second read): drift breaks this test
+    schema=json.loads((ROOT/"docs/protocol/envelope.schema.json").read_text())
+    assert schema["required"]==REQUIRED
+    assert set(schema["properties"]["error_code"]["enum"])==ERRORS
+    assert set(schema["properties"]["state"]["enum"])==STATES
+    assert schema["properties"]["version"]["pattern"]==r"^1\.[0-9]+\.[0-9]+$"
+    for k in ("task_id","holder","lease_expires_at","idempotency_key","correlation_id"):
+        assert schema["properties"][k]["minLength"]==1
+        assert schema["properties"][k]["pattern"]==r"\S"
 def test_registry_and_confirm():
     reg=Registry(json.loads((ROOT/"docs/protocol/tool-registry.json").read_text())["tools"])
     assert not reg.check("nope")[0]
@@ -35,6 +60,17 @@ def test_registry_and_confirm():
     assert confirm_decision(30,False,state=st2)=="execute"
     assert confirm_decision(4,False)=="wait"  # stateless: no repeat reminder
     assert confirm_decision(24,False).startswith("auto_reject")
+    # B2: late confirmation at/after 24h must not execute, tick or no tick
+    for h in (24,25,100):
+        assert confirm_decision(h,True).startswith("auto_reject"),h
+        stl=ConfirmTracker()
+        assert confirm_decision(h,True,state=stl).startswith("auto_reject"),h
+        assert stl.events==["auto_reject_24h"]
+    assert confirm_decision(23.999,True)=="execute"
+    assert confirm_decision(23.999,True,state=ConfirmTracker())=="execute"
+    # invalid elapsed time fails closed, never executes
+    for h in (-1,math.nan,math.inf,None,"5",True):
+        assert confirm_decision(h,True).startswith("auto_reject"),h
 def test_ledger_routing():
     led=Ledger(); led.record("wuse","t1","DeepSeek-V4.1-Flash",tokens_in=10,usd=0.01)
     led.record("wuse","t2","Qwen4-35B-A3B",tokens_in=5,points=2)

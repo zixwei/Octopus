@@ -1,17 +1,34 @@
 """Internal protocol v1: envelope, MCP registry, cost ledger, routing, alerts, metrics, restore drill check."""
-import json, pathlib, threading
+import json, math, pathlib, re, threading
 STATES={"待领","待接手","已领","进行中","卡住","待审","完成","挂起","作废"}
 ERRORS={None,"retryable","needs_human","r01","permission_denied"}
 REQUIRED=["version","task_id","attempt","holder","lease_expires_at","state","acceptance","idempotency_key"]
+_VERSION=re.compile(r"1\.[0-9]+\.[0-9]+")
+def _nonempty_str(v): return isinstance(v,str) and bool(v.strip())  # schema pattern \S
+def _str_list(v): return isinstance(v,list) and all(_nonempty_str(x) for x in v)
 def validate_envelope(e):
+    # Mirrors docs/protocol/envelope.schema.json field for field; a value the
+    # schema rejects must be rejected here and vice versa (zuse FAIL B3).
     if not isinstance(e,dict): return False,"retryable:envelope_not_object"
     for k in REQUIRED:
-        if k not in e or e[k] in (None,"",[]): return False,f"retryable:missing:{k}"
-    if not str(e["version"]).startswith("1."): return False,"retryable:unsupported_major"
+        if k not in e: return False,f"retryable:missing:{k}"
+    if not isinstance(e["version"],str) or not _VERSION.fullmatch(e["version"]):
+        return False,"retryable:bad_version"
+    if not _nonempty_str(e["task_id"]): return False,"retryable:bad_task_id"
+    if isinstance(e["attempt"],bool) or not isinstance(e["attempt"],int) or e["attempt"]<1:
+        return False,"retryable:bad_attempt"
+    if not _nonempty_str(e["holder"]): return False,"retryable:bad_holder"
+    if not _nonempty_str(e["lease_expires_at"]): return False,"retryable:bad_lease_expires_at"
     if e["state"] not in STATES: return False,"retryable:bad_state"
+    if not _str_list(e["acceptance"]) or not e["acceptance"]:
+        return False,"retryable:bad_acceptance"
+    if not _nonempty_str(e["idempotency_key"]): return False,"retryable:bad_idempotency_key"
+    if "deliverables" in e and not _str_list(e["deliverables"]):
+        return False,"retryable:bad_deliverables"
     if e.get("error_code") not in ERRORS: return False,"retryable:bad_error_code"
-    if not isinstance(e["attempt"],int) or e["attempt"]<1: return False,"retryable:bad_attempt"
-    return True,None  # unknown fields ignored
+    if "correlation_id" in e and not _nonempty_str(e["correlation_id"]):
+        return False,"retryable:bad_correlation_id"
+    return True,None  # unknown fields ignored (schema sets no additionalProperties:false)
 def correlation_id(e): return f"{e['task_id']}#{e['attempt']}"
 class Registry:
     def __init__(self,tools): self.tools={t["name"]:t for t in tools}
@@ -36,23 +53,30 @@ class ConfirmTracker:
     def decide(self,hours_waiting,confirmed):
         with self._lock:
             if self.terminal: return self.terminal
-            if confirmed:
-                self.terminal="execute"; self.events.append("confirmed_execute")
-                return self.terminal
-            if hours_waiting>=24:
+            # Deadline first: a confirmation arriving at/after 24h is late and
+            # must not execute even if the auto-reject tick has not run yet.
+            # Invalid elapsed time (negative/NaN/inf/non-number) fails closed.
+            if not _valid_hours(hours_waiting) or hours_waiting>=24:
                 self.terminal="auto_reject_notify_acceptor"
                 self.events.append("auto_reject_24h")
+                return self.terminal
+            if confirmed:
+                self.terminal="execute"; self.events.append("confirmed_execute")
                 return self.terminal
             if hours_waiting>=4 and not self.reminded:
                 self.reminded=True; self.events.append("remind_4h_once")
                 return "remind_once"
             return "wait"
+def _valid_hours(h):
+    return isinstance(h,(int,float)) and not isinstance(h,bool) and math.isfinite(h) and h>=0
 def confirm_decision(hours_waiting,confirmed,state=None):
     # Exactly-once reminder is impossible statelessly: without a tracker the
     # reminder window fails closed to "wait" instead of re-reminding forever.
+    # Same deadline-first rule as ConfirmTracker: late confirmation rejects.
     if state is not None: return state.decide(hours_waiting,confirmed)
+    if not _valid_hours(hours_waiting) or hours_waiting>=24:
+        return "auto_reject_notify_acceptor"
     if confirmed: return "execute"
-    if hours_waiting>=24: return "auto_reject_notify_acceptor"
     return "wait"
 UNITS=["tokens_in","tokens_out","points","usd","gpu_hours"]
 class Ledger:
