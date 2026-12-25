@@ -81,6 +81,50 @@ def test_slow_winner_not_stolen():
     assert sum(1 for _, created in results if created) == 1
     os.unlink(path)
 
+
+def test_none_result_not_stored_as_string():
+    conn = sqlite3.connect(":memory:")
+    try:
+        guard_create(conn, "evt-none", "hub", "mirror", lambda: None); assert False
+    except ValueError:
+        pass
+    row = conn.execute("SELECT result_id FROM idempotency_keys").fetchone()
+    assert row is None, row  # claim released, no "None" string stored
+    # retry after failure can create for real
+    rid, created = guard_create(conn, "evt-none", "hub", "mirror", lambda: "card-ok")
+    assert (rid, created) == ("card-ok", True)
+
+def test_heartbeat_slow_create_past_lease_not_stolen():
+    import threading, tempfile, os, time
+    path = tempfile.mktemp(suffix=".db"); calls = []; results = []
+    def slow():
+        time.sleep(1.6); calls.append(1); return "card-hb"
+    def winner():
+        c = sqlite3.connect(path, timeout=10)
+        results.append(guard_create(c, "evt-hb", "hub", "mirror", slow, wait_secs=5, lease_secs=0.6))
+    def loser():
+        time.sleep(0.1)
+        c = sqlite3.connect(path, timeout=10)
+        results.append(guard_create(c, "evt-hb", "hub", "mirror", lambda: calls.append(2) or "dup", wait_secs=5, lease_secs=0.6))
+    ts = [threading.Thread(target=winner), threading.Thread(target=loser)]
+    [x.start() for x in ts]; [x.join() for x in ts]
+    assert len(calls) == 1, calls
+    assert {r[0] for r in results} == {"card-hb"}
+    os.unlink(path)
+
+def test_stale_claim_takeover_after_heartbeat_stops():
+    import tempfile, os, time
+    path = tempfile.mktemp(suffix=".db")
+    conn = sqlite3.connect(path)
+    ensure_idempotency_table(conn)
+    key = idempotency_key("evt-stale", "hub", "mirror")
+    old = time.time() - 100
+    conn.execute("INSERT INTO idempotency_keys(idem_key,result_id,owner,created_at,heartbeat_at,status) VALUES(?,NULL,'dead',?,?,'claimed')", (key, old, old))
+    conn.commit()
+    rid, created = guard_create(conn, "evt-stale", "hub", "mirror", lambda: "card-new", lease_secs=1)
+    assert (rid, created) == ("card-new", True)
+    os.unlink(path)
+
 if __name__ == "__main__":
     for name, fn in sorted(globals().items()):
         if name.startswith("test_"):
