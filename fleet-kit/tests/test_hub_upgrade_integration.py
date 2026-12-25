@@ -1,5 +1,5 @@
 import sqlite3
-from hub_upgrade_integration import *
+from app.hub_upgrade_integration import *
 
 def test_guard_replay_10x_one_create():
     conn = sqlite3.connect(":memory:")
@@ -25,6 +25,30 @@ def test_reconcile_30():
     out = reconcile_existing_mirrors(cards)
     assert len(out) == 30
     assert sum(1 for o in out if o["action"] == "review_duplicate") == 5
+
+def test_guard_concurrent_8_threads_one_create():
+    import threading, tempfile, os
+    path = tempfile.mktemp(suffix=".db")
+    calls = []
+    def worker(results):
+        c = sqlite3.connect(path, timeout=10)
+        results.append(guard_create(c, "evt1", "hub", "mirror", lambda: calls.append(1) or "card-1"))
+    results = []; threads = [threading.Thread(target=worker, args=(results,)) for _ in range(8)]
+    [th.start() for th in threads]; [th.join() for th in threads]
+    assert len(calls) == 1, calls
+    assert sum(1 for _, created in results if created) == 1
+    os.unlink(path)
+
+def test_tenant_missing_rejected():
+    for owner, req in [(None, None), ("", ""), ("a", None), (None, "a")]:
+        try:
+            check_tenant_access(owner, req); assert False, (owner, req)
+        except PermissionError:
+            pass
+
+def test_reconcile_missing_identity_unknown():
+    out = reconcile_existing_mirrors([{"id": 1}, {"id": 2}])
+    assert all(o["action"] == "unknown_needs_identity" for o in out)
 
 if __name__ == "__main__":
     for name, fn in sorted(globals().items()):
