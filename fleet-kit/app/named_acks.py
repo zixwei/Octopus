@@ -26,6 +26,7 @@ import re
 from datetime import datetime, timedelta, timezone
 
 from app import storage as db
+from app.hub_upgrade_integration import guard_create, onboarding_defaults
 from app.mentions import is_all_alias, strip_non_mention_spans
 
 CORE_SIX = ("guse", "muse", "xuse", "wuse", "yuse", "zuse")
@@ -418,10 +419,36 @@ def mirror(tenant_id, payload, *, now=None):
     from_text, text_unresolved = parse_text_mentions(text, reg)
     named = list(dict.fromkeys(named + from_text))
     unresolved += [t for t in text_unresolved if t not in unresolved]
-    booked = record_named(tenant_id, channel="crosswalk_mirror",
-                          message_ref=message_ref, sender=sender,
-                          named_for=named, created_at=created, wake=False,
-                          now=now)
+    # Item7 wiring [B1]: per-named-agent guard key, NOT one whole-mirror
+    # key. A whole-package key swallows expansion: subset {A} first, then
+    # expanded {A,B} replayed as done and B never booked. Per-agent keys
+    # book only the delta; same-set replay books []. record_named itself
+    # is PK INSERT OR IGNORE, so a crash between record and guard-done
+    # replays as a no-op record, never a double book. Pending (winner
+    # still creating past wait) is a retryable 409 for that agent.
+    booked, created_any = [], False
+    for agent_id in named:
+        if not agent_id or agent_id == sender:
+            continue
+        holder = {}
+        def _book(agent_id=agent_id, holder=holder):
+            holder["booked"] = record_named(
+                tenant_id, channel="crosswalk_mirror",
+                message_ref=message_ref, sender=sender,
+                named_for=[agent_id], created_at=created, wake=False,
+                now=now)
+            return agent_id
+        with db.connect() as conn:
+            ensure_tables(conn)
+            result_id, created_new = guard_create(
+                conn, f"{tenant_id}:{message_ref}:{agent_id}",
+                "crosswalk_mirror", "mirror", _book)
+        if result_id is None:
+            raise NamedAckError(409, "mirror booking in progress; retry")
+        if created_new:
+            created_any = True
+            booked.extend(holder.get("booked", []))
+    created_new = created_any
     if unresolved:
         with db.connect() as conn:
             ensure_tables(conn)
@@ -432,7 +459,8 @@ def mirror(tenant_id, payload, *, now=None):
                         f"named-ack:{tenant_id}:crosswalk_mirror:{message_ref}:unresolved:{tok}")
             conn.commit()
     return {"booked": booked, "unresolved": unresolved,
-            "message_ref": message_ref, "created_at": _iso(created)}
+            "message_ref": message_ref, "created_at": _iso(created),
+            "idempotent_replay": not created_new}
 
 
 # ---------- presence [B4][B5][B9] ----------
@@ -511,8 +539,11 @@ def presence_view(tenant_id, now=None):
     def entry(agent_id):
         row = rows.get(agent_id)
         state = presence_state_of(row, now)
+        # Item9 wiring: every roster entry carries the onboarding
+        # connection defaults (push, no watchdog/polling).
         return {"agent_id": agent_id,
                 "name": reg[agent_id].get("name") or agent_id,
+                "connection_defaults": onboarding_defaults(agent_id),
                 "state": state,
                 "online": state not in ("lost", "not_connected"),
                 "at": row["at"] if row else None,

@@ -609,7 +609,7 @@ def _resolve_key(tenant_id, agent_id, adapter):
         return value or None
     try:
         return secret_vault.get_for_agent(
-            tenant_id, agent_id, adapter["secret_name"]) or None
+            tenant_id, agent_id, adapter["secret_name"], requester_tenant_id=tenant_id) or None
     except secret_vault.VaultError:
         return None
 
