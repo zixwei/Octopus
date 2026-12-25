@@ -850,7 +850,7 @@ class Board:
             return True
 
     def review(self, task_id, reviewer, accept: bool, note="", head=None,
-               instruction_version=None) -> None:
+               instruction_version=None, actor=None) -> None:
         with self._lock:
             head = clean_surrogates(head)
             t = self._task(task_id)
@@ -859,7 +859,20 @@ class Board:
             reviewer = self._norm(reviewer)
             if reviewer == t.holder:
                 raise FleetError("executor may not accept own task （执行者不能自己标完成）")
-            if not self._can_close(t, reviewer):
+            if reviewer == LEAD_ROLE:
+                # Complete deadlock (cw-wk21tf): dispatcher == holder and
+                # reviewer unavailable leaves the configured lead (mapped
+                # server-side only, fleet.review) unable to accept a
+                # delivered card. Lead non-holder may review with a note;
+                # lead == holder is self-acceptance and refused.
+                if t.holder is not None and self._norm(actor) == t.holder:
+                    raise FleetError(
+                        "executor may not accept own task; lead holder included")
+                if not (note or "").strip():
+                    raise FleetError("lead review requires a note")
+                note = (f"actor={self._norm(actor) or LEAD_ROLE} role={LEAD_ROLE} "
+                        f"note={note.strip()}")
+            elif not self._can_close(t, reviewer):
                 raise FleetError(
                     f"only the dispatcher ({t.dispatcher}) or reviewer ({t.reviewer}) "
                     f"may complete {task_id}; {reviewer} may not")
