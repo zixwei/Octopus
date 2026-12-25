@@ -422,6 +422,15 @@ def deliver(tenant_id, auth, attempt_id, output_ref, head=""):
 
 def review(tenant_id, auth, task_id, accept, note="", head=None, instruction_version=None):
     role = role_of(auth)
+    # Complete deadlock (cw-wk21tf): only the tenant's configured lead
+    # agent, mapped server-side to LEAD_ROLE, may review/complete a
+    # card it does not hold when dispatcher == holder and the reviewer
+    # is unavailable. Per-tenant, fails closed when unconfigured; a
+    # client-supplied role is never read, lead == holder refused in
+    # Board.review via the actor check.
+    actor = role
+    if role == lead_agent_for(tenant_id):
+        role = LEAD_ROLE
     def after(conn, board, _result):
         t = board.tasks.get(task_id)
         executor = t.attempts[-1].role if t and t.attempts else None
@@ -433,7 +442,8 @@ def review(tenant_id, auth, task_id, accept, note="", head=None, instruction_ver
                 sender_agent_id=role)
     return mutate(tenant_id, lambda b: b.review(task_id, role, accept, note,
                                                 head=head,
-                                                instruction_version=instruction_version),
+                                                instruction_version=instruction_version,
+                                                actor=actor),
                   acting_agent_id=auth.get("agent_id"), after_extra=after)
 
 
