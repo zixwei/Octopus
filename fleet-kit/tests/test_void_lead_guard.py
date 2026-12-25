@@ -9,7 +9,8 @@ D2 fleet.transition maps the configured lead agent to LEAD_ROLE for
 D3 Forgery closed: agent id "lead" namespaces to agent:lead; a client
    supplied role field is never read; lead lookup is per tenant and
    unconfigured/cross-tenant fails closed.
-D4 complete/review guards unchanged.
+D4 complete/review: lead non-holder may review/complete with note
+   (cw-wk21tf complete deadlock); holder self-accept still refused.
 
 Variant matrix (10): lead non-holder ok / lead=holder refused /
 third party refused / forged LEAD_ROLE refused / agent id=lead
@@ -232,14 +233,58 @@ def test_terminal_done_and_void_refuse_void(client):
     assert _status(client, "T-V13")["status"] == "done"
 
 
-def test_lead_complete_and_review_guards_unchanged(client):
+def test_lead_complete_deadlocked_card(client):
     _deadlocked(client, "T-V14")
-    # lead is neither dispatcher nor reviewer: complete stays refused
-    r = client.post("/fleet/tasks/T-V14/complete", json={"reason": "x"}, headers=LEAD)
+    # cw-wk21tf shape: lead is neither dispatcher nor reviewer, but is
+    # the configured lead and not the holder: complete now succeeds.
+    r = client.post("/fleet/tasks/T-V14/complete",
+                    json={"reason": "reviewer offline, lead acceptance"},
+                    headers=LEAD)
+    assert r.status_code == 200 and r.json()["status"] == "done", r.text
+    assert _status(client, "T-V14")["status"] == "done"
+
+
+def test_lead_review_return_and_note_required(client):
+    _deadlocked(client, "T-V15")
+    r = client.post("/fleet/tasks/T-V15/review", json={"accept": True},
+                    headers=LEAD)
+    assert r.status_code == 409, r.text  # lead note required
+    assert _status(client, "T-V15")["status"] == "in_review"
+    r = client.post("/fleet/tasks/T-V15/review",
+                    json={"accept": False, "note": "needs rework"},
+                    headers=LEAD)
+    assert r.status_code == 200, r.text
+    assert _status(client, "T-V15")["status"] != "in_review"
+
+
+def test_lead_equals_holder_complete_refused(client):
+    _add(client, "T-V16", headers=LEAD, assignee="lead-agent",
+         reviewer="researcher")
+    attempt = _claim(client, "T-V16", LEAD)
+    _deliver(client, attempt, LEAD)
+    r = client.post("/fleet/tasks/T-V16/complete",
+                    json={"reason": "self accept"}, headers=LEAD)
     assert r.status_code == 409, r.text
-    r = client.post("/fleet/tasks/T-V14/review", json={"accept": True}, headers=LEAD)
+    assert _status(client, "T-V16")["status"] == "in_review"
+
+
+def test_third_party_and_holder_complete_refused(client):
+    _deadlocked(client, "T-V17")
+    for headers in (OUTSIDER, CODER, FAKE_LEAD):
+        r = client.post("/fleet/tasks/T-V17/complete",
+                        json={"reason": "x"}, headers=headers)
+        assert r.status_code in (401, 409), r.text
+    assert _status(client, "T-V17")["status"] == "in_review"
+    # dispatcher/reviewer original path still completes
+    r = client.post("/fleet/tasks/T-V17/review", json={"accept": True},
+                    headers=RESEARCHER)
+    assert r.status_code == 200 and r.json()["status"] == "done", r.text
+
+
+def test_unconfigured_lead_complete_fails_closed(client, monkeypatch):
+    _deadlocked(client, "T-V18")
+    monkeypatch.delenv("AI_FLEET_FLEET_LEAD_AGENT", raising=False)
+    r = client.post("/fleet/tasks/T-V18/complete",
+                    json={"reason": "x"}, headers=LEAD)
     assert r.status_code == 409, r.text
-    # holder self-accept stays refused
-    r = client.post("/fleet/tasks/T-V14/review", json={"accept": True}, headers=CODER)
-    assert r.status_code == 409, r.text
-    assert _status(client, "T-V14")["status"] == "in_review"
+    assert _status(client, "T-V18")["status"] == "in_review"
