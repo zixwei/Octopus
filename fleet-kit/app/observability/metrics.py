@@ -42,7 +42,8 @@ _VALUE_WHITELISTS = {
         "TRACE", "CONNECT"}),
     "status_class": frozenset({"1xx", "2xx", "3xx", "4xx", "5xx"}),
     "result": frozenset({
-        "ok", "fail", "deduped", "timeout", "duplicate", "degraded",
+        "ok", "fail", "deduped", "backoff", "timeout", "duplicate",
+        "degraded",
         "down", "unknown"}),
     "severity": frozenset({"notice", "warning", "p1", "p0"}),
     "channel": frozenset({
@@ -325,11 +326,19 @@ class AlertDedup:
     never deduped away. Sender failure degrades health."""
 
     WINDOW_SECONDS = 30 * 60
+    # B1: a failed attempt (e.g. wake no_channel) does not commit
+    # the dedup window, but the 15s probe loop must not re-attempt
+    # (and audit-record) every tick. Fixed-anchor backoff: within
+    # 60s of the failed attempt, same/lower severity returns
+    # degraded without calling the sender; escalation bypasses and
+    # re-anchors. Retry at t+100 still sends (B4).
+    FAILURE_BACKOFF_SECONDS = 60
     _SEVERITY_RANK = {"notice": 0, "warning": 1, "p1": 2, "p0": 3}
 
     def __init__(self, sender=None, registry=None, probes=None):
         self._lock = threading.Lock()
         self._last = {}
+        self._last_failure = {}
         self.sender = sender  # callable(rule, severity, detail) -> bool
         self.registry = registry or REGISTRY
         self.probes = probes or PROBES
@@ -352,6 +361,17 @@ class AlertDedup:
                 "hub_alert_deduped_total",
                 {"result": "deduped", "severity": severity_key})
             return {"sent": False, "deduped": True, "degraded": False}
+        with self._lock:
+            failure = self._last_failure.get(key)
+            backed_off = (
+                failure is not None
+                and now - failure["at"] < self.FAILURE_BACKOFF_SECONDS
+                and rank <= failure["rank"])
+        if backed_off:
+            self.registry.inc(
+                "hub_alert_deduped_total",
+                {"result": "backoff", "severity": severity_key})
+            return {"sent": False, "deduped": True, "degraded": True}
         sent = True
         if self.sender is not None:
             try:
@@ -359,7 +379,12 @@ class AlertDedup:
             except Exception:
                 sent = False
         degraded = not sent
+        if not sent:
+            with self._lock:
+                self._last_failure[key] = {"at": now, "rank": rank}
         if sent:
+            with self._lock:
+                self._last_failure.pop(key, None)
             # Commit the window only now (B4). A concurrent newer
             # success is never rewound.
             with self._lock:
@@ -390,17 +415,54 @@ _HEADER_RE = re.compile(
     r"(?i)\b(authorization|proxy-authorization|authentication|"
     r"www-authenticate|cookie|set-cookie|cookie2|set-cookie2)"
     r"(\s*[:=]\s*|\s+)[^\r\n]*")
-_SENSITIVE_STEMS = (
-    r"access[_-]?token|refresh[_-]?token|session[_-]?token|"
-    r"client[_-]?secret|api[_-]?key|access[_-]?key|private[_-]?key|"
-    r"token|secret|password|passwd|pwd|signature|assertion|"
-    r"credential|session|csrf|xsrf|totp|hmac|nonce|jwt|bearer")
-_SENSITIVE_KEY_RE = re.compile(
-    r"(?i)(?<![A-Za-z0-9])"
-    r"([\"']?(?:[A-Za-z0-9]+[_-])*(?:" + _SENSITIVE_STEMS + r")"
-    r"(?:[_-][A-Za-z0-9]+)*[\"']?)"
+# B2 root fix at the key-normalization layer (same normalization
+# as envelope secret scan): split the key on camel/underscore/
+# hyphen/dot into parts once; sensitive when any part is a stem
+# or a consecutive-part join is a compound. Camel compounds
+# (myToken, authToken, tokenValue, csrfToken, sessionId) redact;
+# single-part baselines (design, author, keyboard, signal,
+# tokenizer, secretary) do not.
+_SENSITIVE_PARTS = frozenset({
+    "token", "secret", "password", "passwd", "pwd", "credential",
+    "credentials", "session", "csrf", "xsrf", "totp", "hmac",
+    "nonce", "signature", "assertion", "jwt", "bearer",
+    "authorization", "cookie",
+})
+_SENSITIVE_COMPOUNDS = frozenset({
+    "apikey", "accesskey", "privatekey", "secretkey",
+    "signingkey", "encryptionkey", "clientsecret", "accesstoken",
+    "refreshtoken", "sessiontoken", "sessionid",
+})
+_KV_RE = re.compile(
+    r"(?<![A-Za-z0-9_.-])"
+    r"([\"']?[A-Za-z_][A-Za-z0-9_.-]*[\"']?)"
     r"(\s*[:=]\s*)"
     r"(\{[^{}]*\}|\[[^\[\]]*\]|\"[^\"]*\"|'[^']*'|[^\s,;}\]]+)")
+
+
+def _key_parts(key):
+    spaced = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "_", key)
+    spaced = re.sub(r"(?<=[A-Z])(?=[A-Z][a-z])", "_", spaced)
+    return [part for part in
+            re.split(r"[^A-Za-z0-9]+", spaced.lower()) if part]
+
+
+def _is_sensitive_key(key):
+    parts = _key_parts(key.strip("\"'"))
+    if any(part in _SENSITIVE_PARTS for part in parts):
+        return True
+    joins = {"".join(parts[i:j])
+             for i in range(len(parts))
+             for j in range(i + 2, len(parts) + 1)}
+    return bool(joins & _SENSITIVE_COMPOUNDS)
+
+
+def _redact_kv(match):
+    if _is_sensitive_key(match.group(1)):
+        return match.group(1) + match.group(2) + "[redacted]"
+    return match.group(0)
+
+
 _BARE_SCHEME_RE = re.compile(
     r"(?i)\b(Bearer|Basic|Digest|Negotiate|NTLM|Token|ApiKey)"
     r"\s+[A-Za-z0-9._~+/=-]{8,}")
@@ -446,8 +508,7 @@ def sanitize_log_text(text):
     out = _PEM_RE.sub("[redacted]", out)
     out = _HEADER_RE.sub(
         lambda m: m.group(1) + m.group(2) + "[redacted]", out)
-    out = _SENSITIVE_KEY_RE.sub(
-        lambda m: m.group(1) + m.group(2) + "[redacted]", out)
+    out = _KV_RE.sub(_redact_kv, out)
     out = _BARE_SCHEME_RE.sub(lambda m: m.group(1) + " [redacted]", out)
     out = _URL_USERINFO_RE.sub(r"\1[redacted]@", out)
     out = _JWT_RE.sub("[redacted]", out)

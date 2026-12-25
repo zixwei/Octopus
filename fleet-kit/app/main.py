@@ -764,10 +764,37 @@ logger = logging.getLogger("agent_fleet_hub")
 metrics_service.install_json_logging()
 
 
+def _alert_wake_targets():
+    """Real operator wake targets: the configured fleet lead agent
+    per tenant (AI_FLEET_FLEET_LEAD_AGENT {tenant: agent_id}).
+    No agents live in sys:operator, so waking there was a dead leg
+    (always no_channel). Malformed config = no targets, fail
+    closed, never a guessed recipient."""
+    raw = os.environ.get(fleet_service.LEAD_AGENT_ENV, "")
+    if not raw:
+        return []
+    try:
+        parsed = json.loads(raw)
+    except (json.JSONDecodeError, ValueError):
+        return []
+    if not isinstance(parsed, dict):
+        return []
+    targets = []
+    for tenant_id, agent_id in sorted(parsed.items()):
+        if (isinstance(tenant_id, str) and tenant_id.strip()
+                and isinstance(agent_id, str) and agent_id.strip()):
+            targets.append((tenant_id.strip(),
+                            agent_id.strip().lower()))
+    return targets
+
+
 def _alert_sender(rule, severity, detail):
     """Alert exit (design: Hub system.notice + wake). Success =
-    system.notice audit record stored; wake is attempted for the
-    operator console channel and its result counted, never faked."""
+    system.notice audit record stored AND at least one real lead
+    wake queued/coalesced. Audit-only (no_channel / downgraded /
+    batched / ignored / no configured lead) is failure: the dedup
+    window is not committed and health degrades, never a silent
+    audit line nobody is woken by. Per-target outcomes counted."""
     try:
         audit.record("sys:operator", "system.notice", str(rule)[:128],
                      {"severity": str(severity),
@@ -775,18 +802,30 @@ def _alert_sender(rule, severity, detail):
     except Exception:
         logger.exception("alert system.notice record failed")
         return False
-    try:
-        result = wake_notify.notify(
-            "sys:operator", "console", "fleet_urgent",
-            sender_agent_id="system", level="urgent")
+    targets = _alert_wake_targets()
+    if not targets:
         metrics_service.REGISTRY.inc(
             "hub_alert_wake_total",
-            {"channel": "wake",
-             "result": "ok" if result in ("queued", "coalesced")
-             else "fail"})
-    except Exception:
-        logger.exception("alert wake attempt failed")
-    return True
+            {"channel": "wake", "result": "fail"})
+        logger.warning(
+            "alert wake: no fleet lead configured (%s unset/empty)",
+            fleet_service.LEAD_AGENT_ENV)
+        return False
+    woken = False
+    for tenant_id, agent_id in targets:
+        try:
+            result = wake_notify.notify(
+                tenant_id, agent_id, "fleet_urgent",
+                sender_agent_id="system", level="urgent")
+        except Exception:
+            logger.exception("alert wake attempt failed")
+            result = "ignored"
+        ok = result in ("queued", "coalesced")
+        woken = woken or ok
+        metrics_service.REGISTRY.inc(
+            "hub_alert_wake_total",
+            {"channel": "wake", "result": "ok" if ok else "fail"})
+    return woken
 
 
 metrics_service.ALERTS.sender = _alert_sender

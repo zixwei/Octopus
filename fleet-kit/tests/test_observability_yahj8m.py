@@ -143,3 +143,82 @@ def test_sanitize_and_json_log():
     assert m.LOG_RETENTION_DAYS == 14
     handler = m.install_json_logging("yahj8m_test_logger")
     assert m.install_json_logging("yahj8m_test_logger") is handler
+
+
+def test_sanitize_camel_compound_matrix():
+    # B2 round 2: camel prefix/suffix compounds redact via key
+    # normalization; baselines with values stay verbatim.
+    secret = "abc123secretvalue"
+    for text in (
+            '{"myToken": "%s"}' % secret,
+            '{"authToken": "%s"}' % secret,
+            '{"tokenValue": "%s"}' % secret,
+            '{"csrfToken": "%s"}' % secret,
+            '{"sessionId": "%s"}' % secret,
+            "myToken=%s" % secret,
+            "auth.token=%s" % secret,
+            '{"apiKey": "%s"}' % secret,
+            '{"privateKey": "%s"}' % secret):
+        assert secret not in m.sanitize_log_text(text), text
+    for text in (
+            "design=abc123", "author=abc123", "keyboard=abc123",
+            "signal=abc123", "tokenizer=abc123",
+            "secretary=abc123", "sessionCount=3"):
+        # sessionCount: session part redacts (fail-closed), the
+        # rest are single-part baselines and stay.
+        if text.startswith("sessionCount"):
+            assert "3" not in m.sanitize_log_text(text).split("=")[1]
+        else:
+            assert m.sanitize_log_text(text) == text, text
+
+
+def test_alert_failure_backoff_fixed_anchor_escalation():
+    # B1: failed attempt backs off 60s fixed-anchor (probe loop
+    # cannot audit-flood); suppressed returns degraded, escalation
+    # bypasses, retry after the window sends and commits dedup.
+    calls = []
+
+    def sender(*x):
+        calls.append(x)
+        return len(calls) > 2
+
+    a = m.AlertDedup(sender=sender, registry=m.MetricsRegistry(),
+                     probes=m.ProbeCache())
+    assert a.fire("wake", "p1", now=3000)["degraded"]
+    suppressed = a.fire("wake", "p1", now=3015)
+    assert suppressed["degraded"] and suppressed["deduped"]
+    assert len(calls) == 1
+    assert a.fire("wake", "p0", now=3030)["degraded"]  # escalation
+    assert len(calls) == 2
+    assert a.fire("wake", "p0", now=3045)["deduped"]
+    assert len(calls) == 2
+    assert a.fire("wake", "p0", now=3100)["sent"]
+    assert a.fire("wake", "p0", now=3200)["deduped"]
+    assert len(calls) == 3
+
+
+def test_alert_sender_no_channel_is_failure(monkeypatch):
+    # B1 pin discriminating no_channel: audit-only is failure,
+    # queued lead wake is success, no configured lead is failure.
+    import json as _json
+
+    from app import main
+
+    monkeypatch.setattr(main.audit, "record", lambda *a, **k: None)
+    monkeypatch.setenv(
+        "AI_FLEET_FLEET_LEAD_AGENT",
+        _json.dumps({"tenant-a": "lead-a"}))
+    seen = []
+    monkeypatch.setattr(
+        main.wake_notify, "notify",
+        lambda t, a, r, **k: seen.append((t, a)) or "no_channel")
+    assert main._alert_sender("audit_chain", "p0", "x") is False
+    assert seen == [("tenant-a", "lead-a")]
+    monkeypatch.setattr(
+        main.wake_notify, "notify", lambda *a, **k: "queued")
+    assert main._alert_sender("audit_chain", "p0", "x") is True
+    monkeypatch.setattr(
+        main.wake_notify, "notify", lambda *a, **k: "downgraded")
+    assert main._alert_sender("audit_chain", "p0", "x") is False
+    monkeypatch.delenv("AI_FLEET_FLEET_LEAD_AGENT")
+    assert main._alert_sender("audit_chain", "p0", "x") is False
