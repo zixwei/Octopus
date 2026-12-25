@@ -99,9 +99,10 @@ def _check_amount(name, value, *, integer=False):
         raise CostCallError(f"{name} must be finite")
     if value < 0:
         raise CostCallError(f"{name} must not be negative")
-    if integer and int(value) != value:
-        raise CostCallError(f"{name} must be an integer")
-    return int(value) if integer else value
+    if integer and not isinstance(value, int):
+        # Strict: float tokens (even 100.0) never coerce (B5).
+        raise CostCallError(f"{name} must be a strict integer")
+    return value
 
 
 def _check_ts(name, value):
@@ -134,10 +135,19 @@ def price_usd(entry: PriceEntry | None, tokens_in, tokens_out):
     """USD from the price table, or None when price/tokens unknown.
 
     Never estimates: missing entry, missing rate, or missing token
-    count on a priced side all yield None.
+    count on a priced side all yield None. Malformed inputs (bool /
+    float / negative tokens, bogus rates, non-PriceEntry entry) are
+    rejected, never computed (B5).
     """
+    for name, tokens in (("tokens_in", tokens_in),
+                         ("tokens_out", tokens_out)):
+        _check_amount(name, tokens, integer=True)
     if entry is None:
         return None
+    if not isinstance(entry, PriceEntry):
+        raise CostCallError("price entry must be a PriceEntry or None")
+    _check_amount("usd_per_1m_tokens_in", entry.usd_per_1m_tokens_in)
+    _check_amount("usd_per_1m_tokens_out", entry.usd_per_1m_tokens_out)
     total = 0.0
     priced_any = False
     for tokens, rate in (
@@ -214,34 +224,53 @@ class CallRow:
                            _check_amount("tokens_out", self.tokens_out, integer=True))
         for unit in ("points", "usd", "gpu_hours"):
             object.__setattr__(self, unit, _check_amount(unit, getattr(self, unit)))
-        if self.usd is not None:
-            if self.usd_source not in USD_SOURCES:
-                raise CostCallError("usd present requires usd_source")
-            if self.usd_source == "price_table" and not (
-                    self.price_table_version and self.price_source):
+        # Metadata coherence (B5): source/association/job/share fields
+        # must agree with each other whether or not the amount is
+        # present. Orphan or bogus metadata never constructs.
+        if self.usd_source is not None and self.usd_source not in USD_SOURCES:
+            raise CostCallError(f"usd_source must be one of {USD_SOURCES}")
+        if (self.usd is None) != (self.usd_source is None):
+            raise CostCallError(
+                "usd and usd_source must be present together or both None")
+        if self.usd_source == "price_table":
+            if not (self.price_table_version and self.price_source):
                 raise CostCallError(
                     "price_table usd requires price_table_version and price_source")
+        elif self.price_table_version is not None \
+                or self.price_source is not None:
+            raise CostCallError(
+                "price_table_version/price_source only valid with "
+                "usd_source=price_table")
+        if self.gpu_association is not None \
+                and self.gpu_association not in GPU_ASSOCIATIONS:
+            raise CostCallError(
+                f"gpu_association must be one of {GPU_ASSOCIATIONS}")
         if self.gpu_hours is not None:
             if not self.gpu_source:
                 raise CostCallError("gpu_hours present requires gpu_source")
-            if self.gpu_association not in GPU_ASSOCIATIONS:
+            if self.gpu_association is None:
                 raise CostCallError(
                     f"gpu_association must be one of {GPU_ASSOCIATIONS}")
-            if self.gpu_association in ("job_id", "allocated_by_time") \
-                    and not self.gpu_job_id:
+        if self.gpu_association in ("job_id", "allocated_by_time") \
+                and not self.gpu_job_id:
+            raise CostCallError(
+                f"gpu_association={self.gpu_association} requires "
+                "gpu_job_id (allocations without a job cannot be "
+                "checked for double counting)")
+        if self.gpu_job_id is not None and self.gpu_association not in (
+                "job_id", "allocated_by_time"):
+            raise CostCallError(
+                "gpu_job_id only valid with gpu_association="
+                "job_id|allocated_by_time")
+        if self.gpu_association == "allocated_by_time":
+            share = self.gpu_allocation_share
+            if share is None or isinstance(share, bool) \
+                    or not isinstance(share, (int, float)) \
+                    or not math.isfinite(share) or not (0 < share <= 1):
                 raise CostCallError(
-                    f"gpu_association={self.gpu_association} requires "
-                    "gpu_job_id (allocations without a job cannot be "
-                    "checked for double counting)")
-            if self.gpu_association == "allocated_by_time":
-                share = self.gpu_allocation_share
-                if share is None or isinstance(share, bool) \
-                        or not isinstance(share, (int, float)) \
-                        or not math.isfinite(share) or not (0 < share <= 1):
-                    raise CostCallError(
-                        "allocated_by_time requires gpu_allocation_share "
-                        "in (0, 1]; shares for one gpu_job_id must sum "
-                        "to <= 1 (checked by validate_gpu_allocations)")
+                    "allocated_by_time requires gpu_allocation_share "
+                    "in (0, 1]; shares for one gpu_job_id must sum "
+                    "to <= 1 (checked by validate_gpu_allocations)")
         # A share is meaningful only for allocated_by_time, and is
         # range-checked whenever present -- job_id/direct rows must
         # not smuggle share=5 past validation (B5).
@@ -256,6 +285,11 @@ class CallRow:
                 raise CostCallError(
                     "gpu_allocation_share is only valid with "
                     "gpu_association=allocated_by_time")
+        if self.gpu_source is not None and self.gpu_hours is None \
+                and self.gpu_association is None:
+            raise CostCallError(
+                "gpu_source without gpu_hours/gpu_association is "
+                "orphan metadata")
 
     @property
     def root_call_id(self):
@@ -270,6 +304,10 @@ def priced_row(row: CallRow, entry: PriceEntry | None) -> CallRow:
 
     Provider-reported USD is kept as-is. Unknown price leaves usd=None.
     """
+    if not isinstance(row, CallRow):
+        raise CostCallError("priced_row requires a CallRow")
+    if entry is not None and not isinstance(entry, PriceEntry):
+        raise CostCallError("price entry must be a PriceEntry or None")
     if row.usd is not None:
         return row
     if entry is not None and entry.model != row.model:
@@ -299,6 +337,8 @@ class CostCallLedger:
         self._rows: dict[str, CallRow] = {}
 
     def record(self, row: CallRow) -> RecordResult:
+        if not isinstance(row, CallRow):
+            raise CostCallError("ledger records CallRow only")
         existing = self._rows.get(row.call_id)
         if existing is None:
             self._rows[row.call_id] = row
@@ -352,7 +392,33 @@ def _add_row(totals, row: CallRow):
         cell["total"] = value if cell["total"] is None else cell["total"] + value
 
 
-def three_views(rows):
+def _duplicate_ids(rows):
+    seen, dup = set(), []
+    for r in rows:
+        if r.call_id in seen and r.call_id not in dup:
+            dup.append(r.call_id)
+        seen.add(r.call_id)
+    return tuple(sorted(dup))
+
+
+def _validate_call_rows(rows, name):
+    """List of CallRow or raise; duplicate call_ids never silently
+    double-count in totals/views (B5)."""
+    if isinstance(rows, (str, bytes)) or rows is None:
+        raise CostCallError(f"{name} must be an iterable of CallRow")
+    try:
+        rows = list(rows)
+    except TypeError:
+        raise CostCallError(f"{name} must be an iterable of CallRow")
+    if not all(isinstance(r, CallRow) for r in rows):
+        raise CostCallError(f"{name} must contain CallRow only")
+    dup = _duplicate_ids(rows)
+    if dup:
+        raise CostCallError(f"{name} has duplicate call_ids: {list(dup)}")
+    return rows
+
+
+def _three_views_rows(rows):
     """By task / by agent / by model, per unit, never cross-unit."""
     views = {"by_task": {}, "by_agent": {}, "by_model": {}}
     keys = {"by_task": lambda r: r.task_id or "(no task)",
@@ -365,11 +431,19 @@ def three_views(rows):
     return views
 
 
-def unit_totals(rows):
+def _unit_totals_rows(rows):
     totals = _empty_unit_totals()
     for row in rows:
         _add_row(totals, row)
     return totals
+
+
+def three_views(rows):
+    return _three_views_rows(_validate_call_rows(rows, "rows"))
+
+
+def unit_totals(rows):
+    return _unit_totals_rows(_validate_call_rows(rows, "rows"))
 
 
 # ------------------------------------------------------------- coverage
@@ -389,6 +463,9 @@ class Coverage:
     actions: tuple = ()
     ledger_only_attempts: int = 0  # in ledger, absent from pinned log
     log_only_attempts: int = 0     # in log, absent from ledger
+    duplicate_ledger_ids: tuple = ()  # B5: never silently deduped
+    duplicate_log_ids: tuple = ()
+    invalid_reason: str = ""
 
 
 def coverage(ledger_rows, call_log_rows, *, denominator_complete=True):
@@ -402,9 +479,30 @@ def coverage(ledger_rows, call_log_rows, *, denominator_complete=True):
 
     ``call_log_rows=None`` or ``denominator_complete=False`` means the
     denominator is not knowable: status unknown, no percentage.
+    Duplicate call_ids on either side (B5) or malformed rows (B6)
+    yield status "invalid" with the duplicates named and no
+    percentage -- duplicates are never silently collapsed.
     """
-    ledger_ids = {r.call_id for r in ledger_rows}
-    ledger_roots = {r.root_call_id for r in ledger_rows}
+    def _invalid(reason, dup_ledger=(), dup_log=()):
+        return Coverage(
+            status="invalid",
+            duplicate_ledger_ids=tuple(dup_ledger),
+            duplicate_log_ids=tuple(dup_log),
+            invalid_reason=reason,
+            label=f"coverage invalid: {reason}",
+            actions=LOW_COVERAGE_ACTIONS)
+    if not isinstance(denominator_complete, bool):
+        return _invalid("denominator_complete must be bool")
+    try:
+        ledger = _validate_call_rows(ledger_rows, "ledger_rows")
+    except CostCallError as exc:
+        dup = ()
+        if isinstance(ledger_rows, (list, tuple)) and all(
+                isinstance(r, CallRow) for r in ledger_rows):
+            dup = _duplicate_ids(list(ledger_rows))
+        return _invalid(str(exc), dup_ledger=dup)
+    ledger_ids = {r.call_id for r in ledger}
+    ledger_roots = {r.root_call_id for r in ledger}
     if call_log_rows is None or not denominator_complete:
         return Coverage(
             status="unknown",
@@ -413,8 +511,16 @@ def coverage(ledger_rows, call_log_rows, *, denominator_complete=True):
             label="coverage unknown: denominator source unavailable/incomplete",
             actions=LOW_COVERAGE_ACTIONS,
         )
-    log_ids = {r.call_id for r in call_log_rows}
-    log_roots = {r.root_call_id for r in call_log_rows}
+    try:
+        log = _validate_call_rows(call_log_rows, "call_log_rows")
+    except CostCallError as exc:
+        dup = ()
+        if isinstance(call_log_rows, (list, tuple)) and all(
+                isinstance(r, CallRow) for r in call_log_rows):
+            dup = _duplicate_ids(list(call_log_rows))
+        return _invalid(str(exc), dup_log=dup)
+    log_ids = {r.call_id for r in log}
+    log_roots = {r.root_call_id for r in log}
     matched_attempts = len(ledger_ids & log_ids)
     matched_calls = len(ledger_roots & log_roots)
     attempt_cov = (matched_attempts / len(log_ids)) if log_ids else None
@@ -448,6 +554,14 @@ class Window:
     end: datetime    # exclusive, ET
     kind: str        # "24h" | "week"
 
+    def __post_init__(self):
+        for name in ("start", "end"):
+            _check_ts(name, getattr(self, name))
+        if self.end <= self.start:
+            raise CostCallError("window end must be after start")
+        if self.kind not in ("24h", "week"):
+            raise CostCallError('window kind must be "24h" or "week"')
+
     @property
     def late_cutoff(self):
         return self.end + LATE_CUTOFF_AFTER_WINDOW
@@ -456,14 +570,22 @@ class Window:
         return self.start <= row.occurred_at < self.end
 
 
+def _check_day(day_et):
+    from datetime import date as _date
+    if isinstance(day_et, datetime) or not isinstance(day_et, _date):
+        raise CostCallError("day must be a datetime.date (ET calendar day)")
+    return day_et
+
+
 def day_window(day_et) -> Window:
     """First reconciliation step: one ET calendar day (24h)."""
-    start = datetime.combine(day_et, time.min, tzinfo=ET)
+    start = datetime.combine(_check_day(day_et), time.min, tzinfo=ET)
     return Window(start, start + timedelta(days=1), "24h")
 
 
 def week_window(any_day_et) -> Window:
     """Monday 00:00 ET to next Monday 00:00 ET (exclusive)."""
+    any_day_et = _check_day(any_day_et)
     monday = any_day_et - timedelta(days=any_day_et.weekday())
     start = datetime.combine(monday, time.min, tzinfo=ET)
     return Window(start, start + timedelta(days=7), "week")
@@ -482,6 +604,9 @@ class Reconciliation:
     disposition: str = ""
     unknown_units: tuple = ()  # units with NULLs: not reconciled (B3)
     identity_match: bool = False  # same call_id set both sides, no dups
+    duplicate_ledger_ids: tuple = ()
+    duplicate_log_ids: tuple = ()
+    invalid_reason: str = ""  # malformed input: fail-closed verdict (B6)
 
 
 def _diff(a, b):
@@ -517,17 +642,74 @@ def reconcile(ledger_rows, call_log_rows, window: Window,
     non-empty log -- equal totals from different rows, or an empty
     window, never reconcile.
     """
-    na_units = frozenset(not_applicable_units or ())
+    # B6 validation layer: malformed input is a not-reconciled
+    # verdict with invalid_reason, never a crash.
+    def _invalid(reason, dup_ledger=(), dup_log=()):
+        per_unit = {unit: {"ledger_count": 0, "log_count": 0,
+                           "count_diff": None, "ledger_total": None,
+                           "log_total": None, "total_diff": None,
+                           "ledger_unknown": 0, "log_unknown": 0,
+                           "not_applicable": False}
+                    for unit in UNITS}
+        return Reconciliation(
+            window=window, reconciled=False, per_unit=per_unit,
+            views=_three_views_rows([]),
+            coverage=Coverage(status="invalid", invalid_reason=reason,
+                              duplicate_ledger_ids=tuple(dup_ledger),
+                              duplicate_log_ids=tuple(dup_log),
+                              label=f"coverage invalid: {reason}",
+                              actions=LOW_COVERAGE_ACTIONS),
+            disposition=("NOT reconciled: invalid input "
+                         f"({reason}); window stays open"),
+            unknown_units=tuple(UNITS), identity_match=False,
+            duplicate_ledger_ids=tuple(dup_ledger),
+            duplicate_log_ids=tuple(dup_log), invalid_reason=reason)
+    if not isinstance(window, Window):
+        return _invalid("window must be a Window")
+    if not isinstance(denominator_complete, bool):
+        return _invalid("denominator_complete must be bool")
+    if isinstance(not_applicable_units, (str, bytes)):
+        return _invalid("not_applicable_units must be an iterable of units")
+    try:
+        na_list = list(not_applicable_units or ())
+    except TypeError:
+        return _invalid("not_applicable_units must be an iterable of units")
+    if not all(isinstance(u, str) for u in na_list) \
+            or len(set(na_list)) != len(na_list):
+        return _invalid("not_applicable_units must be unique unit strings")
+    na_units = frozenset(na_list)
     if not na_units <= frozenset(UNITS):
-        raise CostCallError(
+        return _invalid(
             f"not_applicable_units must be a subset of {UNITS}")
-    in_window = [r for r in ledger_rows if window.contains(r)]
+    def _rows_or_invalid(rows, name):
+        if isinstance(rows, (str, bytes)) or rows is None:
+            return None, f"{name} must be an iterable of CallRow", ()
+        try:
+            rows = list(rows)
+        except TypeError:
+            return None, f"{name} must be an iterable of CallRow", ()
+        if not all(isinstance(r, CallRow) for r in rows):
+            return None, f"{name} must contain CallRow only", ()
+        return rows, "", _duplicate_ids(rows)
+    ledger_all, err, dup_ledger = _rows_or_invalid(ledger_rows, "ledger_rows")
+    if err:
+        return _invalid(err)
+    if call_log_rows is None:
+        log_all, dup_log = [], ()
+    else:
+        log_all, err, dup_log = _rows_or_invalid(call_log_rows,
+                                                 "call_log_rows")
+        if err:
+            return _invalid(err, dup_ledger=dup_ledger)
+    in_window = [r for r in ledger_all if window.contains(r)]
     late = [r for r in in_window if r.recorded_at > window.late_cutoff]
     counted = [r for r in in_window if r.recorded_at <= window.late_cutoff]
-    log_in = [r for r in (call_log_rows or []) if window.contains(r)]
+    log_in = [r for r in log_all if window.contains(r)]
+    dup_ledger = _duplicate_ids(counted)
+    dup_log = _duplicate_ids(log_in)
 
-    ledger_totals = unit_totals(counted)
-    log_totals = unit_totals(log_in)
+    ledger_totals = _unit_totals_rows(counted)
+    log_totals = _unit_totals_rows(log_in)
     ledger_ids = [r.call_id for r in counted]
     log_ids = [r.call_id for r in log_in]
     identity_match = bool(log_ids) \
@@ -564,6 +746,8 @@ def reconcile(ledger_rows, call_log_rows, window: Window,
             reconciled = False
     cov = coverage(counted, log_in if call_log_rows is not None else None,
                    denominator_complete=denominator_complete)
+    if dup_ledger or dup_log:
+        reconciled = False
     if reconciled:
         disposition = ("reconciled: identity match, all applicable units "
                        "fully measured, count+total diff 0"
@@ -578,11 +762,13 @@ def reconcile(ledger_rows, call_log_rows, window: Window,
             "produces a revised reconciliation, labelled as such; "
             "no view from this window may be reported as final")
     return Reconciliation(window=window, reconciled=reconciled,
-                          per_unit=per_unit, views=three_views(counted),
+                          per_unit=per_unit, views=_three_views_rows(counted),
                           coverage=cov, late_rows=late,
                           disposition=disposition,
                           unknown_units=tuple(unknown_units),
-                          identity_match=identity_match)
+                          identity_match=identity_match,
+                          duplicate_ledger_ids=dup_ledger,
+                          duplicate_log_ids=dup_log)
 
 
 # ---------------------------------------------------------------- legacy
@@ -603,6 +789,10 @@ class LegacyRow:
     def __post_init__(self):
         if not (isinstance(self.entry_id, str) and self.entry_id.strip()):
             raise CostCallError("legacy entry_id is required")
+        for name in ("agent_id", "task_id", "call_id"):
+            v = getattr(self, name)
+            if v is not None and not (isinstance(v, str) and v.strip()):
+                raise CostCallError(f"{name} must be a non-empty string or None")
         if self.tier not in ("hub_measured", "self_reported", "subscription"):
             raise CostCallError(f"unknown legacy tier {self.tier!r}")
         if isinstance(self.amount_cents, bool) \
@@ -610,6 +800,11 @@ class LegacyRow:
                 or self.amount_cents < 0:
             raise CostCallError("amount_cents must be a strict int >= 0")
         _check_amount("usage_amount", self.usage_amount)
+        if self.usage_unit not in ("", "token", "tokens", "积分", "美元", "usd"):
+            raise CostCallError(f"unknown legacy usage_unit {self.usage_unit!r}")
+        if (self.usage_amount is None) != (self.usage_unit == ""):
+            raise CostCallError(
+                "usage_amount and usage_unit must be present together")
 
 
 def present_legacy(legacy_rows, new_rows):
@@ -618,11 +813,42 @@ def present_legacy(legacy_rows, new_rows):
     Legacy cents stay in their own bucket (never converted into, or
     added to, the new USD total). A legacy row whose call_id already
     has a new row is superseded: excluded from presented totals and
-    listed, so the same spend appears exactly once.
+    listed, so the same spend appears exactly once. Duplicate legacy
+    ``entry_id`` rows (B5) are explicitly flagged in
+    ``duplicate_entry_ids``/``duplicates`` and counted once (first
+    occurrence stands); duplicate new call_ids are likewise flagged
+    and first occurrence stands for supersession checks.
     """
-    new_call_ids = {r.call_id for r in new_rows}
+    if isinstance(legacy_rows, (str, bytes)) or legacy_rows is None:
+        raise CostCallError("legacy_rows must be an iterable of LegacyRow")
+    try:
+        legacy_rows = list(legacy_rows)
+    except TypeError:
+        raise CostCallError("legacy_rows must be an iterable of LegacyRow")
+    if not all(isinstance(r, LegacyRow) for r in legacy_rows):
+        raise CostCallError("legacy_rows must contain LegacyRow only")
+    if isinstance(new_rows, (str, bytes)) or new_rows is None:
+        raise CostCallError("new_rows must be an iterable of CallRow")
+    try:
+        new_rows = list(new_rows)
+    except TypeError:
+        raise CostCallError("new_rows must be an iterable of CallRow")
+    if not all(isinstance(r, CallRow) for r in new_rows):
+        raise CostCallError("new_rows must contain CallRow only")
+    duplicate_new_call_ids = _duplicate_ids(new_rows)
+    new_by_id = {}
+    for r in new_rows:
+        new_by_id.setdefault(r.call_id, r)
+    new_call_ids = set(new_by_id)
+    seen_entries, duplicates, duplicate_entry_ids = set(), [], []
     presented, superseded = [], []
     for row in legacy_rows:
+        if row.entry_id in seen_entries:
+            duplicates.append(row)
+            if row.entry_id not in duplicate_entry_ids:
+                duplicate_entry_ids.append(row.entry_id)
+            continue
+        seen_entries.add(row.entry_id)
         if row.call_id and row.call_id in new_call_ids:
             superseded.append(row)
         else:
@@ -632,13 +858,15 @@ def present_legacy(legacy_rows, new_rows):
         cell = by_tier.setdefault(row.tier, {"count": 0, "amount_cents": 0})
         cell["count"] += 1
         cell["amount_cents"] += row.amount_cents
-    new_by_id = {r.call_id: r for r in new_rows}
     superseded_without_usd = [
         r for r in superseded if new_by_id[r.call_id].usd is None]
     return {
         "legacy_by_tier": by_tier,          # cents, kept separate
         "presented_count": len(presented),
         "superseded": superseded,           # excluded: new row covers them
+        "duplicates": duplicates,           # excluded: entry_id repeats
+        "duplicate_entry_ids": duplicate_entry_ids,
+        "duplicate_new_call_ids": list(duplicate_new_call_ids),
         # Warning: legacy held the only amount and the new row's USD
         # is unknown; the spend must not silently become unknown.
         "superseded_without_usd": superseded_without_usd,
@@ -656,11 +884,21 @@ def validate_gpu_allocations(rows):
     """
     shares = {}
     violations = {}
+    if isinstance(rows, (str, bytes)) or rows is None:
+        return {"<malformed rows>": 1.0}
+    try:
+        rows = list(rows)
+    except TypeError:
+        return {"<malformed rows>": 1.0}
     for r in rows:
+        if not hasattr(r, "gpu_association"):
+            violations["<malformed row>"] = \
+                violations.get("<malformed row>", 0.0) + 1.0
+            continue
         if r.gpu_association != "allocated_by_time":
             continue
-        share = r.gpu_allocation_share
-        if not r.gpu_job_id:
+        share = getattr(r, "gpu_allocation_share", None)
+        if not getattr(r, "gpu_job_id", None):
             key = "<missing gpu_job_id>"
             violations[key] = violations.get(key, 0.0) + \
                 (share if isinstance(share, (int, float))

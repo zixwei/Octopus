@@ -126,19 +126,23 @@ class SecretsTest(unittest.TestCase):
 
 
 class ProductionZeroTest(unittest.TestCase):
-    base = {"max_id": 100, "captured_at": "2026-12-25T10:00:00-05:00"}
+    base = {"max_id": 100, "captured_at": "2026-12-25T10:00:00-05:00",
+            "known_non_drill_sources": ["fleet"]}
 
     def test_non_drill_new_listed_pass(self):
-        ev = [{"id": 101, "source": "fleet", "kind": "insert"},
-              {"id": 102, "source": "fleet", "kind": "update"},
-              {"id": 50, "source": "fleet", "kind": "delete"}]
+        ev = [{"id": 101, "source": "fleet", "origin": "fleet", "kind": "insert"},
+              {"id": 102, "source": "fleet", "origin": "fleet", "kind": "update"},
+              {"id": 50, "source": "fleet", "origin": "fleet", "kind": "delete"}]
         v = verify_production_zero(self.base, ev)
         self.assertEqual(v["status"], "PASS")
         self.assertEqual(v["evidence"]["non_drill_new_count"], 3)
         self.assertEqual(v["evidence"]["drill_new_count"], 0)
 
     def test_drill_new_fails(self):
-        v = verify_production_zero(self.base, [{"id": 101, "source": "restore-drill", "kind": "insert"}])
+        from app.hub_restore_drill_verify import DRILL_SOURCE
+        v = verify_production_zero(self.base, [{"id": 101, "source": DRILL_SOURCE,
+                                                "origin": DRILL_SOURCE,
+                                                "kind": "insert"}])
         self.assertEqual(v["status"], "FAIL")
 
     def test_unattributed_fails(self):
@@ -356,7 +360,8 @@ class FailOpenB1B2B4Test(unittest.TestCase):
         self.assertEqual(verify_production_zero(base, both)["status"], "FAIL")
         # Non-drill old-row mutation is attributed and listed, not skipped.
         v = verify_production_zero(
-            base, [{"id": 50, "kind": "update", "source": "fleet"}])
+            base, [{"id": 50, "kind": "update", "source": "fleet",
+                    "origin": "fleet"}])
         self.assertEqual(v["status"], "PASS")
         self.assertEqual(v["evidence"]["non_drill_new_count"], 1)
         # Insert contradicting baseline, bad kind/id/source, unscanned.
@@ -444,9 +449,11 @@ class AmdSecondRead1225Test(unittest.TestCase):
                 base, [{"id": 50, "kind": "update", "source": src}])["status"],
                 "FAIL", src)
         stale = [{"id": 101, "kind": "insert", "source": "fleet",
+                  "origin": "fleet",
                   "created_at": "2026-12-25T09:00:00-05:00"}]
         self.assertEqual(verify_production_zero(base, stale)["status"], "FAIL")
         fresh = [{"id": 101, "kind": "insert", "source": "fleet",
+                  "origin": "fleet",
                   "created_at": "2026-12-25T10:01:00-05:00"}]
         self.assertEqual(verify_production_zero(base, fresh)["status"], "PASS")
 
@@ -475,3 +482,210 @@ class AmdSecondRead1225Test(unittest.TestCase):
         self.assertEqual(sample_tasks(tasks(3), restored, seed=1)["status"],
                          "FAIL")
         self.assertEqual(aggregate([("cleanup", {})])["status"], "FAIL")
+
+
+class FailOpenB1B7DrillTest(unittest.TestCase):
+    """wuse PR #438 re-review FAIL B1-B4/B6 sibling probes, pinned."""
+
+    def test_b1_registry_exact_check_sets_and_evidence_allowlist(self):
+        from app.hub_restore_drill_verify import REQUIRED_SECTIONS
+        # Fabricated: minimum counts, every check named "x", {} evidence.
+        fabricated = {
+            name: {"status": "PASS", "evidence": {},
+                   "checks": [{"name": "x", "status": "PASS", "detail": ""}
+                              for _ in range(count)]}
+            for name, count in REQUIRED_SECTIONS.items()}
+        self.assertEqual(aggregate(fabricated)["status"], "FAIL")
+        # Real verdicts with one check renamed / duplicated / dropped.
+        renamed = full_verdicts()
+        renamed["cleanup"] = {**renamed["cleanup"], "checks": [
+            {**c, "name": "x"} if i == 0 else c
+            for i, c in enumerate(renamed["cleanup"]["checks"])]}
+        self.assertEqual(aggregate(renamed)["status"], "FAIL")
+        dup = full_verdicts()
+        dup["cleanup"] = {**dup["cleanup"], "checks":
+                          dup["cleanup"]["checks"] + [dup["cleanup"]["checks"][0]]}
+        self.assertEqual(aggregate(dup)["status"], "FAIL")
+        conflict = full_verdicts()
+        conflict["cleanup"] = {**conflict["cleanup"], "checks":
+                               conflict["cleanup"]["checks"] + [
+                                   {**conflict["cleanup"]["checks"][0],
+                                    "status": "FAIL"}]}
+        self.assertEqual(aggregate(conflict)["status"], "FAIL")
+        dropped = full_verdicts()
+        dropped["smoke"] = {**dropped["smoke"],
+                            "checks": dropped["smoke"]["checks"][:-1]}
+        self.assertEqual(aggregate(dropped)["status"], "FAIL")
+        # Evidence: empty, missing key, extra key, insane values.
+        for mutate in (
+                lambda ev: {},
+                lambda ev: {k: v for k, v in ev.items()
+                            if k != "scanned_at"},
+                lambda ev: {**ev, "extra_key": 1},
+                lambda ev: {**ev, "masterKey": "x"},
+                lambda ev: {**ev, "containers": ["residue"]},
+                lambda ev: {**ev, "scanned_at": None}):
+            bad = full_verdicts()
+            bad["cleanup"] = {**bad["cleanup"],
+                              "evidence": mutate(bad["cleanup"]["evidence"])}
+            self.assertEqual(aggregate(bad)["status"], "FAIL", mutate)
+        # Honest FAIL section still propagates FAIL (not malformed PASS).
+        honest = full_verdicts()
+        honest["cleanup"] = verify_cleanup(
+            {"containers": ["x"], "volumes": [], "temp_dirs": [],
+             "networks": [], "scanned_at": "2026-12-25T11:00:00-05:00"})
+        self.assertEqual(aggregate(honest)["status"], "FAIL")
+        self.assertEqual(aggregate(full_verdicts())["status"], "PASS")
+
+    def test_b2_pinned_drill_source_contract(self):
+        from app.hub_restore_drill_verify import DRILL_SOURCE
+        base = ProductionZeroTest.base
+        # Alias sources on old-row delete: unattributed, never non-drill.
+        for src in ("restore-test", "isolated-restore", "sandbox",
+                    "rehearsal", "yt6e0n", "restore-drill", "drill",
+                    "Restore_Drill", "yt6e0n-restore-drill-1"):
+            v = verify_production_zero(
+                base, [{"id": 50, "kind": "delete",
+                        "source": src, "origin": src}])
+            self.assertEqual(v["status"], "FAIL", src)
+            self.assertEqual(v["evidence"]["non_drill_new_count"], 0, src)
+        # source/origin disagreement, missing either side.
+        for ev in ({"id": 101, "kind": "insert", "source": "api",
+                    "origin": "drill"},
+                   {"id": 101, "kind": "insert", "source": "fleet",
+                    "origin": DRILL_SOURCE},
+                   {"id": 101, "kind": "insert", "source": DRILL_SOURCE,
+                    "origin": "fleet"},
+                   {"id": 101, "kind": "insert", "source": "fleet"},
+                   {"id": 101, "kind": "insert", "origin": "fleet"},
+                   {"id": 101, "kind": "insert", "source": " fleet",
+                    "origin": " fleet"}):
+            self.assertEqual(verify_production_zero(base, [ev])["status"],
+                             "FAIL", ev)
+        # Exact marker both sides = drill mutation, FAILs zero check.
+        v = verify_production_zero(
+            base, [{"id": 50, "kind": "delete", "source": DRILL_SOURCE,
+                    "origin": DRILL_SOURCE}])
+        self.assertEqual(v["status"], "FAIL")
+        self.assertEqual(v["evidence"]["drill_new_count"], 1)
+        # Declared known source both sides = attributed non-drill.
+        v = verify_production_zero(
+            base, [{"id": 50, "kind": "delete", "source": "fleet",
+                    "origin": "fleet"}])
+        self.assertEqual(v["status"], "PASS")
+        # No registry declared: any non-drill event is unattributed.
+        bare = {"max_id": 100, "captured_at": base["captured_at"]}
+        self.assertEqual(verify_production_zero(
+            bare, [{"id": 101, "kind": "insert", "source": "fleet",
+                    "origin": "fleet"}])["status"], "FAIL")
+        self.assertEqual(verify_production_zero(bare, [])["status"], "PASS")
+        # Registry may not contain the drill marker or duplicates.
+        for known in ([DRILL_SOURCE], ["fleet", "fleet"], [" fleet"], [7]):
+            bad_base = {**base, "known_non_drill_sources": known}
+            self.assertEqual(verify_production_zero(bad_base, [])["status"],
+                             "FAIL", known)
+
+    def test_b3_sample_fields_present_and_fixed_size(self):
+        # Missing-on-both-sides is vacuous, never PASS.
+        self.assertEqual(sample_tasks([{"id": 1}], [{"id": 1}],
+                                      seed=1)["status"], "FAIL")
+        partial = tasks(3)
+        for t in partial:
+            del t["details"]
+        self.assertEqual(sample_tasks(partial, copy.deepcopy(partial),
+                                      seed=1)["status"], "FAIL")
+        restored = tasks(3)
+        del restored[0]["title"]
+        self.assertEqual(sample_tasks(tasks(3), restored,
+                                      seed=1)["status"], "FAIL")
+        # Parameter must not shrink or enlarge the fixed sample.
+        for size in (1, 19, 21, 100, 20.0, True, "20"):
+            self.assertEqual(sample_tasks(tasks(100), tasks(100), seed=1,
+                                          sample_size=size)["status"],
+                             "FAIL", size)
+        v = sample_tasks(tasks(100), tasks(100), seed=1)
+        self.assertEqual(v["status"], "PASS")
+        self.assertEqual(len(v["evidence"]["sampled_ids"]), 20)
+        # Empty population is vacuous.
+        self.assertEqual(sample_tasks([], [], seed=1)["status"], "FAIL")
+
+    def test_b4_typed_manifest_files_paths_and_forbidden_families(self):
+        mt = ManifestTest(); m, o, f, c, sf = mt.ok_args()
+        for field, bad in (("backup_object", 123),
+                           ("backup_created_at", "garbage"),
+                           ("backup_created_at", 123),
+                           ("hub_image", 123),
+                           ("hub_image", ""),
+                           ("schema_version", "42"),
+                           ("schema_version", 42.0),
+                           ("schema_version", True),
+                           ("schema_version", 0)):
+            mm = copy.deepcopy(m); mm[field] = bad
+            self.assertEqual(verify_manifest(mm, o, f, c, sf)["status"],
+                             "FAIL", (field, bad))
+        extra = copy.deepcopy(m); extra["surprise"] = 1
+        self.assertEqual(verify_manifest(extra, o, f, c, sf)["status"],
+                         "FAIL")
+        # files: normalized duplicate / traversal / absolute / drive.
+        for files in ({"a.txt": H("b"), "./a.txt": H("c")},
+                      {"a.txt": H("b"), "a.txt/": H("b")},
+                      {"../etc/passwd": H("b")},
+                      {"a/../../etc/passwd": H("b")},
+                      {"/abs/a.txt": H("b")},
+                      {"C:/a.txt": H("b")},
+                      {"a\\b.txt": H("b")},
+                      {"": H("b")}, {}):
+            mm = copy.deepcopy(m); mm["files"] = files
+            self.assertEqual(verify_manifest(mm, o, files, c, sf)["status"],
+                             "FAIL", files)
+            self.assertEqual(verify_manifest(m, o, files, c, sf)["status"],
+                             "FAIL", ("measured", files))
+        # Normalized spelling of the same measured files still matches.
+        self.assertEqual(verify_manifest(
+            m, o, {"./fleet.db": H("b"), "secret-master.key.enc": H("c")},
+            c, sf)["status"], "PASS")
+        for key in ("masterKey", "encryptionKey", "signingKey",
+                    "accessKey", "auth", "sessionId", "pwd",
+                    "passphrase", "sshKey", "session_id", "auth_token",
+                    "x-auth", "my_key"):
+            self.assertTrue(find_forbidden_keys({"x": {key: 1}}), key)
+        # Timing key_wait metadata is not a secret value.
+        self.assertFalse(find_forbidden_keys(
+            {"key_wait_seconds": 600,
+             "rto_incl_key_wait_seconds": 2400}))
+
+    def test_b6_malformed_drill_inputs_fail_closed(self):
+        self.assertEqual(verify_timing("x")["status"], "FAIL")
+        self.assertEqual(verify_timing(None)["status"], "FAIL")
+        self.assertEqual(verify_timing(
+            TimingTest().ts(), rto_threshold="x")["status"], "FAIL")
+        self.assertEqual(verify_timing(
+            {**TimingTest().ts(), "surprise": 1})["status"], "FAIL")
+        self.assertEqual(sample_tasks("x", [], seed=1)["status"], "FAIL")
+        self.assertEqual(sample_tasks([], "x", seed=1)["status"], "FAIL")
+        self.assertEqual(verify_manifest("x", None, None, None,
+                                         None)["status"], "FAIL")
+        self.assertEqual(verify_production_zero("x", [])["status"], "FAIL")
+        self.assertEqual(verify_version_alignment("x", [])["status"], "FAIL")
+        self.assertEqual(verify_cleanup("x")["status"], "FAIL")
+        self.assertEqual(verify_cleanup(
+            {"containers": [], "volumes": [], "temp_dirs": [],
+             "networks": [], "scanned_at": "t"})["status"], "FAIL")
+        self.assertEqual(verify_smoke("x", "y")["status"], "FAIL")
+        self.assertEqual(verify_manifest_trust(123, None, "yes")["status"],
+                         "FAIL")
+        cyclic = {}
+        cyclic["self"] = cyclic
+        self.assertTrue(find_forbidden_keys(cyclic))
+
+
+class AmdGemmaSecondReadTest(unittest.TestCase):
+    def test_drill_marker_classifies_despite_malformed_timestamp(self):
+        from app.hub_restore_drill_verify import DRILL_SOURCE
+        base = ProductionZeroTest.base
+        v = verify_production_zero(
+            base, [{"id": 50, "kind": "insert", "source": DRILL_SOURCE,
+                    "origin": DRILL_SOURCE, "created_at": "garbage"}])
+        self.assertEqual(v["status"], "FAIL")
+        self.assertEqual(v["evidence"]["drill_new_count"], 1)
+        self.assertEqual(v["evidence"]["unattributed_new_ids"], [])

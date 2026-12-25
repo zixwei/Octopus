@@ -432,8 +432,10 @@ class FailOpenB3B5B6Test(unittest.TestCase):
         self.assertFalse(reconcile([row("c1", **full), row("c1", **full)],
                                    [row("c1", **full), row("c1", **full)],
                                    win, not_applicable_units=na).reconciled)
-        with self.assertRaises(CostCallError):
-            reconcile([], [], win, not_applicable_units=("bogus",))
+        # B6: bogus NA units are a fail-closed verdict, not a crash.
+        rec = reconcile([], [], win, not_applicable_units=("bogus",))
+        self.assertFalse(rec.reconciled)
+        self.assertIn("not_applicable_units", rec.invalid_reason)
 
     def test_b5_price_gpu_attempt_validity(self):
         other = PriceEntry("OTHER", 1.0, 2.0, "v1", "src")
@@ -522,3 +524,136 @@ class AmdSecondRead1225CostTest(unittest.TestCase):
             row(model=None)
         with self.assertRaises(CostCallError):
             PriceEntry(None, 1.0, 2.0, "v", "s")
+
+
+class FailOpenB5B6CostTest(unittest.TestCase):
+    """wuse PR #438 re-review FAIL B5/B6 sibling probes, pinned."""
+
+    def test_b5_coverage_and_legacy_duplicates_never_silent(self):
+        # Duplicate log ids: invalid, no percentage, duplicates named.
+        log = [row("a"), row("a"), row("b")]
+        cov = coverage([row("a")], log)
+        self.assertEqual(cov.status, "invalid")
+        self.assertIsNone(cov.attempt_coverage)
+        self.assertEqual(cov.duplicate_log_ids, ("a",))
+        cov = coverage([row("a"), row("a")], [row("a"), row("b")])
+        self.assertEqual(cov.status, "invalid")
+        self.assertEqual(cov.duplicate_ledger_ids, ("a",))
+        # Totals/views refuse duplicate call_ids outright.
+        with self.assertRaises(CostCallError):
+            unit_totals([row("a", tokens_in=1), row("a", tokens_in=1)])
+        with self.assertRaises(CostCallError):
+            three_views([row("a"), row("a")])
+        # Legacy duplicate entry_id: flagged, counted once.
+        legacy = [LegacyRow("e1", "xuse", None, "hub_measured", 100),
+                  LegacyRow("e1", "xuse", None, "hub_measured", 100)]
+        out = present_legacy(legacy, [])
+        self.assertEqual(out["duplicate_entry_ids"], ["e1"])
+        self.assertEqual(len(out["duplicates"]), 1)
+        self.assertEqual(out["presented_count"], 1)
+        self.assertEqual(
+            out["legacy_by_tier"]["hub_measured"]["amount_cents"], 100)
+        # Duplicate new call_ids flagged, first stands.
+        out = present_legacy(
+            [LegacyRow("e2", "xuse", None, "hub_measured", 50,
+                       call_id="c1")],
+            [row("c1", usd=1.0, usd_source="provider_reported"),
+             row("c1")])
+        self.assertEqual(out["duplicate_new_call_ids"], ["c1"])
+        self.assertEqual(out["superseded_without_usd"], [])
+
+    def test_b5_strict_construction_and_price_tokens(self):
+        # gpu_association without job/hours must not construct.
+        for kw in (dict(gpu_association="job_id"),
+                   dict(gpu_association="allocated_by_time",
+                        gpu_allocation_share=0.5),
+                   dict(gpu_association="bogus"),
+                   dict(gpu_job_id="j1"),
+                   dict(gpu_source="provider_reported"),
+                   dict(usd_source="bogus"),
+                   dict(usd_source="provider_reported"),  # usd is None
+                   dict(usd=1.0, usd_source="bogus"),
+                   dict(price_table_version="v1"),
+                   dict(usd=1.0, usd_source="provider_reported",
+                        price_source="src"),
+                   dict(tokens_in=100.0),
+                   dict(tokens_out=True)):
+            with self.assertRaises(CostCallError, msg=kw):
+                row(**kw)
+        # Coherent metadata without hours still constructs.
+        ok = row(gpu_association="job_id", gpu_job_id="j1",
+                 gpu_source="provider_reported")
+        self.assertEqual(ok.gpu_job_id, "j1")
+        # price_usd: bool/negative/float tokens and bogus entry rejected.
+        from app.cost_calls import price_usd
+        entry = PriceEntry("m", 1.0, 2.0, "v1", "src")
+        for tokens in ((True, 1), (-1, 1), (1.5, 1), (100.0, 1),
+                       ("100", 1), (1, float("nan"))):
+            with self.assertRaises(CostCallError, msg=tokens):
+                price_usd(entry, *tokens)
+        with self.assertRaises(CostCallError):
+            price_usd("bogus", 100, 100)
+        self.assertEqual(price_usd(entry, 1_000_000, 500_000), 2.0)
+        self.assertIsNone(price_usd(None, 100, 100))
+        # Legacy strict fields.
+        for args in (("e", 7, None, "hub_measured", 100),
+                     ("e", "xuse", None, "hub_measured", 100, 1.0, "bogus"),
+                     ("e", "xuse", None, "hub_measured", 100, None, "token"),
+                     ("e", "xuse", None, "hub_measured", 100, 1.0, "")):
+            with self.assertRaises(CostCallError, msg=args):
+                LegacyRow(*args)
+
+    def test_b6_malformed_cost_routing_fail_closed(self):
+        win = day_window(date(2026, 12, 21))
+        for rec in (reconcile([row("c1")], [row("c1")], win,
+                              not_applicable_units=5),
+                    reconcile(None, [], win),
+                    reconcile([], None, win),
+                    reconcile("x", [], win),
+                    reconcile([], [], "x"),
+                    reconcile([], [], win, denominator_complete="yes"),
+                    reconcile([row("c1")], [row("c1"), row("c1")], win)):
+            self.assertFalse(rec.reconciled)
+        self.assertIn("not_applicable_units",
+                      reconcile([], [], win,
+                                not_applicable_units=5).invalid_reason)
+        self.assertIn("ledger_rows",
+                      reconcile(None, [], win).invalid_reason)
+        dup = reconcile([row("c1")], [row("c1"), row("c1")], win)
+        self.assertEqual(dup.duplicate_log_ids, ("c1",))
+        self.assertEqual(coverage(None, []).status, "invalid")
+        self.assertEqual(coverage([], "x").status, "invalid")
+        self.assertEqual(coverage([], [], denominator_complete=1).status,
+                         "invalid")
+        for bad in (-5, "x", 1.5, True, None):
+            with self.assertRaises(ValueError, msg=bad):
+                sample_size_for_week(bad)
+        self.assertEqual(sample_size_for_week(0), 20)
+        # ConnectionError: failed attempt recorded, substitute serves.
+        seen = []
+        def flaky(model):
+            seen.append(model)
+            if len(seen) == 1:
+                raise ConnectionError("reset by peer")
+            return ok_resp("ok")
+        result = route_call("code", flaky)
+        self.assertEqual(result.switches, 1)
+        self.assertIn("connection_error", result.fallback_reason)
+        self.assertEqual(result.attempts[0].status, "failed")
+        self.assertEqual(result.attempts[0].reason, "connection_error")
+        self.assertEqual(len(result.attempts), 2)
+        # Pinned model connection error stops, attempt still recorded.
+        def pinned_caller(model):
+            raise ConnectionResetError("down")
+        with self.assertRaises(RoutingError) as ctx:
+            route_call("code", pinned_caller, pinned_model="Pinned")
+        self.assertEqual(len(ctx.exception.attempts), 1)
+        self.assertEqual(ctx.exception.attempts[0].reason,
+                         "connection_error")
+        # Malformed routing parameters are RoutingError, not crashes.
+        for kw in (dict(task_type=["code"]),
+                   dict(task_type="code", pinned_model=7),
+                   dict(task_type="code", root_call_id=7)):
+            task_type = kw.pop("task_type")
+            with self.assertRaises(RoutingError, msg=kw):
+                route_call(task_type, lambda m: ok_resp("ok"), **kw)

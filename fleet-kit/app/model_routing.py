@@ -13,9 +13,9 @@ against the AMD Token Lab model list; re-verify with ``models``
 before relying on them, the list can change). Then other connected
 APIs, then own token last.
 
-Fallback triggers: HTTP 429 / 503, empty reply, timeout, truncated
-reply (finish_reason=length), malformed reply (unparseable / missing
-content where content is required). Retry-After is honoured when the
+Fallback triggers: HTTP 429 / 503, empty reply, timeout, connection
+error, truncated reply (finish_reason=length), malformed reply
+(unparseable / missing content where content is required). Retry-After is honoured when the
 provider sends it (capped); otherwise exponential backoff. At most
 3 switches per single call; exceeding the cap stops the call and
 reports, it does not keep walking the chain.
@@ -251,15 +251,28 @@ def route_call(task_type, caller, *, pinned_model=None, sleep=lambda s: None,
     """Run one logical call through the routing table.
 
     ``caller(model) -> resp dict`` performs the provider call; it may
-    raise TimeoutError for a timeout trigger. ``sleep(seconds)`` is
+    raise TimeoutError (timeout trigger) or ConnectionError
+    (connection-error trigger, B6: recorded as a failed attempt and
+    substituted within the switch cap; pinned model stops).
+    ``sleep(seconds)`` is
     injected so tests never really wait. Returns RoutedResult; raises
     RoutingError when the switch cap is exceeded, the chain is
     exhausted, or a pinned model fails.
     """
+    if not callable(caller):
+        raise RoutingError("caller must be callable", [])
+    if not callable(sleep):
+        raise RoutingError("sleep must be callable", [])
+    if pinned_model is not None and not (
+            isinstance(pinned_model, str) and pinned_model.strip()):
+        raise RoutingError(f"invalid pinned_model {pinned_model!r}", [])
+    if root_call_id is not None and not (
+            isinstance(root_call_id, str) and root_call_id.strip()):
+        raise RoutingError(f"invalid root_call_id {root_call_id!r}", [])
     if pinned_model:
         chain = (pinned_model,)
     else:
-        if task_type not in ROUTING_TABLE:
+        if not isinstance(task_type, str) or task_type not in ROUTING_TABLE:
             raise RoutingError(f"unknown task_type {task_type!r}", [])
         chain = ROUTING_TABLE[task_type]
 
@@ -275,6 +288,8 @@ def route_call(task_type, caller, *, pinned_model=None, sleep=lambda s: None,
             resp = caller(model)
         except TimeoutError:
             resp, reason, http_status = None, "timeout", None
+        except ConnectionError:
+            resp, reason, http_status = None, "connection_error", None
         else:
             ok, reason = classify_response(resp)
             http_status = resp.get("status", 200) if isinstance(resp, dict) else None
@@ -347,7 +362,8 @@ def sampling_decision(pairs, candidate_passes, preferred_passes,
               candidate_critical_errors):
         if isinstance(v, bool) or not isinstance(v, int) or v < 0:
             return "insufficient_sample"
-    if candidate_passes > pairs or preferred_passes > pairs:
+    if candidate_passes > pairs or preferred_passes > pairs \
+            or candidate_critical_errors > pairs:
         return "insufficient_sample"
     if pairs < 20:
         return "insufficient_sample"
@@ -361,4 +377,16 @@ def sampling_decision(pairs, candidate_passes, preferred_passes,
 
 
 def sample_size_for_week(task_type_calls):
+    """max(20, ceil(10%)) for a strict-int weekly call count >= 0.
+
+    Malformed counts (negative, float, bool, string) raise an
+    explicit ValueError -- fail-closed validation, never a bare
+    arithmetic crash or a silently invented sample size (B6).
+    """
+    if isinstance(task_type_calls, bool) \
+            or not isinstance(task_type_calls, int) \
+            or task_type_calls < 0:
+        raise ValueError(
+            "task_type_calls must be a strict int >= 0, "
+            f"got {task_type_calls!r}")
     return max(20, math.ceil(0.10 * task_type_calls))

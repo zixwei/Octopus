@@ -23,7 +23,7 @@ AMD 三白名单 (Qwen4-35B-A3B / DeepSeek-V4.1-Flash / Gemma-4-31B-IT)
 
 | 项 | 规则 |
 |---|---|
-| 替补触发 | HTTP 429 / 503、空回复、超时、截断 (finish_reason=length)、格式坏 (无 choices/message/content 结构) |
+| 替补触发 | HTTP 429 / 503、空回复、超时、连接错误 (ConnectionError, 记失败 attempt 后替补)、截断 (finish_reason=length)、格式坏 (无 choices/message/content 结构) |
 | 等待 | 供应商给 Retry-After 就按它等 (上限 60 秒); 没给走指数退避 1s/2s/4s... 上限 30 秒 |
 | 切换上限 | 单次调用最多切换 3 次 (首选 + 3 次替补); 超限停并上报, 不继续走链, 不为够到 own_token 突破上限 |
 | 记账 | 每 attempt 一行成本账 (call_id 唯一键幂等, parent_call_id 关联根调用); 失败 attempt 用量记 NULL 不记 0 |
