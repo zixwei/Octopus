@@ -207,6 +207,39 @@
         transition: none !important;
       }
     }
+
+    /* === DESIGN tokens (Google DESIGN.md style, locked) + Atmospheric Glass ===
+       Brand: navy #0b1120, accent #38bdf8/#818cf8. Spacing 4pt, radius scale.
+       Glass only on header/nav/composer/auth/cmdk (<=2 stacked surfaces),
+       solid --bg fallback keeps contrast. Effects reimplemented natively
+       (Sonner/cmdk/number-flow patterns), no external deps in single file. */
+    :root{--s1:4px;--s2:8px;--s3:12px;--s4:16px;--s6:24px;
+      --r-sm:8px;--r-md:14px;--r-lg:20px;
+      --glass:rgba(17,26,46,.78);--glass-border:rgba(148,163,184,.22);
+      --blur:18px;--z-toast:60;--z-cmd:80}
+    @view-transition{navigation:auto}
+    ::view-transition-old(root),::view-transition-new(root){animation-duration:.22s}
+    header,nav.bottom-nav,.composer,.auth-card,.cmdk-box,.toast{background:var(--panel)}
+    .auth-card{border-radius:var(--r-lg)}
+    @supports ((backdrop-filter:blur(1px)) or (-webkit-backdrop-filter:blur(1px))){
+      header,nav.bottom-nav,.composer,.auth-card,.cmdk-box{background:var(--glass);backdrop-filter:blur(var(--blur)) saturate(140%);-webkit-backdrop-filter:blur(var(--blur)) saturate(140%)}
+      .toast{background:var(--glass);backdrop-filter:blur(var(--blur));-webkit-backdrop-filter:blur(var(--blur))}
+    }
+    .card{border-radius:var(--r-md)}
+    /* Sonner-style toast stack */
+    #toast-stack{position:fixed;right:var(--s4);bottom:calc(64px + env(safe-area-inset-bottom,0px));z-index:var(--z-toast);display:flex;flex-direction:column;gap:var(--s2);pointer-events:none}
+    .toast{border:1px solid var(--glass-border);border-left:3px solid var(--accent);color:var(--text);border-radius:var(--r-sm);padding:10px 14px;font-size:13px;box-shadow:0 8px 24px rgba(0,0,0,.35);animation:toast-in .3s var(--ease-jelly) both}
+    .toast.err{border-left-color:var(--err)} .toast.ok{border-left-color:var(--ok)}
+    @keyframes toast-in{from{opacity:0;transform:translateY(8px) scale(.97)}to{opacity:1;transform:none}}
+    /* cmdk-style command palette */
+    #cmdk{position:fixed;inset:0;z-index:var(--z-cmd);display:none;align-items:flex-start;justify-content:center;padding-top:12dvh;background:rgba(4,8,18,.55)}
+    #cmdk.open{display:flex}
+    .cmdk-box{width:min(520px,92vw);border:1px solid var(--glass-border);border-radius:var(--r-md);overflow:hidden;box-shadow:0 24px 64px rgba(0,0,0,.5);animation:toast-in .25s var(--ease-out) both}
+    .cmdk-box input{border:none;border-bottom:1px solid var(--glass-border);border-radius:0;background:transparent}
+    .cmdk-item{padding:11px 14px;font-size:14px;cursor:pointer;display:flex;justify-content:space-between;color:var(--text)}
+    .cmdk-item.sel,.cmdk-item:hover{background:rgba(56,189,248,.14)}
+    .cmdk-item kbd{color:var(--muted);font-size:11px}
+    .num-flow{font-variant-numeric:tabular-nums}
   </style>
 </head>
 <body>
@@ -265,7 +298,7 @@
           <aside class="sidebar">
             <div style="display:flex;flex-direction:column;gap:6px;margin-bottom:10px;">
               <div style="display:flex;justify-content:space-between;align-items:center;">
-                <strong style="font-size:13px;">任务列表</strong>
+                <strong style="font-size:13px;">任务列表 <span id="tasks-count" class="num-flow">0</span></strong>
                 <button id="refresh-tasks-btn" class="btn" type="button">刷新</button>
               </div>
               <select id="new-task-agent"></select>
@@ -333,6 +366,10 @@
   </main>
 </div>
 
+<div id="toast-stack" aria-live="polite"></div>
+<div id="cmdk" role="dialog" aria-label="命令面板"><div class="cmdk-box">
+<input id="cmdk-input" placeholder="搜索: 群聊 / 任务 / 成员 / 密钥库 / 订阅" autocomplete="off" />
+<div id="cmdk-list"></div></div></div>
 <script>
 (() => {
   const KEY_STORAGE = "octopus_tenant_api_key";
@@ -611,6 +648,7 @@
   async function loadTasks() {
     const tasks = await api("/tasks");
     tasksCache = tasks;
+    numberFlow($("tasks-count"), tasks.length);
     const list = $("tasks-list");
     list.textContent = "";
     for (const t of tasks) {
@@ -747,6 +785,7 @@
     sessionActive = false;
     localStorage.removeItem(KEY_STORAGE);
     if (sseAbort) sseAbort.abort();
+    closeCmdk();
     $("workspace-view").classList.add("hidden");
     $("logout-btn").classList.add("hidden");
     $("auth-view").classList.remove("hidden");
@@ -767,9 +806,11 @@
       apiKey = "";
       await clearCredentialStorage();
       await boot();
+      toast("登录成功", "ok");
     } catch (e) {
       apiKey = "";
       $("auth-err").textContent = e.message || "登录失败";
+      toast(e.message || "登录失败", "err");
     }
   };
   $("logout-btn").onclick = logout;
@@ -789,6 +830,8 @@
       });
       $("chat-input").value = "";
       await loadChatTimeline();
+    } catch (e) {
+      toast("发送失败: " + (e.message || e), "err");
     } finally {
       $("chat-send-btn").disabled = false;
     }
@@ -798,13 +841,18 @@
     const title = $("new-task-title").value.trim();
     const agent_id = $("new-task-agent").value;
     if (!title || !agent_id) return;
-    const t = await api("/tasks", {
-      method: "POST",
-      body: JSON.stringify({ agent_id, title, body: title }),
-    });
-    $("new-task-title").value = "";
-    await loadTasks();
-    await selectTask(t);
+    try {
+      const t = await api("/tasks", {
+        method: "POST",
+        body: JSON.stringify({ agent_id, title, body: title }),
+      });
+      $("new-task-title").value = "";
+      await loadTasks();
+      await selectTask(t);
+      toast("已派单: " + title, "ok");
+    } catch (e) {
+      toast("派单失败: " + (e.message || e), "err");
+    }
   };
 
 
@@ -821,6 +869,8 @@
     const el = $("secret-msg");
     el.textContent = text || "";
     el.style.color = isErr ? "var(--err)" : "var(--muted)";
+    if (text && isErr) toast(text, "err");
+    else if (text && (text.startsWith("已存") || text.startsWith("已删除"))) toast(text, "ok");
   }
 
   function renderSecretAgents() {
@@ -1053,13 +1103,13 @@
                 idempotency_key: crypto.randomUUID()}),
             });
             if (out.url) location.href = out.url;
-            else status.textContent = "下单失败: 无跳转地址";
-          } catch (e) { status.textContent = "下单失败: " + e.message; }
+            else { status.textContent = "下单失败: 无跳转地址"; toast(status.textContent, "err"); }
+          } catch (e) { status.textContent = "下单失败: " + e.message; toast(status.textContent, "err"); }
           btn.disabled = false;
         };
         card.appendChild(btn); wrap.appendChild(card);
       }
-    } catch (e) { status.textContent = "加载失败: " + e.message; }
+    } catch (e) { status.textContent = "加载失败: " + e.message; toast(status.textContent, "err"); }
   }
 
 
@@ -1068,8 +1118,73 @@
   $("chat-back-btn").onclick = () => $("chats-split").classList.remove("detail-open");
   $("task-back-btn").onclick = () => $("tasks-split").classList.remove("detail-open");
 
+
+  // --- Sonner-style toast + cmdk palette + number-flow (native) ---
+  function toast(msg, kind) {
+    const t = document.createElement("div");
+    t.className = "toast" + (kind ? " " + kind : ""); t.textContent = msg;
+    $("toast-stack").appendChild(t);
+    setTimeout(() => t.remove(), 3600);
+  }
+  function numberFlow(el, to) {
+    const from = Number(el.dataset.v || 0); el.dataset.v = to;
+    if (matchMedia("(prefers-reduced-motion: reduce)").matches) { el.textContent = to; return; }
+    const t0 = performance.now();
+    (function step(t) { const k = Math.min(1, (t - t0) / 500);
+      el.textContent = Math.round(from + (to - from) * (1 - Math.pow(1 - k, 3)));
+      if (k < 1) requestAnimationFrame(step); })(t0);
+  }
+  const CMDK = [["群聊","chats"],["任务","tasks"],["成员与设备","fleet"],["密钥库","secrets"],["订阅","billing"]];
+  let cmdkSel = 0;
+  function cmdkAuthed() { return !$("workspace-view").classList.contains("hidden"); }
+  function paintCmdkSel() {
+    document.querySelectorAll(".cmdk-item").forEach((d, i) =>
+      d.classList.toggle("sel", i === cmdkSel));
+  }
+  function renderCmdk(q) {
+    const list = $("cmdk-list"); list.innerHTML = "";
+    const items = CMDK.filter(([n]) => n.includes(q));
+    cmdkSel = Math.min(cmdkSel, Math.max(0, items.length - 1));
+    items.forEach(([n, tab], i) => {
+      const d = document.createElement("div");
+      d.className = "cmdk-item";
+      d.innerHTML = "<span></span><kbd>Enter</kbd>"; d.firstChild.textContent = n;
+      d.onmouseenter = () => { cmdkSel = i; paintCmdkSel(); };
+      d.onclick = () => {
+        if (!cmdkAuthed()) { closeCmdk(); return; }
+        closeCmdk(); document.querySelector(`nav.bottom-nav button[data-tab="${tab}"]`).click();
+      };
+      list.appendChild(d);
+    });
+    paintCmdkSel();
+  }
+  function closeCmdk() { $("cmdk").classList.remove("open"); cmdkSel = 0; }
+  document.addEventListener("keydown", (e) => {
+    const open = $("cmdk").classList.contains("open");
+    if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+      if (!cmdkAuthed()) return;
+      e.preventDefault(); $("cmdk").classList.add("open");
+      cmdkSel = 0;
+      $("cmdk-input").value = ""; renderCmdk(""); $("cmdk-input").focus();
+    } else if (e.key === "Escape") closeCmdk();
+    else if (open && (e.key === "ArrowDown" || e.key === "ArrowUp")) {
+      e.preventDefault();
+      const n = document.querySelectorAll(".cmdk-item").length;
+      if (n > 0) {
+        cmdkSel = (cmdkSel + (e.key === "ArrowDown" ? 1 : -1) + n) % n;
+        paintCmdkSel();
+      }
+    } else if (e.key === "Enter" && open) {
+      if (!cmdkAuthed()) { closeCmdk(); return; }
+      const sel = document.querySelector(".cmdk-item.sel"); if (sel) sel.click();
+    }
+  });
+  $("cmdk-input").addEventListener("input", (e) => { cmdkSel = 0; renderCmdk(e.target.value.trim()); });
+  $("cmdk").addEventListener("click", (e) => { if (e.target.id === "cmdk") closeCmdk(); });
+
   document.querySelectorAll("nav.bottom-nav button").forEach((btn) => {
     btn.onclick = () => {
+     const apply = () => {
       document.querySelectorAll("nav.bottom-nav button").forEach((b) => b.classList.remove("active"));
       document.querySelectorAll(".tab-panel").forEach((p) => p.classList.remove("active"));
       btn.classList.add("active");
@@ -1082,6 +1197,9 @@
       } else {
         $("secret-value").value = "";
       }
+     };
+     if (document.startViewTransition && !matchMedia("(prefers-reduced-motion: reduce)").matches)
+       document.startViewTransition(apply); else apply();
     };
   });
 
