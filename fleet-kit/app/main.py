@@ -1880,14 +1880,14 @@ def set_secret_grants(name: str, body: SecretGrantsIn,
 
 @app.get("/agent/secrets")
 def list_agent_secrets(auth=Depends(require_agent_auth)):
-    return vault_service.list_for_agent(auth["tenant_id"], auth["agent_id"])
+    return vault_service.list_for_agent(auth["tenant_id"], auth["agent_id"], requester_tenant_id=auth["tenant_id"])
 
 
 @app.get("/agent/secrets/{name}")
 def get_agent_secret(name: str, auth=Depends(require_agent_auth)):
     try:
         value = vault_service.get_for_agent(
-            auth["tenant_id"], auth["agent_id"], name)
+            auth["tenant_id"], auth["agent_id"], name, requester_tenant_id=auth["tenant_id"])
     except vault_service.VaultError as exc:
         # 403 for ungranted and nonexistent alike (no existence oracle);
         # the denial audit records who asked for which name.
