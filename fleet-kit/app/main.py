@@ -2961,7 +2961,7 @@ def _rest_confirm(auth, tenant_id, tool, operation, target, reason,
             tenant_id=tenant_id, operation=operation, target=target,
             # approval_id excluded: pending and granted calls for the
             # same payload must resolve to the same tracked req.
-            args={"tool": tool, "operation": operation, "target": target, "requester": auth["agent_id"]},
+            args={"tool": tool, "operation": operation, "target": target, "reason": reason, "requester": auth["agent_id"]},
             requester=auth["agent_id"], assignee=tenant_id,
             approval_id=approval_id)
         if approval_id:
