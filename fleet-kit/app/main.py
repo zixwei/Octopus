@@ -758,6 +758,132 @@ app.include_router(_plugins_router.router)
 from app.routers.costs import _cost_call  # noqa: E402,F401  (fleet deliver path)
 logger = logging.getLogger("agent_fleet_hub")
 
+# #yahj8m B1 wiring: JSON log formatter installed (sanitize in
+# formatter), alert sender = audit system.notice record + wake
+# attempt, background probe loop reports all four checks.
+metrics_service.install_json_logging()
+
+
+def _alert_sender(rule, severity, detail):
+    """Alert exit (design: Hub system.notice + wake). Success =
+    system.notice audit record stored; wake is attempted for the
+    operator console channel and its result counted, never faked."""
+    try:
+        audit.record("sys:operator", "system.notice", str(rule)[:128],
+                     {"severity": str(severity),
+                      "detail": metrics_service.sanitize_log_text(detail)})
+    except Exception:
+        logger.exception("alert system.notice record failed")
+        return False
+    try:
+        result = wake_notify.notify(
+            "sys:operator", "console", "fleet_urgent",
+            sender_agent_id="system", level="urgent")
+        metrics_service.REGISTRY.inc(
+            "hub_alert_wake_total",
+            {"channel": "wake",
+             "result": "ok" if result in ("queued", "coalesced")
+             else "fail"})
+    except Exception:
+        logger.exception("alert wake attempt failed")
+    return True
+
+
+metrics_service.ALERTS.sender = _alert_sender
+_AUDIT_CHECKPOINT = {"seq": 0, "hash": None}
+
+
+def _probe_tick():
+    """One probe round (threadpool): db/audit_chain/outbox/sse.
+    Failures report down/degraded and fire deduped alerts; a probe
+    error is itself a degraded check, never silent ok."""
+    probes = metrics_service.PROBES
+    # db
+    try:
+        pool = db.pool_stats()
+        down = isinstance(pool, dict) and bool(pool.get("error"))
+        probes.report("db", "down" if down else "ok",
+                      "pool error" if down else "")
+        waiting = pool.get("waiting") if isinstance(pool, dict) else None
+        if isinstance(waiting, (int, float)) \
+                and not isinstance(waiting, bool):
+            metrics_service.REGISTRY.set_gauge(
+                "hub_db_pool_waiting", waiting)
+    except Exception:
+        probes.report("db", "down", "pool_stats failed")
+    # audit_chain: incremental verify from kept checkpoint anchor
+    try:
+        result = audit.verify_chain(
+            after_seq=_AUDIT_CHECKPOINT["seq"],
+            anchor_hash=_AUDIT_CHECKPOINT["hash"])
+        if result.get("ok"):
+            _AUDIT_CHECKPOINT["seq"] = result.get("head_seq") or 0
+            _AUDIT_CHECKPOINT["hash"] = result.get("head_hash")
+            probes.report("audit_chain", "ok")
+            metrics_service.REGISTRY.set_gauge(
+                "hub_audit_head_seq", _AUDIT_CHECKPOINT["seq"])
+            metrics_service.REGISTRY.inc(
+                "hub_audit_verify_total", {"result": "ok"})
+        else:
+            probes.report("audit_chain", "down",
+                          "chain verify failed")
+            metrics_service.REGISTRY.inc(
+                "hub_audit_verify_total", {"result": "fail"})
+            metrics_service.ALERTS.fire(
+                "audit_chain", "p0", "audit chain verify failed")
+    except Exception:
+        probes.report("audit_chain", "degraded", "verify error")
+        metrics_service.ALERTS.fire(
+            "audit_chain", "p1", "audit chain verify error")
+    # outbox + sse from forwarder status
+    try:
+        status = events_service.forwarder_status()
+        head = db.get_max_hub_event_seq()
+        pending = max(0, (head or 0) - (status.get("last_seen_seq") or 0))
+        metrics_service.REGISTRY.set_gauge("hub_outbox_pending", pending)
+        metrics_service.REGISTRY.set_gauge(
+            "hub_sse_connections", status.get("subscribers") or 0)
+        metrics_service.REGISTRY.set_gauge(
+            "hub_events_unknown_schema_version_total",
+            events_service.unknown_version_skipped_count())
+        stale = status.get("last_poll_age_seconds")
+        if pending > 1000:
+            probes.report("outbox", "degraded",
+                          f"backlog {pending} over 1000")
+            metrics_service.ALERTS.fire(
+                "outbox_backlog", "p1", f"pending={pending}")
+        elif stale is not None and stale > 60:
+            probes.report("outbox", "degraded", "forwarder stale")
+            metrics_service.ALERTS.fire(
+                "outbox_stale", "p1", f"stale={int(stale)}s")
+        else:
+            probes.report("outbox", "ok")
+        if status.get("last_error"):
+            probes.report("sse", "degraded", "forwarder poll error")
+        else:
+            probes.report("sse", "ok")
+    except Exception:
+        probes.report("outbox", "degraded", "probe error")
+        probes.report("sse", "degraded", "probe error")
+
+
+async def _probe_loop():
+    interval = 15.0
+    try:
+        interval = float(os.environ.get(
+            "AI_FLEET_PROBE_INTERVAL_SECONDS", "15"))
+    except ValueError:
+        interval = 15.0
+    while True:
+        try:
+            await run_in_threadpool(_probe_tick)
+        except Exception:
+            logger.exception("probe tick failed")
+        await asyncio.sleep(max(1.0, interval))
+
+
+_PROBE_TASK = None
+
 # #e4rha2/#dr55ju production wiring singletons (cards_wiring).
 _CARDS_HEALTH, _CARDS_CONFIRM = cards_wiring.make_production(
     approvals_service, logger)
@@ -918,6 +1044,15 @@ async def _start_cards_confirm():
     if _CARDS_CONFIRM_TASK is not None and not _CARDS_CONFIRM_TASK.done():
         _CARDS_CONFIRM_TASK.cancel()
     _CARDS_CONFIRM_TASK = asyncio.create_task(_CARDS_CONFIRM.confirm_loop())
+
+
+@app.on_event("startup")
+async def _start_probes():
+    """#yahj8m B1: background probe loop (same restart shape)."""
+    global _PROBE_TASK
+    if _PROBE_TASK is not None and not _PROBE_TASK.done():
+        _PROBE_TASK.cancel()
+    _PROBE_TASK = asyncio.create_task(_probe_loop())
 
 
 @app.on_event("shutdown")
