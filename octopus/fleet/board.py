@@ -857,7 +857,16 @@ class Board:
             if t.status != TaskStatus.IN_REVIEW:
                 raise FleetError(f"{task_id} is not in review")
             reviewer = self._norm(reviewer)
-            if reviewer == t.holder:
+            # Executor of record: current attempt + last attempt roles.
+            # Holder can diverge (legacy/imported rows: holder None or
+            # another agent while executor delivered), so self-accept
+            # checks must compare against the attempt roles, not only
+            # t.holder (wuse #433 B2).
+            executor_roles = {self._norm(a.role) for a in t.attempts
+                              if a.id == t.current_attempt} \
+                | ({self._norm(t.attempts[-1].role)} if t.attempts else set())
+            executor_roles.discard(None)
+            if reviewer == t.holder or reviewer in executor_roles:
                 raise FleetError("executor may not accept own task （执行者不能自己标完成）")
             if reviewer == LEAD_ROLE:
                 # Complete deadlock (cw-wk21tf): dispatcher == holder and
@@ -865,7 +874,8 @@ class Board:
                 # server-side only, fleet.review) unable to accept a
                 # delivered card. Lead non-holder may review with a note;
                 # lead == holder is self-acceptance and refused.
-                if t.holder is not None and self._norm(actor) == t.holder:
+                if self._norm(actor) == t.holder \
+                        or self._norm(actor) in executor_roles:
                     raise FleetError(
                         "executor may not accept own task; lead holder included")
                 if self._norm(actor) in {self._norm(t.dispatcher),

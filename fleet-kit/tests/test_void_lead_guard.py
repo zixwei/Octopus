@@ -288,3 +288,45 @@ def test_unconfigured_lead_complete_fails_closed(client, monkeypatch):
                     json={"reason": "x"}, headers=LEAD)
     assert r.status_code == 409, r.text
     assert _status(client, "T-V18")["status"] == "in_review"
+
+
+def test_deliver_notification_sender_is_delivering_agent(client):
+    # B1 regression pin (#433): deliver() referenced undefined `actor`;
+    # the fleet_review notification must be created with
+    # sender_agent_id = the delivering agent.
+    _deadlocked(client, "T-V19")
+    from app import storage as db
+
+    rows = [d for d in db.list_deliveries("tenant-a", task_id="T-V19")
+            if d["kind"] == "fleet_review"]
+    assert len(rows) == 1, rows
+    assert rows[0]["recipient_agent_id"] == "researcher", rows[0]
+    assert rows[0]["sender_agent_id"] == "coder", rows[0]
+
+
+def test_lead_executor_diverged_holder_complete_refused(client):
+    # B2 regression pin (#433): executor == lead-agent but holder
+    # diverged to None / another agent (legacy/imported rows) must
+    # still refuse lead self-accept; holder-only comparison let it
+    # through to DONE.
+    from app import _p0_path  # noqa: F401
+    from octopus.fleet import Board, FleetError
+    from octopus.fleet.constants import LEAD_ROLE
+    from octopus.fleet.models import TaskStatus
+
+    for holder in (None, "coder"):
+        board = Board()
+        board.add_task("T-B2", "t", dispatcher="coder",
+                       reviewer="researcher", assignee="lead-agent")
+        attempt = board.claim("T-B2", "lead-agent")
+        assert board.deliver(attempt, "lead-agent", "out") is True
+        task = board.tasks["T-B2"]
+        assert task.status == TaskStatus.IN_REVIEW
+        task.holder = holder  # diverged legacy/imported state
+        with pytest.raises(FleetError):
+            board.review("T-B2", LEAD_ROLE, True, note="self accept",
+                         actor="lead-agent")
+        assert task.status == TaskStatus.IN_REVIEW
+        # Legitimate reviewer original path still completes.
+        board.review("T-B2", "researcher", True)
+        assert task.status == TaskStatus.DONE
