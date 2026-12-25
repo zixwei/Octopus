@@ -4,7 +4,7 @@ from app.hub_upgrade_integration import *
 def test_guard_replay_10x_one_create():
     conn = sqlite3.connect(":memory:")
     calls = []
-    results = [guard_create(conn, "evt1", "hub", "mirror", lambda: calls.append(1) or "card-1")[0] for _ in range(10)]
+    results = [guard_create(conn, "evt1", "hub", "mirror", lambda: (__import__('time').sleep(0.2), calls.append(1), 'card-1')[2])[0] for _ in range(10)]
     assert len(calls) == 1 and set(results) == {"card-1"}
 
 def test_tenant_reject():
@@ -32,7 +32,7 @@ def test_guard_concurrent_8_threads_one_create():
     calls = []
     def worker(results):
         c = sqlite3.connect(path, timeout=10)
-        results.append(guard_create(c, "evt1", "hub", "mirror", lambda: calls.append(1) or "card-1"))
+        results.append(guard_create(c, "evt1", "hub", "mirror", lambda: (__import__('time').sleep(0.2), calls.append(1), 'card-1')[2]))
     results = []; threads = [threading.Thread(target=worker, args=(results,)) for _ in range(8)]
     [th.start() for th in threads]; [th.join() for th in threads]
     assert len(calls) == 1, calls
@@ -48,6 +48,17 @@ def test_tenant_missing_rejected():
 
 def test_reconcile_missing_identity_unknown():
     out = reconcile_existing_mirrors([{"id": 1}, {"id": 2}])
+    assert all(o["action"] == "unknown_needs_identity" for o in out)
+
+def test_tenant_whitespace_and_nonstr_rejected():
+    for owner, req in [(" ", " "), (["a"], ["a"]), ("a", " ")]:
+        try:
+            check_tenant_access(owner, req); assert False, (owner, req)
+        except PermissionError:
+            pass
+
+def test_reconcile_nondict_unknown():
+    out = reconcile_existing_mirrors([None, "x", ["y"]])
     assert all(o["action"] == "unknown_needs_identity" for o in out)
 
 if __name__ == "__main__":
