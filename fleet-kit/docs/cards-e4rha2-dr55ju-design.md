@@ -40,3 +40,14 @@ DB 断连单独防抖: 连续失败达阈值 (默认 3) 才进告警流, 连续�
 ## 测试
 test_cards.py 覆盖两卡全部条件 + Gemma 边界 (窗内级别跳变, 恢复后新周期, deadline 后 confirm 输, 改派后旧人确认拒, 重启恢复计时).
 真机/生产接线: UNKNOWN, 本包为设计+骨架, 不算接生产路径.
+
+## wuse FAIL B1-B4 对照 (2026-12-25, AMD DeepSeek-V4.1-Flash 二读)
+| 项 | 修法 | pin 测试 |
+|---|---|---|
+| B1 wiring | wiring.py 适配层接真入口: main.py GET /health payload -> HealthAlertWiring.health_tick; mcp_policy.classify CONFIRM -> McpConfirmWiring.mcp_gate 建 ConfirmEngine req 并镜像 approvals.request_approval; confirm_tick 催办/超时. UNKNOWN: main.py 路由尚未 import 本模块, 生产 scheduler 未接, 不算已接生产 | test_b1_wiring_health_and_mcp_gate (fake 真入口 callable) |
+| B2 R-01 fail-closed | 无 hook/不可调用/抛异常/返回非 True 一律 rejected R01; reject 决策不经 hook (安全方向) | test_b2_r01_missing_or_raising_hook_rejects |
+| B3 immediate 跨类首报 | cycle 记 reported_immediate 集合; warning metric t0 后 security t60 必报 immediate, 同类后续去重, 另一 immediate 类再报 | test_b3_immediate_cross_class_not_swallowed |
+| B4 reminder 晚 tick | 不 coalesce: 21h 晚 tick 补 slots1-5 各一次按序, reminded_slots 持久化幂等 | test_b4_late_tick_backfills_slots_1_to_5 |
+| B4 reassign 过 deadline | reassign now>=deadline 直接 timeout_rejected 终态, 不改派不放行 | test_b4_reassign_past_deadline_timeout_terminal |
+| Minor | invalid severity 返回 invalid 事件不 KeyError 不建 cycle; envelope 字段须非空字符串否则 UNREGISTERED | test_minor_* |
+测试: 19/19 PASS (原12+新7).
