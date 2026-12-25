@@ -419,24 +419,36 @@ def mirror(tenant_id, payload, *, now=None):
     from_text, text_unresolved = parse_text_mentions(text, reg)
     named = list(dict.fromkeys(named + from_text))
     unresolved += [t for t in text_unresolved if t not in unresolved]
-    # Item7 wiring: mirror booking runs under the idempotency guard, so a
-    # replayed mirror POST creates once; concurrent replays poll and then
-    # report replay instead of double-booking. Pending (winner still
-    # creating past wait) is a retryable 409, never a second create.
-    booked_holder = {}
-    def _book():
-        booked_holder["booked"] = record_named(
-            tenant_id, channel="crosswalk_mirror", message_ref=message_ref,
-            sender=sender, named_for=named, created_at=created, wake=False,
-            now=now)
-        return message_ref
-    with db.connect() as conn:
-        ensure_tables(conn)
-        result_id, created_new = guard_create(
-            conn, f"{tenant_id}:{message_ref}", "crosswalk_mirror", "mirror", _book)
-    if result_id is None:
-        raise NamedAckError(409, "mirror booking in progress; retry")
-    booked = booked_holder.get("booked", [])
+    # Item7 wiring [B1]: per-named-agent guard key, NOT one whole-mirror
+    # key. A whole-package key swallows expansion: subset {A} first, then
+    # expanded {A,B} replayed as done and B never booked. Per-agent keys
+    # book only the delta; same-set replay books []. record_named itself
+    # is PK INSERT OR IGNORE, so a crash between record and guard-done
+    # replays as a no-op record, never a double book. Pending (winner
+    # still creating past wait) is a retryable 409 for that agent.
+    booked, created_any = [], False
+    for agent_id in named:
+        if not agent_id or agent_id == sender:
+            continue
+        holder = {}
+        def _book(agent_id=agent_id, holder=holder):
+            holder["booked"] = record_named(
+                tenant_id, channel="crosswalk_mirror",
+                message_ref=message_ref, sender=sender,
+                named_for=[agent_id], created_at=created, wake=False,
+                now=now)
+            return agent_id
+        with db.connect() as conn:
+            ensure_tables(conn)
+            result_id, created_new = guard_create(
+                conn, f"{tenant_id}:{message_ref}:{agent_id}",
+                "crosswalk_mirror", "mirror", _book)
+        if result_id is None:
+            raise NamedAckError(409, "mirror booking in progress; retry")
+        if created_new:
+            created_any = True
+            booked.extend(holder.get("booked", []))
+    created_new = created_any
     if unresolved:
         with db.connect() as conn:
             ensure_tables(conn)
