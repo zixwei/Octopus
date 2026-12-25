@@ -338,6 +338,7 @@ from app.messaging.envelope_schema import EnvelopeError
 from app.messaging.bus import bus
 from app import orchestration
 from app import traffic as traffic_service
+from app.observability import metrics as metrics_service
 from app import storage as db
 from app import events as events_service
 from app import outbox as outbox_service
@@ -428,6 +429,8 @@ class _HubGZipMiddleware(_GZipMiddleware):
 # gzip: it must see the identity body; gzip stays outermost so
 # 304 empty bodies never gain Content-Encoding (#jty691 D1/D4).
 app.add_middleware(traffic_service.TrafficMiddleware)
+app.add_middleware(metrics_service.MetricsMiddleware,
+                   route_template=traffic_service.route_template)
 app.add_middleware(_HubGZipMiddleware, minimum_size=256)
 
 
@@ -755,6 +758,171 @@ app.include_router(_plugins_router.router)
 from app.routers.costs import _cost_call  # noqa: E402,F401  (fleet deliver path)
 logger = logging.getLogger("agent_fleet_hub")
 
+# #yahj8m B1 wiring: JSON log formatter installed (sanitize in
+# formatter), alert sender = audit system.notice record + wake
+# attempt, background probe loop reports all four checks.
+metrics_service.install_json_logging()
+
+
+def _alert_wake_targets():
+    """Real operator wake targets: the configured fleet lead agent
+    per tenant (AI_FLEET_FLEET_LEAD_AGENT {tenant: agent_id}).
+    No agents live in sys:operator, so waking there was a dead leg
+    (always no_channel). Malformed config = no targets, fail
+    closed, never a guessed recipient."""
+    raw = os.environ.get(fleet_service.LEAD_AGENT_ENV, "")
+    if not raw:
+        return []
+    try:
+        parsed = json.loads(raw)
+    except (json.JSONDecodeError, ValueError):
+        return []
+    if not isinstance(parsed, dict):
+        return []
+    targets = []
+    for tenant_id, agent_id in sorted(parsed.items()):
+        if (isinstance(tenant_id, str) and tenant_id.strip()
+                and isinstance(agent_id, str) and agent_id.strip()):
+            targets.append((tenant_id.strip(),
+                            agent_id.strip().lower()))
+    return targets
+
+
+def _alert_sender(rule, severity, detail):
+    """Alert exit (design: Hub system.notice + wake). Success =
+    system.notice audit record stored AND at least one real lead
+    wake queued/coalesced. Audit-only (no_channel / downgraded /
+    batched / ignored / no configured lead) is failure: the dedup
+    window is not committed and health degrades, never a silent
+    audit line nobody is woken by. Per-target outcomes counted."""
+    try:
+        audit.record("sys:operator", "system.notice", str(rule)[:128],
+                     {"severity": str(severity),
+                      "detail": metrics_service.sanitize_log_text(detail)})
+    except Exception:
+        logger.exception("alert system.notice record failed")
+        return False
+    targets = _alert_wake_targets()
+    if not targets:
+        metrics_service.REGISTRY.inc(
+            "hub_alert_wake_total",
+            {"channel": "wake", "result": "fail"})
+        logger.warning(
+            "alert wake: no fleet lead configured (%s unset/empty)",
+            fleet_service.LEAD_AGENT_ENV)
+        return False
+    woken = False
+    for tenant_id, agent_id in targets:
+        try:
+            result = wake_notify.notify(
+                tenant_id, agent_id, "fleet_urgent",
+                sender_agent_id="system", level="urgent")
+        except Exception:
+            logger.exception("alert wake attempt failed")
+            result = "ignored"
+        ok = result in ("queued", "coalesced")
+        woken = woken or ok
+        metrics_service.REGISTRY.inc(
+            "hub_alert_wake_total",
+            {"channel": "wake", "result": "ok" if ok else "fail"})
+    return woken
+
+
+metrics_service.ALERTS.sender = _alert_sender
+_AUDIT_CHECKPOINT = {"seq": 0, "hash": None}
+
+
+def _probe_tick():
+    """One probe round (threadpool): db/audit_chain/outbox/sse.
+    Failures report down/degraded and fire deduped alerts; a probe
+    error is itself a degraded check, never silent ok."""
+    probes = metrics_service.PROBES
+    # db
+    try:
+        pool = db.pool_stats()
+        down = isinstance(pool, dict) and bool(pool.get("error"))
+        probes.report("db", "down" if down else "ok",
+                      "pool error" if down else "")
+        waiting = pool.get("waiting") if isinstance(pool, dict) else None
+        if isinstance(waiting, (int, float)) \
+                and not isinstance(waiting, bool):
+            metrics_service.REGISTRY.set_gauge(
+                "hub_db_pool_waiting", waiting)
+    except Exception:
+        probes.report("db", "down", "pool_stats failed")
+    # audit_chain: incremental verify from kept checkpoint anchor
+    try:
+        result = audit.verify_chain(
+            after_seq=_AUDIT_CHECKPOINT["seq"],
+            anchor_hash=_AUDIT_CHECKPOINT["hash"])
+        if result.get("ok"):
+            _AUDIT_CHECKPOINT["seq"] = result.get("head_seq") or 0
+            _AUDIT_CHECKPOINT["hash"] = result.get("head_hash")
+            probes.report("audit_chain", "ok")
+            metrics_service.REGISTRY.set_gauge(
+                "hub_audit_head_seq", _AUDIT_CHECKPOINT["seq"])
+            metrics_service.REGISTRY.inc(
+                "hub_audit_verify_total", {"result": "ok"})
+        else:
+            probes.report("audit_chain", "down",
+                          "chain verify failed")
+            metrics_service.REGISTRY.inc(
+                "hub_audit_verify_total", {"result": "fail"})
+            metrics_service.ALERTS.fire(
+                "audit_chain", "p0", "audit chain verify failed")
+    except Exception:
+        probes.report("audit_chain", "degraded", "verify error")
+        metrics_service.ALERTS.fire(
+            "audit_chain", "p1", "audit chain verify error")
+    # outbox + sse from forwarder status
+    try:
+        status = events_service.forwarder_status()
+        head = db.get_max_hub_event_seq()
+        pending = max(0, (head or 0) - (status.get("last_seen_seq") or 0))
+        metrics_service.REGISTRY.set_gauge("hub_outbox_pending", pending)
+        metrics_service.REGISTRY.set_gauge(
+            "hub_sse_connections", status.get("subscribers") or 0)
+        metrics_service.REGISTRY.set_gauge(
+            "hub_events_unknown_schema_version_total",
+            events_service.unknown_version_skipped_count())
+        stale = status.get("last_poll_age_seconds")
+        if pending > 1000:
+            probes.report("outbox", "degraded",
+                          f"backlog {pending} over 1000")
+            metrics_service.ALERTS.fire(
+                "outbox_backlog", "p1", f"pending={pending}")
+        elif stale is not None and stale > 60:
+            probes.report("outbox", "degraded", "forwarder stale")
+            metrics_service.ALERTS.fire(
+                "outbox_stale", "p1", f"stale={int(stale)}s")
+        else:
+            probes.report("outbox", "ok")
+        if status.get("last_error"):
+            probes.report("sse", "degraded", "forwarder poll error")
+        else:
+            probes.report("sse", "ok")
+    except Exception:
+        probes.report("outbox", "degraded", "probe error")
+        probes.report("sse", "degraded", "probe error")
+
+
+async def _probe_loop():
+    interval = 15.0
+    try:
+        interval = float(os.environ.get(
+            "AI_FLEET_PROBE_INTERVAL_SECONDS", "15"))
+    except ValueError:
+        interval = 15.0
+    while True:
+        try:
+            await run_in_threadpool(_probe_tick)
+        except Exception:
+            logger.exception("probe tick failed")
+        await asyncio.sleep(max(1.0, interval))
+
+
+_PROBE_TASK = None
+
 # #e4rha2/#dr55ju production wiring singletons (cards_wiring).
 _CARDS_HEALTH, _CARDS_CONFIRM = cards_wiring.make_production(
     approvals_service, logger)
@@ -915,6 +1083,15 @@ async def _start_cards_confirm():
     if _CARDS_CONFIRM_TASK is not None and not _CARDS_CONFIRM_TASK.done():
         _CARDS_CONFIRM_TASK.cancel()
     _CARDS_CONFIRM_TASK = asyncio.create_task(_CARDS_CONFIRM.confirm_loop())
+
+
+@app.on_event("startup")
+async def _start_probes():
+    """#yahj8m B1: background probe loop (same restart shape)."""
+    global _PROBE_TASK
+    if _PROBE_TASK is not None and not _PROBE_TASK.done():
+        _PROBE_TASK.cancel()
+    _PROBE_TASK = asyncio.create_task(_probe_loop())
 
 
 @app.on_event("shutdown")
@@ -1131,6 +1308,20 @@ async def health():
                                           os.environ.get("OCTOPUS_COMMIT") or "")
                           else "unknown"),
                "db_pool": db.pool_stats()}
+    # #yahj8m: itemized checks from cached probes (no DB query on
+    # this path beyond pool_stats); unknown probe = degraded check,
+    # only a down check flips status. Public face: conclusions only.
+    try:
+        _pool = payload["db_pool"]
+        metrics_service.PROBES.report(
+            "db", "down" if (isinstance(_pool, dict)
+                             and _pool.get("error")) else "ok")
+        _checks = metrics_service.PROBES.snapshot()
+        payload["checks"] = _checks
+        if metrics_service.PROBES.overall(_checks) == "down":
+            payload["status"] = "degraded"
+    except Exception:
+        logger.exception("health checks failed")
     # #e4rha2: feed the real health payload into alert grading/dedup.
     # Alerting must never take /health down.
     try:
@@ -7233,6 +7424,24 @@ def ops_envelope(auth=Depends(require_operator_auth)):
     stock p99 measurement), operator only."""
     from app.messaging.envelope_schema import counters_snapshot
     return counters_snapshot()
+
+
+@app.get("/ops/metrics")
+def ops_metrics(format: str = Query("prometheus"),
+                auth=Depends(require_operator_auth)):
+    """#yahj8m O1: operator metrics, dual format (wuse PASS).
+    Label whitelist enforced in registry; no tenant/agent/task
+    labels. Rendering reads process memory only, no DB query."""
+    if format == "json":
+        snap = metrics_service.REGISTRY.snapshot()
+        snap["checks"] = metrics_service.PROBES.snapshot()
+        return snap
+    if format != "prometheus":
+        raise HTTPException(status_code=400,
+                            detail="format=prometheus|json")
+    return PlainTextResponse(
+        metrics_service.REGISTRY.render_prometheus(),
+        media_type="text/plain; version=0.0.4")
 
 
 @app.get("/ops/traffic")

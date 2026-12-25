@@ -33,6 +33,8 @@ from app.messaging import clean_surrogates_deep, loads_stored_json
 logger = logging.getLogger(__name__)
 
 _unknown_version_skipped = 0
+_forwarder = {"last_seen_seq": 0, "last_poll_at": None,
+              "last_error": None}
 
 
 def unknown_version_skipped_count() -> int:
@@ -52,6 +54,19 @@ def _count_message_envelope(envelope) -> bool:
     from app.messaging.envelope_schema import read_envelope
     _env, status = read_envelope(envelope)
     return status == "dead_letter"
+
+
+def forwarder_status() -> dict:
+    """#yahj8m B1: live forwarder state for outbox/sse probes."""
+    import time as _time
+    last = _forwarder["last_poll_at"]
+    return {
+        "last_seen_seq": _forwarder["last_seen_seq"],
+        "last_poll_age_seconds":
+            None if last is None else max(0.0, _time.time() - last),
+        "last_error": _forwarder["last_error"],
+        "subscribers": registry.count(),
+    }
 
 
 def _skip_unknown_version(envelope, tenant_seq) -> bool:
@@ -193,10 +208,14 @@ async def forwarder_loop():
     # #tm1ktj: pooled borrow can wait under contention; never block
     # the event loop on it (same pattern as fleet.sweep_loop).
     last_seen_seq = await run_in_threadpool(db.get_max_hub_event_seq)
+    _forwarder["last_seen_seq"] = last_seen_seq
     while True:
         try:
             rows = await run_in_threadpool(
                 db.list_hub_events_after, last_seen_seq, limit=REPLAY_LIMIT)
+            import time as _time
+            _forwarder["last_poll_at"] = _time.time()
+            _forwarder["last_error"] = None
             if not rows:
                 await asyncio.sleep(FORWARDER_IDLE_BACKOFF_SECONDS)
                 continue
@@ -209,14 +228,17 @@ async def forwarder_loop():
                     continue
                 if _skip_unknown_version(envelope, row["tenant_seq"]):
                     last_seen_seq = row["seq"]
+                    _forwarder["last_seen_seq"] = last_seen_seq
                     continue
                 await _publish_to_subscribers(
                     row["tenant_id"], row["task_id"], row["tenant_seq"],
                     row["event_type"], envelope,
                 )
                 last_seen_seq = row["seq"]
+                _forwarder["last_seen_seq"] = last_seen_seq
             await asyncio.sleep(FORWARDER_POLL_INTERVAL_SECONDS)
         except Exception as exc:  # noqa: BLE001 -- transient failure; keep the forwarder alive
+            _forwarder["last_error"] = type(exc).__name__
             logger.warning("forwarder poll failed (%s); retrying", exc)
             await asyncio.sleep(FORWARDER_IDLE_BACKOFF_SECONDS)
 
