@@ -348,6 +348,7 @@ from app import group_chats as group_chat_service
 from app import group_collab as group_collab_service
 from app import room_ops as room_ops_service
 from app import fleet as fleet_service
+from app import cards_wiring
 from app import ledger as ledger_service
 from app import timeline as timeline_service
 from app import audit_page as audit_page_service
@@ -753,6 +754,10 @@ app.include_router(_plugins_router.router)
 from app.routers.costs import _cost_call  # noqa: E402,F401  (fleet deliver path)
 logger = logging.getLogger("agent_fleet_hub")
 
+# #e4rha2/#dr55ju production wiring singletons (cards_wiring).
+_CARDS_HEALTH, _CARDS_CONFIRM = cards_wiring.make_production(
+    approvals_service, logger)
+
 
 @app.on_event("startup")
 def startup():
@@ -895,6 +900,20 @@ async def _start_fleet_sweep():
     if _FLEET_SWEEP_TASK is not None and not _FLEET_SWEEP_TASK.done():
         _FLEET_SWEEP_TASK.cancel()
     _FLEET_SWEEP_TASK = asyncio.create_task(fleet_service.sweep_loop())
+
+
+_CARDS_CONFIRM_TASK: asyncio.Task | None = None
+
+
+@app.on_event("startup")
+async def _start_cards_confirm():
+    """#dr55ju: 4h reminders / 24h timeout tick loop, same restart
+    shape as _start_fleet_sweep. Interval via
+    AI_FLEET_CARDS_CONFIRM_INTERVAL_SECONDS (300s default)."""
+    global _CARDS_CONFIRM_TASK
+    if _CARDS_CONFIRM_TASK is not None and not _CARDS_CONFIRM_TASK.done():
+        _CARDS_CONFIRM_TASK.cancel()
+    _CARDS_CONFIRM_TASK = asyncio.create_task(_CARDS_CONFIRM.confirm_loop())
 
 
 @app.on_event("shutdown")
@@ -1104,13 +1123,20 @@ async def sqlite_operational_handler(request: Request,
 async def health():
     # Additive deploy identity: rolling deploy injects the main sha;
     # absent (local dev) reports unknown, never another env value.
-    return {"status": "ok", "service": "agent-fleet-hub",
-            "version": "1.0.0-fleet-kit",
-            "commit": (os.environ.get("OCTOPUS_COMMIT")
-                       if re.fullmatch(r"[0-9a-f]{40}",
-                                       os.environ.get("OCTOPUS_COMMIT") or "")
-                       else "unknown"),
-            "db_pool": db.pool_stats()}
+    payload = {"status": "ok", "service": "agent-fleet-hub",
+               "version": "1.0.0-fleet-kit",
+               "commit": (os.environ.get("OCTOPUS_COMMIT")
+                          if re.fullmatch(r"[0-9a-f]{40}",
+                                          os.environ.get("OCTOPUS_COMMIT") or "")
+                          else "unknown"),
+               "db_pool": db.pool_stats()}
+    # #e4rha2: feed the real health payload into alert grading/dedup.
+    # Alerting must never take /health down.
+    try:
+        _CARDS_HEALTH.health_tick(dict(payload, db_ok=not (isinstance(payload["db_pool"], dict) and payload["db_pool"].get("error"))))
+    except Exception:
+        logger.exception("cards health_tick failed")
+    return payload
 
 
 # --- P2 (#q4hrx1) browser sessions -------------------------------------
@@ -2927,6 +2953,34 @@ def _rest_confirm(auth, tenant_id, tool, operation, target, reason,
     exact requester, or 403 with the pending approval id. Tenant and
     operator credentials are the human authority and are not gated
     here; callers only invoke this for agent credentials."""
+    # #dr55ju: track this CONFIRM request (4h reminders, 24h timeout)
+    # before the real gate. Tracking failure is fail-closed: a write
+    # we cannot track for timeout/reminder does not proceed.
+    try:
+        _req = _CARDS_CONFIRM.confirm_gate(
+            tenant_id=tenant_id, operation=operation, target=target,
+            # approval_id excluded: pending and granted calls for the
+            # same payload must resolve to the same tracked req.
+            args={"tool": tool, "operation": operation, "target": target, "requester": auth["agent_id"]},
+            requester=auth["agent_id"], assignee=tenant_id,
+            approval_id=approval_id)
+        if approval_id:
+            # R-01 fail-closed decide before the grant is consumed:
+            # hook verifies the real approval row is granted to this
+            # tenant/requester; rejection leaves the grant untouched.
+            _decided = _CARDS_CONFIRM.decide_confirm(
+                _req["req_id"], tenant_id)
+            if _decided.get("state") != "confirmed":
+                raise HTTPException(
+                    status_code=403,
+                    detail={"error": "r01_rejected",
+                            "cards_req_id": _req["req_id"]})
+    except HTTPException:
+        raise
+    except Exception:
+        logger.exception("cards confirm_gate failed")
+        raise HTTPException(status_code=403,
+                            detail={"error": "cards_confirm_unavailable"})
     try:
         return policy_gate.enforce_confirm(
             tenant_id=tenant_id, requested_by=auth["agent_id"], tool=tool,
