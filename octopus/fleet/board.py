@@ -868,10 +868,14 @@ class Board:
                 if t.holder is not None and self._norm(actor) == t.holder:
                     raise FleetError(
                         "executor may not accept own task; lead holder included")
-                if not (note or "").strip():
+                if self._norm(actor) in {self._norm(t.dispatcher),
+                                         self._norm(t.reviewer)}:
+                    pass  # original dispatcher/reviewer path, note optional
+                elif not (note or "").strip():
                     raise FleetError("lead review requires a note")
-                note = (f"actor={self._norm(actor) or LEAD_ROLE} role={LEAD_ROLE} "
-                        f"note={note.strip()}")
+                else:
+                    note = (f"actor={self._norm(actor) or LEAD_ROLE} "
+                            f"role={LEAD_ROLE} note={note.strip()}")
             elif not self._can_close(t, reviewer):
                 raise FleetError(
                     f"only the dispatcher ({t.dispatcher}) or reviewer ({t.reviewer}) "
