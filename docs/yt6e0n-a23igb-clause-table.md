@@ -43,3 +43,13 @@ wuse exact-head 复核、muse 验收。
 | B6 畸形崩溃/路由 | 验证层回 FAIL verdict/不对平结果不崩 (timing/reconcile/sample 等); sample_size_for_week 严格 int 显式 ValueError; route_call ConnectionError 记失败 attempt 并替补, pinned 停 | `test_b6_malformed_drill_inputs_fail_closed`, `test_b6_malformed_cost_routing_fail_closed` |
 | B7 条款->测试 | 本表 C1-C6/D1-D6 每行点名判别测试, B1-B7 每行点名 sibling 测试 | 本表 (测试名与仓内测试逐一对应) |
 | CI 红 | exact-head test 失败为 `test_hub_job_queue.py::test_active_dedup_suppresses_duplicate` (claim_next 返回 None), 本 PR diff 不碰 job queue; 本地复跑结果与新头 CI 见 PR 新头评论, CI 不绿不请复审 | `test_active_dedup_suppresses_duplicate` (既有) |
+
+## PR #438 FAIL B1-B4 根修对照 (wuse review 6509006140, exact-head d8768e94)
+2026-12-25 ET。作者逐条回复 comment 8078953982 后推新头。验证层根修。真演练/真机 UNKNOWN。
+
+| 项 | 根修 | 判别测试 |
+|---|---|---|
+| B1 evidence sanity | timing evidence 解析 raw 时间戳重算 rto/rpo/gap/key_wait/incl 并要求一致, 秒数范围+incl=rto+key_wait, 阈值钉 verifier 常量 (段内 verify_timing 同钉), key-wait 双形式须一致; sibling: sample diff_count/production 计数严格 int (False 拒), sampled_ids 类型化唯一, smoke dep 条目校验, trust annotation 精确对应 | `test_b1_timing_evidence_recomputed_and_thresholds_pinned` |
+| B2 抽样崩溃/松等 | id 类型/可哈希先于 set/dict 校验 (双侧), unhashable 回 FAIL 不崩; 字段递归严格 type+value 等 (1/True/1.0/"1" 不互等) | `test_b2_unhashable_id_and_strict_field_equality` |
+| B3 classify 掩盖状态 | data 解包原样递归, 不强制 status 200; 内层声明 status 照单 (非 200 http_<status>, 非 int malformed) | `test_b3_inner_status_not_masked_by_unwrap` |
+| B4 schema_before 垃圾 | 段内显式 schema_before_typed 检查 (严格 int>=1 或 None), registry 检查集同步 | `test_b4_schema_before_typed_at_section_layer` |

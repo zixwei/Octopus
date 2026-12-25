@@ -102,9 +102,9 @@ SECTION_REGISTRY = {
     },
     "version": {
         "checks": (frozenset({"hub_image_aligned", "migration_declared",
-                              "schema_aligned_after"}),
+                              "schema_aligned_after", "schema_before_typed"}),
                    frozenset({"hub_image_aligned", "migration_declared",
-                              "schema_aligned_after",
+                              "schema_aligned_after", "schema_before_typed",
                               "schema_change_explained"})),
         "evidence": frozenset({"manifest_hub_image", "runtime_hub_image",
                                "manifest_schema_version", "schema_before",
@@ -174,6 +174,20 @@ def _is_strict_int(v, *, minimum=None):
 
 def _is_count(v):
     return _is_strict_int(v, minimum=0)
+
+
+def _strict_equal(a, b):
+    """Recursive type+value equality: bool/int/float/str never coerce
+    (1 != True != 1.0 != "1"); dict/list compared element-wise."""
+    if type(a) is not type(b):
+        return False
+    if isinstance(a, dict):
+        return (set(a) == set(b)
+                and all(_strict_equal(a[k], b[k]) for k in a))
+    if isinstance(a, (list, tuple)):
+        return (len(a) == len(b)
+                and all(_strict_equal(x, y) for x, y in zip(a, b)))
+    return a == b
 
 
 def _key_tokens(k):
@@ -448,7 +462,9 @@ def sample_tasks(backup_tasks, restored_tasks, seed, sample_size=SAMPLE_SIZE,
     ids = [t.get("id") for t in backup if isinstance(t, dict)]
     def _id_ok(v):
         return _is_strict_int(v) or (isinstance(v, str) and bool(v.strip()))
-    dup = len(ids) != len(set(ids)) or not all(map(_id_ok, ids)) \
+    # B2: validate id type/hashability BEFORE any set() use; an
+    # unhashable id is a FAIL verdict, never a TypeError crash.
+    dup = not all(map(_id_ok, ids)) or len(ids) != len(set(ids)) \
         or len(ids) != len(backup) or not backup
     checks.append(_check("sample_population_ids", not dup,
                          "backup tasks need a non-empty population with "
@@ -469,9 +485,9 @@ def sample_tasks(backup_tasks, restored_tasks, seed, sample_size=SAMPLE_SIZE,
     ev["sampled_ids"] = [t["id"] for t in chosen]
     restored_list = list(restored_tasks)
     restored_ids = [t.get("id") for t in restored_list if isinstance(t, dict)]
-    restored_bad = (len(restored_ids) != len(restored_list)
+    restored_bad = (not all(map(_id_ok, restored_ids))
+                    or len(restored_ids) != len(restored_list)
                     or len(restored_ids) != len(set(restored_ids))
-                    or not all(map(_id_ok, restored_ids))
                     or set(restored_ids) != set(ids))
     checks.append(_check(
         "sample_restored_ids", not restored_bad,
@@ -488,7 +504,8 @@ def sample_tasks(backup_tasks, restored_tasks, seed, sample_size=SAMPLE_SIZE,
         r = restored_by_id[t["id"]]
         # Presence first: a field absent on both sides proves nothing.
         bad = [f for f in fields
-               if f not in t or f not in r or t[f] != r[f]]
+               if f not in t or f not in r
+               or not _strict_equal(t[f], r[f])]
         if bad:
             diffs.append({"task_id": t["id"], "fields": bad})
     ev["diff_count"] = len(diffs)
@@ -647,9 +664,11 @@ def verify_timing(ts, rto_threshold=RTO_THRESHOLD_SECONDS, rpo_threshold=RPO_THR
     # B6: malformed input is a FAIL verdict, never a crash.
     if not isinstance(ts, dict):
         ts = {}
-    def _threshold_ok(v):
+    def _threshold_ok(v, pinned):
+        # B1: thresholds are pinned to the verifier constants; an
+        # inflated caller-supplied bound must not manufacture PASS.
         return (isinstance(v, (int, float)) and not isinstance(v, bool)
-                and v == v and abs(v) != float("inf") and v > 0)
+                and v == pinned)
     checks, ev = [], {"raw_timestamps": dict(ts),
                       "rto_threshold_seconds": rto_threshold,
                       "rpo_threshold_seconds": rpo_threshold,
@@ -666,10 +685,31 @@ def verify_timing(ts, rto_threshold=RTO_THRESHOLD_SECONDS, rpo_threshold=RPO_THR
     bad = [k for k in need if parsed[k] is None]
     if not set(ts) <= allowed_keys:
         bad.append("<unknown_keys>")
-    if not _threshold_ok(rto_threshold):
+    if not _threshold_ok(rto_threshold, RTO_THRESHOLD_SECONDS):
         bad.append("<rto_threshold>")
-    if not _threshold_ok(rpo_threshold):
+    if not _threshold_ok(rpo_threshold, RPO_THRESHOLD_SECONDS):
         bad.append("<rpo_threshold>")
+    # B1: every declared key-wait raw form must be valid and agree;
+    # a garbage form beside a valid one is not silently ignored.
+    kw_forms = []
+    if ts.get("key_wait_seconds") is not None:
+        kw = ts["key_wait_seconds"]
+        if isinstance(kw, (int, float)) and not isinstance(kw, bool) \
+                and kw == kw and abs(kw) != float("inf") and kw >= 0:
+            kw_forms.append(float(kw))
+        else:
+            bad.append("<key_wait_seconds>")
+    if ts.get("key_wait_start") is not None \
+            or ts.get("key_wait_end") is not None:
+        kw_start, kw_end = _parse_ts(ts.get("key_wait_start")), \
+            _parse_ts(ts.get("key_wait_end"))
+        if kw_start is not None and kw_end is not None \
+                and kw_end >= kw_start:
+            kw_forms.append((kw_end - kw_start).total_seconds())
+        else:
+            bad.append("<key_wait_interval>")
+    if len(kw_forms) > 1 and kw_forms[0] != kw_forms[1]:
+        bad.append("<key_wait_forms_disagree>")
     checks.append(_check("timing_timestamps_present", not bad,
                          f"missing/unparseable: {bad}" if bad else "raw timestamps recorded"))
     if bad:
@@ -677,15 +717,7 @@ def verify_timing(ts, rto_threshold=RTO_THRESHOLD_SECONDS, rpo_threshold=RPO_THR
     rto = (parsed["smoke_complete"] - parsed["download_start"]).total_seconds()
     rpo = (parsed["drill_start"] - parsed["backup_created_at"]).total_seconds()
     gap = (parsed["backup_created_at"] - parsed["prev_backup_created_at"]).total_seconds()
-    if ts.get("key_wait_seconds") is not None:
-        kw = ts["key_wait_seconds"]
-        key_wait = float(kw) if (isinstance(kw, (int, float))
-                                 and not isinstance(kw, bool)
-                                 and kw == kw and abs(kw) != float("inf")) else -1.0
-    elif _parse_ts(ts.get("key_wait_start")) and _parse_ts(ts.get("key_wait_end")):
-        key_wait = (_parse_ts(ts["key_wait_end"]) - _parse_ts(ts["key_wait_start"])).total_seconds()
-    else:
-        key_wait = None
+    key_wait = kw_forms[0] if kw_forms else None
     ev.update({"rto_download_to_smoke_seconds": rto, "rpo_seconds": rpo,
                "adjacent_backup_interval_seconds": gap,
                "key_wait_seconds": key_wait,
@@ -741,7 +773,14 @@ def verify_version_alignment(manifest, runtime):
                          f"manifest schema={manifest.get('schema_version')} "
                          f"after={runtime.get('schema_version_after')}"))
     before, after = runtime.get("schema_version_before"), runtime.get("schema_version_after")
-    if before is not None and after is not None and before != after:
+    # B4: schema_before typed at section layer, same as schema_after;
+    # garbage/bool/float must FAIL here, not only downstream.
+    checks.append(_check("schema_before_typed",
+                         before is None
+                         or _is_strict_int(before, minimum=1),
+                         f"schema_before={before!r} must be strict int >= 1 or None"))
+    if _is_strict_int(before, minimum=1) \
+            and _is_strict_int(after, minimum=1) and before != after:
         checks.append(_check("schema_change_explained", runtime.get("migration_executed") is True,
                              "schema changed but migration_executed is not true"))
     return _verdict(checks, ev)
@@ -825,12 +864,16 @@ def verify_smoke(steps, declarations):
 
 def _evidence_sane(name, ev):
     """Typed sanity for PASS evidence (B1): required keys alone are
-    not enough -- values must be the shapes the verifier emits."""
+    not enough -- values must be the shapes the verifier emits, in
+    range, and internally consistent (recomputable from raw fields).
+    Evidence a verifier could never emit must not aggregate PASS."""
     def non_empty_str(v):
         return isinstance(v, str) and bool(v.strip())
     def num(v):
         return (isinstance(v, (int, float)) and not isinstance(v, bool)
                 and v == v and abs(v) != float("inf"))
+    def id_ok(v):
+        return _is_strict_int(v) or non_empty_str(v)
     if name == "manifest":
         return (non_empty_str(ev["backup_object"])
                 and isinstance(ev["backup_created_at"], str)
@@ -843,16 +886,22 @@ def _evidence_sane(name, ev):
                         for t in CORE_TABLES)
                 and _is_count(ev["shared_files_count"]))
     if name == "sample":
-        return (isinstance(ev["seed"], (int, str))
-                and not isinstance(ev["seed"], bool) and ev["seed"] != ""
-                and ev["fields"] == list(SAMPLE_FIELDS)
+        sampled = ev["sampled_ids"]
+        return ((isinstance(ev["seed"], (int, str))
+                 and not isinstance(ev["seed"], bool)
+                 and (not isinstance(ev["seed"], str)
+                      or bool(ev["seed"].strip())))
+                and _strict_equal(ev["fields"], list(SAMPLE_FIELDS))
                 and _is_strict_int(ev["sample_size"])
                 and ev["sample_size"] == SAMPLE_SIZE
                 and _is_strict_int(ev["population"], minimum=1)
                 and non_empty_str(ev["population_note"])
-                and isinstance(ev["sampled_ids"], list)
-                and len(ev["sampled_ids"]) == min(SAMPLE_SIZE, ev["population"])
-                and len(set(map(str, ev["sampled_ids"]))) == len(ev["sampled_ids"])
+                and isinstance(sampled, list)
+                and all(id_ok(v) for v in sampled)
+                and len(sampled) == min(SAMPLE_SIZE, ev["population"])
+                and len({(type(v).__name__, v) for v in sampled})
+                == len(sampled)
+                and _is_strict_int(ev["diff_count"])
                 and ev["diff_count"] == 0 and ev["diffs"] == [])
     if name == "secrets":
         return (_is_count(ev["secrets_metadata_rows"])
@@ -871,17 +920,19 @@ def _evidence_sane(name, ev):
                 and len(set(ev["known_non_drill_sources"]))
                 == len(ev["known_non_drill_sources"])
                 and DRILL_SOURCE not in ev["known_non_drill_sources"]
+                and _is_strict_int(ev["drill_new_count"])
                 and ev["drill_new_count"] == 0 and ev["drill_new_ids"] == []
                 and isinstance(ev["non_drill_new_by_source"], dict)
                 and all(k in ev["known_non_drill_sources"]
                         and _is_strict_int(v, minimum=1)
                         for k, v in ev["non_drill_new_by_source"].items())
+                and _is_strict_int(ev["non_drill_new_count"])
                 and ev["non_drill_new_count"]
                 == sum(ev["non_drill_new_by_source"].values())
                 and ev["unattributed_new_ids"] == [])
     if name == "timing":
         raw = ev["raw_timestamps"]
-        return (isinstance(raw, dict)
+        if not (isinstance(raw, dict)
                 and {"backup_created_at", "prev_backup_created_at",
                      "drill_start", "download_start", "smoke_complete",
                      "object_created_at"} <= set(raw)
@@ -890,30 +941,85 @@ def _evidence_sane(name, ev):
                                  "download_start", "smoke_complete",
                                  "object_created_at", "key_wait_seconds",
                                  "key_wait_start", "key_wait_end"}
+                # B1: thresholds pinned to verifier constants.
                 and num(ev["rto_threshold_seconds"])
+                and ev["rto_threshold_seconds"] == RTO_THRESHOLD_SECONDS
                 and num(ev["rpo_threshold_seconds"])
+                and ev["rpo_threshold_seconds"] == RPO_THRESHOLD_SECONDS
                 and num(ev["rto_download_to_smoke_seconds"])
                 and num(ev["rpo_seconds"])
                 and num(ev["adjacent_backup_interval_seconds"])
                 and num(ev["key_wait_seconds"])
-                and num(ev["rto_incl_key_wait_seconds"]))
+                and num(ev["rto_incl_key_wait_seconds"])):
+            return False
+        # B1: parse raw timestamps and recompute every derived value;
+        # garbage raw values or inconsistent/negative seconds FAIL.
+        parsed = {k: _parse_ts(raw.get(k)) for k in (
+            "backup_created_at", "prev_backup_created_at", "drill_start",
+            "download_start", "smoke_complete", "object_created_at")}
+        if any(v is None for v in parsed.values()):
+            return False
+        kw_forms = []
+        if raw.get("key_wait_seconds") is not None:
+            if not num(raw["key_wait_seconds"]) \
+                    or raw["key_wait_seconds"] < 0:
+                return False
+            kw_forms.append(float(raw["key_wait_seconds"]))
+        if raw.get("key_wait_start") is not None \
+                or raw.get("key_wait_end") is not None:
+            kw_start = _parse_ts(raw.get("key_wait_start"))
+            kw_end = _parse_ts(raw.get("key_wait_end"))
+            if kw_start is None or kw_end is None or kw_end < kw_start:
+                return False
+            kw_forms.append((kw_end - kw_start).total_seconds())
+        if not kw_forms or len(set(kw_forms)) != 1:
+            return False
+        rto = (parsed["smoke_complete"]
+               - parsed["download_start"]).total_seconds()
+        rpo = (parsed["drill_start"]
+               - parsed["backup_created_at"]).total_seconds()
+        gap = (parsed["backup_created_at"]
+               - parsed["prev_backup_created_at"]).total_seconds()
+        key_wait = kw_forms[0]
+        return (ev["rto_download_to_smoke_seconds"] == rto
+                and ev["rpo_seconds"] == rpo
+                and ev["adjacent_backup_interval_seconds"] == gap
+                and ev["key_wait_seconds"] == key_wait
+                and ev["rto_incl_key_wait_seconds"] == rto + key_wait
+                and 0 <= rto <= RTO_THRESHOLD_SECONDS
+                and 0 <= rpo <= RPO_THRESHOLD_SECONDS
+                and 0 < gap <= RPO_THRESHOLD_SECONDS
+                and key_wait >= 0
+                and rto + key_wait <= RTO_THRESHOLD_SECONDS
+                and abs((parsed["object_created_at"]
+                         - parsed["backup_created_at"]).total_seconds())
+                <= 300)
     if name == "version":
         return (non_empty_str(ev["manifest_hub_image"])
                 and ev["runtime_hub_image"] == ev["manifest_hub_image"]
                 and _is_strict_int(ev["manifest_schema_version"], minimum=1)
+                and _is_strict_int(ev["schema_after"], minimum=1)
                 and ev["schema_after"] == ev["manifest_schema_version"]
                 and (ev["schema_before"] is None
                      or _is_strict_int(ev["schema_before"], minimum=1))
-                and isinstance(ev["migration_executed"], bool))
+                and isinstance(ev["migration_executed"], bool)
+                and (ev["schema_before"] is None
+                     or ev["schema_before"] == ev["schema_after"]
+                     or ev["migration_executed"] is True))
     if name == "cleanup":
         return (all(ev[k] == [] for k in
                     ("containers", "volumes", "temp_dirs", "networks"))
                 and _parse_ts(ev["scanned_at"]) is not None)
     if name == "manifest_trust":
+        annotation = ("same-source: checksum detects corruption only, "
+                      "not tampering" if ev["same_source"] is True else
+                      "manifest hash archived via separate route "
+                      "and compared" if ev["same_source"] is False
+                      else None)
         return (is_sha256(ev["manifest_sha256"])
                 and ev["archived_manifest_sha256"] == ev["manifest_sha256"]
                 and isinstance(ev["same_source"], bool)
-                and non_empty_str(ev["trust_annotation"]))
+                and ev["trust_annotation"] == annotation)
     if name == "smoke":
         decl = ev["declarations"]
         return (isinstance(ev["steps"], dict)
@@ -927,9 +1033,13 @@ def _evidence_sane(name, ev):
                 and decl.get("account_type") == "isolated_test"
                 and decl.get("agent_type") == "isolated_test"
                 and decl.get("real_password_used") is False
-                and isinstance(decl.get("external_dependencies"), list))
+                and isinstance(decl.get("external_dependencies"), list)
+                and all(isinstance(d, dict)
+                        and set(d) == {"name", "mode"}
+                        and non_empty_str(d.get("name"))
+                        and d.get("mode") in ("mocked", "not_required")
+                        for d in decl["external_dependencies"]))
     return False
-
 
 def aggregate(verdicts):
     """Whole-drill verdict from section verdicts; also R-03 guard.

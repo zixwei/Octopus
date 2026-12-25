@@ -689,3 +689,76 @@ class AmdGemmaSecondReadTest(unittest.TestCase):
         self.assertEqual(v["status"], "FAIL")
         self.assertEqual(v["evidence"]["drill_new_count"], 1)
         self.assertEqual(v["evidence"]["unattributed_new_ids"], [])
+
+
+class FailOpenB1B4Round3Test(unittest.TestCase):
+    """wuse PR #438 FAIL d8768e94 B1/B2/B4 sibling probes, pinned."""
+
+    def test_b1_timing_evidence_recomputed_and_thresholds_pinned(self):
+        def mut(fn):
+            v = full_verdicts(); fn(v["timing"]["evidence"])
+            return aggregate(v)["status"]
+        self.assertEqual(aggregate(full_verdicts())["status"], "PASS")
+        for fn in (
+                lambda e: e.update(rto_download_to_smoke_seconds=-5),
+                lambda e: e.update(rpo_seconds=-1),
+                lambda e: e.update(key_wait_seconds=-1),
+                lambda e: e["raw_timestamps"].update(download_start="garbage"),
+                lambda e: e.update(rto_threshold_seconds=10 ** 9),
+                lambda e: e.update(rpo_threshold_seconds=10 ** 9),
+                lambda e: e.update(rto_incl_key_wait_seconds=999),
+                lambda e: e.update(rto_download_to_smoke_seconds=1,
+                                   rto_incl_key_wait_seconds=601),
+                lambda e: e["raw_timestamps"].update(
+                    key_wait_start="2026-12-25T09:00:00-05:00",
+                    key_wait_end="2026-12-25T10:00:00-05:00"),
+                lambda e: e["raw_timestamps"].update(
+                    object_created_at="2026-12-25T09:00:00-05:00")):
+            self.assertEqual(mut(fn), "FAIL")
+        # Section verdict itself: inflated threshold param false-PASS no more.
+        self.assertEqual(verify_timing(TimingTest().ts(),
+                                       rto_threshold=10 ** 9)["status"],
+                         "FAIL")
+        self.assertEqual(verify_timing(TimingTest().ts())["status"], "PASS")
+        # Sibling sections: bool counts / live dep never aggregate PASS.
+        v = full_verdicts(); v["sample"]["evidence"]["diff_count"] = False
+        self.assertEqual(aggregate(v)["status"], "FAIL")
+        v = full_verdicts()
+        v["production_zero"]["evidence"]["drill_new_count"] = False
+        self.assertEqual(aggregate(v)["status"], "FAIL")
+        v = full_verdicts()
+        v["timing"]["evidence"]["rto_download_to_smoke_seconds"] = True
+        self.assertEqual(aggregate(v)["status"], "FAIL")
+        v = full_verdicts()
+        v["manifest"]["evidence"]["shared_files_count"] = False
+        self.assertEqual(aggregate(v)["status"], "FAIL")
+        v = full_verdicts()
+        v["smoke"]["evidence"]["declarations"]["external_dependencies"] = [
+            {"name": "x", "mode": "live"}]
+        self.assertEqual(aggregate(v)["status"], "FAIL")
+
+    def test_b2_unhashable_id_and_strict_field_equality(self):
+        self.assertEqual(sample_tasks([{"id": []}], [{"id": []}],
+                                      seed=1)["status"], "FAIL")
+        restored = tasks(3); restored[0]["id"] = []
+        self.assertEqual(sample_tasks(tasks(3), restored,
+                                      seed=1)["status"], "FAIL")
+        for a, b in ((1, True), (1, 1.0), (1, "1"), ({"x": 1}, {"x": True})):
+            backup, restored = tasks(3), tasks(3)
+            backup[0]["details"], restored[0]["details"] = a, b
+            self.assertEqual(sample_tasks(backup, restored,
+                                          seed=1)["status"], "FAIL", (a, b))
+        self.assertEqual(sample_tasks(tasks(3), tasks(3),
+                                      seed=1)["status"], "PASS")
+
+    def test_b4_schema_before_typed_at_section_layer(self):
+        m = manifest()
+        rt = {"hub_image": m["hub_image"], "schema_version_before": 42,
+              "schema_version_after": 42, "migration_executed": False}
+        for bad in ("garbage", True, 42.0, 0, -1):
+            self.assertEqual(verify_version_alignment(
+                m, {**rt, "schema_version_before": bad,
+                    "migration_executed": True})["status"], "FAIL", bad)
+        self.assertEqual(verify_version_alignment(m, rt)["status"], "PASS")
+        self.assertEqual(verify_version_alignment(
+            m, {**rt, "schema_version_before": None})["status"], "PASS")

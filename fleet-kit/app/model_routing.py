@@ -173,7 +173,9 @@ def classify_response(resp, _depth=0):
         # Some helpers wrap the payload one level deep.
         data = resp.get("data")
         if isinstance(data, dict):
-            return classify_response({**data, "status": 200}, _depth + 1)
+            # B3: unwrap as-is; a declared inner status is honoured,
+            # never overridden to 200.
+            return classify_response(data, _depth + 1)
         return False, "malformed_reply"
     choice = choices[0]
     if not isinstance(choice, dict):

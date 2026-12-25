@@ -508,6 +508,25 @@ class FailOpenB3B5B6Test(unittest.TestCase):
         self.assertIn("malformed_reply", result.fallback_reason)
 
 
+class FailOpenB3ClassifyTest(unittest.TestCase):
+    """wuse PR #438 FAIL d8768e94 B3: inner status honoured on unwrap."""
+
+    def test_b3_inner_status_not_masked_by_unwrap(self):
+        from app.model_routing import classify_response
+        ok = {"choices": [{"message": {"content": "hi"}}]}
+        self.assertEqual(classify_response(
+            {"status": 200, "data": {"status": 503, **ok}}),
+            (False, "http_503"))
+        self.assertEqual(classify_response(
+            {"data": {"status": 429, **ok}}), (False, "http_429"))
+        self.assertEqual(classify_response(
+            {"data": {"status": "503", **ok}})[0], False)
+        self.assertEqual(classify_response({"status": 200, "data": ok}),
+                         (True, None))
+        self.assertEqual(classify_response(
+            {"data": {"status": 200, **ok}}), (True, None))
+
+
 class AmdSecondRead1225CostTest(unittest.TestCase):
     def test_nan_and_coercion_probes_rejected(self):
         for kw in (dict(points=float("nan")), dict(points=float("inf")),
