@@ -32,12 +32,21 @@ def test_enqueue_claim_complete(queue):
 
 
 def test_active_dedup_suppresses_duplicate(queue):
-    assert queue.enqueue("demo", {}, dedup_key="k1")
-    assert queue.enqueue("demo", {}, dedup_key="k1") is None
-    job = queue.claim_next()
+    # delay_seconds keeps the job queued (dedup held) but not due,
+    # so a background job-runner thread from earlier app-startup
+    # tests polling this tmp DB cannot claim + fail_terminal it
+    # between the enqueues and free the dedup key (CI flake,
+    # PR #440 B1: second enqueue returned a job_id, not None).
+    assert queue.enqueue("demo", {}, dedup_key="k1",
+                         delay_seconds=3600)
+    assert queue.enqueue("demo", {}, dedup_key="k1",
+                         delay_seconds=3600) is None
+    later = datetime.now(timezone.utc) + timedelta(seconds=7200)
+    job = queue.claim_next(now=later)
     assert queue.complete(job["job_id"], job["claim_token"])
     # done frees the dedup key
-    assert queue.enqueue("demo", {}, dedup_key="k1")
+    assert queue.enqueue("demo", {}, dedup_key="k1",
+                         delay_seconds=3600)
 
 
 def test_failure_retries_with_backoff_then_terminal(queue):
