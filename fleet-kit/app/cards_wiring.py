@@ -81,8 +81,12 @@ class McpConfirmWiring:
         Registration is dynamic but authenticated: envelope/assignee
         come from the caller's auth context, never client fields."""
         now = time.time() if now is None else now
+        # B2: hash binds tenant/operation/target/requester + full args,
+        # so distinct payloads never share a tracked req.
         payload_hash = hashlib.sha256(json.dumps(
-            args, sort_keys=True, default=str).encode()).hexdigest()
+            {"tenant_id": str(tenant_id), "operation": operation,
+             "target": str(target), "requester": str(requester),
+             "args": args}, sort_keys=True, default=str).encode()).hexdigest()
         envelope = {"envelope_id": f"{tenant_id}:{operation}",
                     "requester": str(requester), "action": operation,
                     "payload_hash": payload_hash,
@@ -90,12 +94,28 @@ class McpConfirmWiring:
                     "approval_id": approval_id}
         self.engine.envelopes.add(envelope["envelope_id"])
         self.engine.assignees.add(assignee)
-        req_id = f"{tenant_id}:{operation}:{payload_hash[:16]}"
+        base_id = f"{tenant_id}:{operation}:{payload_hash[:16]}"
+        existing = self.engine.get(base_id)
+        if approval_id and existing is not None and (
+                existing["state"] != "pending"
+                or (existing["envelope"].get("approval_id")
+                    and existing["envelope"]["approval_id"] != approval_id)):
+            # B1/B2: a terminal req (rejected via invalid approval, or
+            # confirmed) or one bound to a different approval must never
+            # be reused for a new presentation. Bind req_id to the
+            # approval_id so invalid-then-valid gets a fresh req and a
+            # confirmed req cannot bless a later invalid approval.
+            ap_hash = hashlib.sha256(
+                str(approval_id).encode()).hexdigest()[:32]
+            req_id = f"{base_id}:ap{ap_hash}"
+        else:
+            req_id = base_id
         req = self.engine.create(req_id, envelope, assignee, now)
         if approval_id and req["state"] == "pending" \
-                and not req["envelope"].get("approval_id"):
-            # Same payload first seen pending (no approval yet), now
-            # presented with a granted approval: bind it for R-01.
+                and req["envelope"].get("approval_id") != approval_id:
+            # Pending req first seen without (or with a stale) approval:
+            # bind the presented one for R-01. Terminal reqs above got
+            # an approval-bound id instead of being mutated/reused.
             req["envelope"]["approval_id"] = approval_id
             self.engine._save()
         return req
