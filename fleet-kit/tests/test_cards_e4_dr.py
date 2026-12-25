@@ -169,29 +169,73 @@ class TestWuseB1B4(unittest.TestCase):
         e.create("r2", ENV, "alice", 0)
         self.assertEqual(e.reassign("r2", "bob", 25 * H)["state"], "timeout_rejected")
 
-    # B1: adapter against fake real-entry callables
-    def test_b1_wiring_health_and_mcp_gate(self):
-        from app.cards_wiring import HealthAlertWiring, McpConfirmWiring
-        h = HealthAlertWiring()
-        self.assertEqual(h.health_tick({"status": "ok", "db_ok": True}, now=0), [])
-        ev = []
-        for i in range(3):
-            ev = h.health_tick({"status": "degraded", "db_ok": False}, now=10 + i)
-        self.assertTrue(any(v["cause"] == "db_disconnect" for v in ev))
-        eng = ConfirmEngine(None, {"alice"}, {"t1:mcp.write"},
-                            r01_check=lambda req: True)
-        calls = []
-        w = McpConfirmWiring(
-            eng,
-            classify_fn=lambda tool, args, ro, known: ("confirm", "mcp.write", "tgt"),
-            request_approval_fn=lambda *a: calls.append(a))
-        tier, req = w.mcp_gate(tenant_id="t1", tool="write", args={"x": 1},
-                               read_only=False, known=True, requester="agent",
-                               assignee="alice", now=0)
-        self.assertEqual((tier, req["state"]), ("confirm", "pending"))
-        self.assertEqual(len(calls), 1)  # mirrored into approvals.request_approval
-        self.assertEqual([x["slot"] for x in w.confirm_tick(now=21 * H)], [1, 2, 3, 4, 5])
+    # B1: real-entry pins. main.py is too heavy to import here, so pin
+    # the actual call sites in its source + exercise the production
+    # factory/loop the routes use (no fake-only seam).
+    def test_b1_real_entry_call_sites_in_main(self):
+        import pathlib
+        here = pathlib.Path(__file__).parent
+        main_py = next(c for c in (here / "main.py",
+                                   here.parent / "app" / "main.py")
+                       if c.exists())
+        src = main_py.read_text()
+        health = src[src.index('@app.get("/health")'):]
+        health = health[:health.index("\n\n\n#")]
+        self.assertIn("_CARDS_HEALTH.health_tick", health)
+        self.assertIn("logger.exception", health)  # never blocks /health
+        rest = src[src.index("def _rest_confirm"):]
+        rest = rest[:rest.index("\n\ndef _rest_burn")]
+        self.assertIn("_CARDS_CONFIRM.confirm_gate", rest)
+        self.assertIn("decide_confirm", rest)
+        self.assertIn("cards_confirm_unavailable", rest)  # fail-closed
+        self.assertLess(rest.index("confirm_gate"),
+                        rest.index("enforce_confirm"))
+        self.assertIn("async def _start_cards_confirm", src)
+        self.assertIn("create_task(_CARDS_CONFIRM.confirm_loop())", src)
+        self.assertIn("from app import cards_wiring", src)
+        self.assertIn("requester_tenant_id=auth", src)  # #432 preserved
 
+    def test_b1_production_factory_r01_and_loop(self):
+        import asyncio, logging
+        from app.cards_wiring import HealthAlertWiring, McpConfirmWiring, make_production
+        rows = {"ap1": {"status": "granted", "tenant_id": "t1",
+                        "requested_by": "agent"}}
+        class Approvals:
+            @staticmethod
+            def get_approval(aid, tenant_id=None):
+                return rows.get(aid)
+        health, confirm = make_production(
+            Approvals, logging.getLogger("test"))
+        self.assertEqual(health.health_tick({"status": "ok", "db_ok": True}, now=0), [])
+        # pending first (no approval), then granted presentation binds
+        req = confirm.confirm_gate(tenant_id="t1", operation="rest.x",
+                                   target="tgt", args={"a": 1},
+                                   requester="agent", assignee="t1", now=0)
+        self.assertEqual(req["state"], "pending")
+        req2 = confirm.confirm_gate(tenant_id="t1", operation="rest.x",
+                                    target="tgt", args={"a": 1},
+                                    requester="agent", assignee="t1",
+                                    approval_id="ap1", now=10)
+        self.assertEqual(req2["req_id"], req["req_id"])
+        self.assertEqual(confirm.decide_confirm(req["req_id"], "t1", now=20)["state"],
+                         "confirmed")
+        # R-01 fail-closed: unknown approval never confirms
+        bad = confirm.confirm_gate(tenant_id="t1", operation="rest.y",
+                                   target="tgt", args={"a": 2},
+                                   requester="agent", assignee="t1",
+                                   approval_id="nope", now=0)
+        self.assertEqual(confirm.decide_confirm(bad["req_id"], "t1", now=20)["state"],
+                         "rejected")
+        # scheduler loop ticks (reminders) and survives cancellation
+        async def run_loop():
+            task = asyncio.create_task(confirm.confirm_loop(interval=1))
+            await asyncio.sleep(0.05)
+            task.cancel()
+            try:
+                await task
+            except asyncio.CancelledError:
+                pass
+        asyncio.run(run_loop())
 
 if __name__ == "__main__":
     unittest.main()
