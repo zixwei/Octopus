@@ -243,7 +243,8 @@ def build_envelope(
         tenant_id, sender_agent_id, task_id, event_type,
         client_idempotency_key or message_id,
     )
-    return {
+    envelope = {
+        "schema_version": 1,
         "message_id": message_id,
         "event_id": event_id,
         "task_id": task_id,
@@ -267,3 +268,6 @@ def build_envelope(
         "level": level or "normal",
         "payload": payload,
     }
+    # #w7fptq E2: single exit validation (hand-written, no new dep).
+    from app.messaging.envelope_schema import validate_envelope
+    return validate_envelope(envelope)
