@@ -193,7 +193,7 @@ class TestWuseB1B4(unittest.TestCase):
         self.assertIn("async def _start_cards_confirm", src)
         self.assertIn("create_task(_CARDS_CONFIRM.confirm_loop())", src)
         self.assertIn("from app import cards_wiring", src)
-        self.assertIn("requester_tenant_id=auth", src)  # #432 preserved
+        # B3: #434 branch has no #432 vault caller; do not pin it here.
 
     def test_b1_production_factory_r01_and_loop(self):
         import asyncio, logging
@@ -236,6 +236,51 @@ class TestWuseB1B4(unittest.TestCase):
             except asyncio.CancelledError:
                 pass
         asyncio.run(run_loop())
+
+    def _prod(self):
+        import logging
+        from app.cards_wiring import make_production
+        rows = {"ap1": {"status": "granted", "tenant_id": "t1",
+                        "requested_by": "agent"}}
+        class Approvals:
+            @staticmethod
+            def get_approval(aid, tenant_id=None):
+                return rows.get(aid)
+        return make_production(Approvals, logging.getLogger("test"))[1]
+
+    def _gate(self, confirm, approval_id, args=None, now=0):
+        return confirm.confirm_gate(
+            tenant_id="t1", operation="rest.x", target="tgt",
+            args=args if args is not None else {"a": 1},
+            requester="agent", assignee="t1",
+            approval_id=approval_id, now=now)
+
+    # B1: invalid approval first must not poison a later valid one
+    def test_b1_invalid_then_valid_not_poisoned(self):
+        confirm = self._prod()
+        bad = self._gate(confirm, "nope")
+        self.assertEqual(confirm.decide_confirm(bad["req_id"], "t1", now=10)["state"],
+                         "rejected")
+        good = self._gate(confirm, "ap1", now=20)
+        self.assertNotEqual(good["req_id"], bad["req_id"])
+        self.assertEqual(good["state"], "pending")
+        self.assertEqual(confirm.decide_confirm(good["req_id"], "t1", now=30)["state"],
+                         "confirmed")
+
+    # B2: confirmed req must not bless a later invalid approval;
+    # distinct payloads get distinct reqs
+    def test_b2_confirmed_then_invalid_not_reused(self):
+        confirm = self._prod()
+        good = self._gate(confirm, "ap1")
+        self.assertEqual(confirm.decide_confirm(good["req_id"], "t1", now=10)["state"],
+                         "confirmed")
+        bad = self._gate(confirm, "nope", now=20)
+        self.assertNotEqual(bad["req_id"], good["req_id"])
+        self.assertEqual(confirm.decide_confirm(bad["req_id"], "t1", now=30)["state"],
+                         "rejected")
+        other = self._gate(confirm, "ap1", args={"a": 2}, now=40)
+        self.assertNotEqual(other["req_id"], good["req_id"])
+        self.assertEqual(other["state"], "pending")
 
 if __name__ == "__main__":
     unittest.main()
