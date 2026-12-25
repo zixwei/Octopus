@@ -1,7 +1,7 @@
 {
   "schema": "message-envelope",
   "schema_version": 1,
-  "note": "Independent version axis; stock without schema_version=v0 read-only. New event types must be dotted and registered here before use.",
+  "note": "Independent version axis; stock without schema_version=v0 read-only. Known event inventory; unknown well-formed event_type counted (unknown_event_type), malformed rejected. New system event types register here before use.",
   "event_types": [
     {
       "event_type": "ack",

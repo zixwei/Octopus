@@ -334,6 +334,7 @@ from app import approvals as approvals_service
 from app import mcp_policy
 from app import policy_gate
 from app.messaging import loads_stored_json
+from app.messaging.envelope_schema import EnvelopeError
 from app.messaging.bus import bus
 from app import orchestration
 from app import traffic as traffic_service
@@ -5141,7 +5142,18 @@ def send_message(task_id: str, body: MessageIn, auth=Depends(require_task_auth))
             direct_guard_agent_id=(
                 task["agent_id"]
                 if body.sender_agent_id == "console" else None),
+            # #w7fptq B4: credential entry binding, fail-closed.
+            credential_tenant_id=tenant_id,
+            credential_agent_id=(
+                auth["agent_id"]
+                if auth.get("auth_kind") == "agent" else None),
+            allow_tenant_sender=auth.get("auth_kind") != "agent",
         )
+    except EnvelopeError as _env_exc:
+        raise HTTPException(
+            status_code=400,
+            detail={"code": "envelope_invalid",
+                    "field": _env_exc.field})
     except db.ThirdPartyParticipantError:
         raise HTTPException(
             status_code=409,
@@ -7212,6 +7224,15 @@ def ops_verify_audit(
         return audit.verify_chain(after_seq=after_seq, anchor_hash=anchor_hash)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
+
+
+@app.get("/ops/envelope")
+def ops_envelope(auth=Depends(require_operator_auth)):
+    """#w7fptq B4: envelope counters (dead-letter, unknown
+    field/version/event_type, payload soft-cap size buckets for
+    stock p99 measurement), operator only."""
+    from app.messaging.envelope_schema import counters_snapshot
+    return counters_snapshot()
 
 
 @app.get("/ops/traffic")

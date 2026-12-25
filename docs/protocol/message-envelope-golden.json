@@ -3,6 +3,14 @@
     {
       "event_type": "task.message",
       "level": "normal"
+    },
+    {
+      "event_type": "note",
+      "note": "unknown well-formed counted, not rejected"
+    },
+    {
+      "payload": "70000-char text",
+      "note": "over soft cap accepted intact + counted"
     }
   ],
   "invalid": [
@@ -11,16 +19,20 @@
       "field": "signature"
     },
     {
-      "case": "unregistered event_type",
+      "case": "malformed event_type",
       "field": "event_type"
     },
     {
-      "case": "payload over 64KB placeholder",
+      "case": "secret key in payload (normalized, any depth/list, non-string value)",
       "field": "payload"
     },
     {
-      "case": "secret key in payload",
-      "field": "payload"
+      "case": "impossible created_at date",
+      "field": "created_at"
+    },
+    {
+      "case": "schema_version 1.0",
+      "field": "schema_version"
     }
   ],
   "note": "Executable golden vectors live in fleet-kit/tests/test_envelope_v1_w7fptq.py"
