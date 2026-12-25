@@ -61,6 +61,26 @@ def test_reconcile_nondict_unknown():
     out = reconcile_existing_mirrors([None, "x", ["y"]])
     assert all(o["action"] == "unknown_needs_identity" for o in out)
 
+def test_slow_winner_not_stolen():
+    import threading, tempfile, os, time
+    path = tempfile.mktemp(suffix=".db")
+    calls = []
+    def slow():
+        time.sleep(1.2); calls.append(1); return "card-slow"
+    results = []
+    def winner():
+        c = sqlite3.connect(path, timeout=10)
+        results.append(guard_create(c, "evt-slow", "hub", "mirror", slow, wait_secs=5))
+    def loser():
+        time.sleep(0.1)
+        c = sqlite3.connect(path, timeout=10)
+        results.append(guard_create(c, "evt-slow", "hub", "mirror", lambda: calls.append(2) or "dup", wait_secs=0.5))
+    ts = [threading.Thread(target=winner), threading.Thread(target=loser)]
+    [x.start() for x in ts]; [x.join() for x in ts]
+    assert len(calls) == 1, calls
+    assert sum(1 for _, created in results if created) == 1
+    os.unlink(path)
+
 if __name__ == "__main__":
     for name, fn in sorted(globals().items()):
         if name.startswith("test_"):
