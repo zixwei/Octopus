@@ -330,6 +330,63 @@ def test_ops_traffic_auth_and_counters(client):
                for k in body["routes"])
 
 
+def test_if_none_match_present_counter_deltas(client):
+    """Zero-304 fix: /ops/traffic distinguishes "client never sent
+    If-None-Match" from "sent but mismatched" per route template,
+    recording no raw ETag/user/tenant."""
+    _seed_tasks(1)
+
+    def row():
+        return traffic.COUNTERS.snapshot()["routes"].get(
+            "/tasks", {"requests": 0, "not_modified_304": 0,
+                       "if_none_match_present": 0})
+
+    before = row()
+    etag = client.get("/tasks").headers["etag"]  # no INM sent
+    mid = row()
+    assert mid["requests"] - before["requests"] == 1
+    assert mid["if_none_match_present"] \
+        - before["if_none_match_present"] == 0
+    # Sent but mismatched: present +1, 304 flat, full 200 body.
+    r = client.get("/tasks",
+                   headers={"If-None-Match": 'W/"mismatch"'})
+    assert r.status_code == 200
+    after_mismatch = row()
+    assert after_mismatch["if_none_match_present"] \
+        - mid["if_none_match_present"] == 1
+    assert after_mismatch["not_modified_304"] \
+        - mid["not_modified_304"] == 0
+    # Sent and matching: present +1 and 304 +1.
+    r = client.get("/tasks", headers={"If-None-Match": etag})
+    assert r.status_code == 304
+    after_match = row()
+    assert after_match["if_none_match_present"] \
+        - after_mismatch["if_none_match_present"] == 1
+    assert after_match["not_modified_304"] \
+        - after_mismatch["not_modified_304"] == 1
+    # The raw ETag value never lands in the counters snapshot.
+    assert etag not in str(traffic.COUNTERS.snapshot())
+    # /ops/traffic exposes the field on the route row.
+    main.app.dependency_overrides[main.require_operator_auth] = \
+        lambda: {"auth_kind": "operator"}
+    body = client.get("/ops/traffic").json()
+    assert body["routes"]["/tasks"]["if_none_match_present"] >= 2
+
+
+def test_if_none_match_strict_grammar(client):
+    """Zero-304 fix: unquoted entity-tags never match; only *,
+    quoted, or W/-quoted candidates can produce a 304."""
+    _seed_tasks(1)
+    etag = client.get("/tasks").headers["etag"]
+    bare = etag[2:].strip('"')
+    for header in (bare, f"W/{bare}", f'"{bare}', f'W/"{bare}'):
+        r = client.get("/tasks", headers={"If-None-Match": header})
+        assert r.status_code == 200, header
+    for header in (etag, etag[2:], "*"):
+        r = client.get("/tasks", headers={"If-None-Match": header})
+        assert r.status_code == 304, header
+
+
 def test_b1_sse_passthrough_not_buffered():
     """B1 pin: non-polling GET (SSE) first chunk arrives before
     stream end; middleware must not capture."""

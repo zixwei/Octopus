@@ -90,9 +90,15 @@ def etag_for_body(body: bytes) -> str:
     return 'W/"' + hashlib.sha256(identity).hexdigest() + '"'
 
 
+_ETAG_CANDIDATE_RE = re.compile(r'^(?:W/)?"[^"]*"$')
+
+
 def if_none_match_matches(header: str | None, etag: str) -> bool:
     """Weak comparison; supports *, comma lists, strong/weak forms.
-    Garbage never matches (caller serves 200, never 500, M1)."""
+    Strict candidate grammar (zero-304 fix): each list member must
+    be * or a quoted entity-tag, optionally W/-prefixed; unquoted
+    or otherwise garbage members never match (caller serves 200,
+    never 500, M1)."""
     if not header:
         return False
     target = etag[2:] if etag.startswith("W/") else etag
@@ -100,9 +106,11 @@ def if_none_match_matches(header: str | None, etag: str) -> bool:
         cand = part.strip()
         if cand == "*":
             return True
+        if not _ETAG_CANDIDATE_RE.match(cand):
+            continue
         if cand.startswith("W/"):
             cand = cand[2:]
-        if cand and cand == target:
+        if cand == target:
             return True
     return False
 
@@ -167,7 +175,8 @@ class TrafficCounters:
         self._started = time.time()
         self._routes: dict[str, dict] = {}
 
-    def record(self, path, status, identity_bytes, wire_bytes):
+    def record(self, path, status, identity_bytes, wire_bytes,
+               if_none_match_present=False):
         route = route_template(path)
         with self._lock:
             if (route not in self._routes
@@ -176,12 +185,20 @@ class TrafficCounters:
             row = self._routes.setdefault(route, {
                 "requests": 0, "status_2xx": 0, "status_3xx": 0,
                 "status_4xx": 0, "status_5xx": 0, "not_modified_304": 0,
+                "if_none_match_present": 0,
                 "rate_limited_429": 0, "identity_bytes": 0,
                 "wire_bytes_estimate": 0})
             row["requests"] += 1
             row[f"status_{min(status // 100, 5)}xx"] += 1
             if status == 304:
                 row["not_modified_304"] += 1
+            if if_none_match_present:
+                # Zero-304 diagnosis: distinguishes "client never
+                # sent If-None-Match" (present stays flat while
+                # requests climb) from "sent but mismatched"
+                # (present climbs, 304 flat). Route template only;
+                # the raw ETag/user/tenant is never recorded.
+                row["if_none_match_present"] += 1
             if status == 429:
                 row["rate_limited_429"] += 1
             row["identity_bytes"] += identity_bytes
@@ -362,6 +379,8 @@ class TrafficMiddleware:
         header_map = {k.decode("latin-1").lower(): v.decode("latin-1")
                       for k, v in headers}
         identity_bytes = len(body)
+        inm_present = bool(
+            (headers_in.get("if-none-match") or "").strip())
         try:
             if (polling and status == 200
                     and "application/json" in
@@ -376,7 +395,8 @@ class TrafficMiddleware:
                     keep += [(b"etag", etag.encode()),
                              (b"cache-control",
                               b"private, no-cache")]
-                    COUNTERS.record(path, 304, 0, 0)
+                    COUNTERS.record(path, 304, 0, 0,
+                                    if_none_match_present=inm_present)
                     await send({"type": "http.response.start",
                                 "status": 304, "headers": keep})
                     await send({"type": "http.response.body",
@@ -402,8 +422,9 @@ class TrafficMiddleware:
                                       "or /deliveries/watch",
                             "retry_after_seconds": retry_after,
                         }).encode()
-                        COUNTERS.record(path, 429, len(payload),
-                                        len(payload))
+                        COUNTERS.record(
+                            path, 429, len(payload), len(payload),
+                            if_none_match_present=inm_present)
                         await send({
                             "type": "http.response.start", "status": 429,
                             "headers": [
@@ -423,7 +444,8 @@ class TrafficMiddleware:
                     and "gzip" in headers_in.get("accept-encoding", "")
                     and "content-encoding" not in header_map):
                 wire = len(gzip.compress(body))
-            COUNTERS.record(path, status, identity_bytes, wire)
+            COUNTERS.record(path, status, identity_bytes, wire,
+                            if_none_match_present=inm_present)
         except Exception:
             pass  # fail open: never break reads for accounting (D5)
         await send({"type": "http.response.start", "status": status,

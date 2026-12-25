@@ -6,11 +6,14 @@ import 'package:dio/dio.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:octopus/core/api_client.dart';
 import 'package:octopus/core/auth_store.dart';
+import 'package:octopus/core/errors.dart';
 import 'package:octopus/core/models.dart';
 
 /// #jty691 M5 client ETag variants: conditional revalidation after
-/// TTL expiry serves stale body on 304; write clears ETags; 429
-/// honors Retry-After and retries.
+/// TTL expiry serves stale body on 304; 429 honors Retry-After and
+/// retries. Zero-304 fix (2026-12-25): write/SSE invalidation
+/// retains body+ETag unverified (never served without a server
+/// 304), errors never replay it, eviction drops body+ETag.
 typedef _Handler = Future<ResponseBody> Function(RequestOptions options);
 
 class _Adapter implements HttpClientAdapter {
@@ -52,7 +55,7 @@ void main() {
         retryDelays: const <Duration>[Duration.zero],
       );
 
-  test('etag revalidation: 304 serves stale, write clears etag',
+  test('etag revalidation: 304 serves stale, write keeps etag',
       () async {
     final _Adapter adapter = _Adapter((RequestOptions o) async {
       if (o.method == 'POST') return _json(<String, dynamic>{}, 200);
@@ -76,9 +79,134 @@ void main() {
     await Future<void>.delayed(const Duration(seconds: 6));
     expect((await c.get('/agents'))['v'], 1);
     expect(adapter.requests.last.headers['If-None-Match'], 'W/"abc"');
-    // Write clears ETags: next GET is unconditional.
+    // Zero-304 fix: a write no longer clears the ETag. The next
+    // GET revalidates with If-None-Match; the unchanged server
+    // answers 304 and the retained body is served.
     await c.post('/tasks', data: <String, dynamic>{});
-    await c.get('/agents');
+    expect((await c.get('/agents'))['v'], 1);
+    expect(adapter.requests.last.headers['If-None-Match'], 'W/"abc"');
+  });
+
+  test('zero-304: write then INM, changed server 200 replaces, '
+      'SSE invalidation then INM 304 serves retained', () async {
+    int v = 1;
+    final _Adapter adapter = _Adapter((RequestOptions o) async {
+      if (o.method == 'POST') {
+        v = 2;
+        return _json(<String, dynamic>{}, 200);
+      }
+      final String etag = 'W/"v$v"';
+      if (o.headers['If-None-Match'] == etag) {
+        return ResponseBody.fromString('', 304,
+            headers: <String, List<String>>{
+              'etag': <String>[etag]
+            });
+      }
+      return _json(<String, dynamic>{'v': v}, 200,
+          <String, List<String>>{
+            'etag': <String>[etag]
+          });
+    });
+    final ApiClient c = make(adapter);
+    expect((await c.get('/agents'))['v'], 1);
+    await c.post('/tasks', data: <String, dynamic>{});
+    // Post-write GET carries the old ETag; server changed, so
+    // 200 with the new body replaces body+ETag.
+    expect((await c.get('/agents'))['v'], 2);
+    expect(adapter.requests.last.headers['If-None-Match'], 'W/"v1"');
+    // SSE invalidation: retained body is unverified, so the
+    // next GET hits the network with the new ETag (not served
+    // directly), 304 serves the retained v2 body...
+    final int before = adapter.requests.length;
+    c.invalidateGetCache();
+    expect((await c.get('/agents'))['v'], 2);
+    expect(adapter.requests.length, before + 1);
+    expect(adapter.requests.last.headers['If-None-Match'], 'W/"v2"');
+    // ...and the 304 refreshed the TTL: immediate re-read is a
+    // cache hit with no new request.
+    expect((await c.get('/agents'))['v'], 2);
+    expect(adapter.requests.length, before + 1);
+  });
+
+  test('zero-304: 401/403/5xx never replay retained body or '
+      'refresh TTL', () async {
+    for (final int status in <int>[401, 403, 500]) {
+      int mode = 200;
+      final _Adapter adapter = _Adapter((RequestOptions o) async {
+        if (mode != 200) {
+          return _json(<String, dynamic>{'detail': 'no'}, mode);
+        }
+        if (o.headers['If-None-Match'] == 'W/"abc"') {
+          return ResponseBody.fromString('', 304,
+              headers: <String, List<String>>{
+                'etag': <String>['W/"abc"']
+              });
+        }
+        return _json(<String, dynamic>{'v': 1}, 200,
+            <String, List<String>>{
+              'etag': <String>['W/"abc"']
+            });
+      });
+      final ApiClient c = make(adapter);
+      expect((await c.get('/agents'))['v'], 1, reason: '$status');
+      c.invalidateGetCache();
+      mode = status;
+      await expectLater(c.get('/agents'),
+          throwsA(isA<ApiException>()), reason: '$status');
+      // The error did not refresh the TTL or drop the ETag: the
+      // next read revalidates over the network with If-None-Match
+      // and only the server 304 serves the retained body.
+      mode = 200;
+      final int before = adapter.requests.length;
+      expect((await c.get('/agents'))['v'], 1, reason: '$status');
+      expect(adapter.requests.length, before + 1, reason: '$status');
+      expect(adapter.requests.last.headers['If-None-Match'],
+          'W/"abc"', reason: '$status');
+    }
+  });
+
+  test('zero-304: stale-generation 200 neither refills cache '
+      'nor stores its ETag', () async {
+    final Completer<void> gate = Completer<void>();
+    bool first = true;
+    final _Adapter adapter = _Adapter((RequestOptions o) async {
+      if (first) {
+        first = false;
+        await gate.future;
+      }
+      return _json(<String, dynamic>{'v': 1}, 200,
+          <String, List<String>>{
+            'etag': <String>['W/"abc"']
+          });
+    });
+    final ApiClient c = make(adapter);
+    final Future<Map<String, dynamic>> pending = c.get('/agents');
+    await Future<void>.delayed(Duration.zero);
+    c.invalidateGetCache();
+    gate.complete();
+    expect((await pending)['v'], 1);
+    // Discarded: next read is a fresh unconditional network GET,
+    // not a cache hit and not an If-None-Match revalidation.
+    expect((await c.get('/agents'))['v'], 1);
+    expect(adapter.requests.length, 2);
+    expect(adapter.requests.last.headers['If-None-Match'], isNull);
+  });
+
+  test('zero-304: eviction drops body and ETag together',
+      () async {
+    final _Adapter adapter = _Adapter((RequestOptions o) async {
+      return _json(<String, dynamic>{'p': o.path}, 200,
+          <String, List<String>>{
+            'etag': <String>['W/"${o.path}"']
+          });
+    });
+    final ApiClient c = make(adapter);
+    for (int i = 0; i < 130; i++) {
+      await c.get('/agents/$i');
+    }
+    // /agents/0 was evicted past the 128-entry cap: its ETag
+    // went with the body, so re-reading it is unconditional.
+    await c.get('/agents/0');
     expect(adapter.requests.last.headers['If-None-Match'], isNull);
   });
 
