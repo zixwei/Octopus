@@ -82,6 +82,7 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 from app import config
 from app import storage as db
+from app.hub_upgrade_integration import check_tenant_access
 from app.messaging import now_iso
 
 logger = logging.getLogger("agent_fleet_hub.secret_vault")
@@ -1344,11 +1345,13 @@ def set_grants(tenant_id: str, name: str, agent_ids) -> dict:
     return _metadata(row, grants)
 
 
-def list_for_agent(tenant_id: str, agent_id: str) -> list[dict]:
+def list_for_agent(tenant_id: str, agent_id: str, requester_tenant_id=None) -> list[dict]:
     """Names this agent may read. Ungranted secrets are invisible.
     Expired ones stay listed with expired=true so the agent can tell
     the owner to renew instead of failing blind; reading one is
     still refused exactly like an ungranted name."""
+    # Item5 wiring: fail closed on missing/cross tenant before any read.
+    check_tenant_access(tenant_id, tenant_id if requester_tenant_id is None else requester_tenant_id)
     now = datetime.now(timezone.utc)
     return [
         {"name": row["name"], "updated_at": row["updated_at"],
@@ -1359,10 +1362,15 @@ def list_for_agent(tenant_id: str, agent_id: str) -> list[dict]:
     ]
 
 
-def get_for_agent(tenant_id: str, agent_id: str, name: str) -> str:
+def get_for_agent(tenant_id: str, agent_id: str, name: str, requester_tenant_id=None) -> str:
     """The one place plaintext leaves the vault. Raises VaultError
     ("secret_not_granted") for ungranted AND nonexistent names alike,
     so an agent cannot probe which secrets exist."""
+    # Item5 wiring: fail closed on missing/cross tenant before plaintext.
+    try:
+        check_tenant_access(tenant_id, tenant_id if requester_tenant_id is None else requester_tenant_id)
+    except PermissionError:
+        raise VaultError("secret_not_granted")
     if (not valid_secret_name(name) or name in HUB_ONLY_SECRETS
             or _is_pair_record_name(name)):
         raise VaultError("secret_not_granted")
