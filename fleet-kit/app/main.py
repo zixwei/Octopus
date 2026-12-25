@@ -338,6 +338,7 @@ from app.messaging.envelope_schema import EnvelopeError
 from app.messaging.bus import bus
 from app import orchestration
 from app import traffic as traffic_service
+from app.observability import metrics as metrics_service
 from app import storage as db
 from app import events as events_service
 from app import outbox as outbox_service
@@ -428,6 +429,8 @@ class _HubGZipMiddleware(_GZipMiddleware):
 # gzip: it must see the identity body; gzip stays outermost so
 # 304 empty bodies never gain Content-Encoding (#jty691 D1/D4).
 app.add_middleware(traffic_service.TrafficMiddleware)
+app.add_middleware(metrics_service.MetricsMiddleware,
+                   route_template=traffic_service.route_template)
 app.add_middleware(_HubGZipMiddleware, minimum_size=256)
 
 
@@ -1131,6 +1134,20 @@ async def health():
                                           os.environ.get("OCTOPUS_COMMIT") or "")
                           else "unknown"),
                "db_pool": db.pool_stats()}
+    # #yahj8m: itemized checks from cached probes (no DB query on
+    # this path beyond pool_stats); unknown probe = degraded check,
+    # only a down check flips status. Public face: conclusions only.
+    try:
+        _pool = payload["db_pool"]
+        metrics_service.PROBES.report(
+            "db", "down" if (isinstance(_pool, dict)
+                             and _pool.get("error")) else "ok")
+        _checks = metrics_service.PROBES.snapshot()
+        payload["checks"] = _checks
+        if metrics_service.PROBES.overall(_checks) == "down":
+            payload["status"] = "degraded"
+    except Exception:
+        logger.exception("health checks failed")
     # #e4rha2: feed the real health payload into alert grading/dedup.
     # Alerting must never take /health down.
     try:
@@ -7233,6 +7250,24 @@ def ops_envelope(auth=Depends(require_operator_auth)):
     stock p99 measurement), operator only."""
     from app.messaging.envelope_schema import counters_snapshot
     return counters_snapshot()
+
+
+@app.get("/ops/metrics")
+def ops_metrics(format: str = Query("prometheus"),
+                auth=Depends(require_operator_auth)):
+    """#yahj8m O1: operator metrics, dual format (wuse PASS).
+    Label whitelist enforced in registry; no tenant/agent/task
+    labels. Rendering reads process memory only, no DB query."""
+    if format == "json":
+        snap = metrics_service.REGISTRY.snapshot()
+        snap["checks"] = metrics_service.PROBES.snapshot()
+        return snap
+    if format != "prometheus":
+        raise HTTPException(status_code=400,
+                            detail="format=prometheus|json")
+    return PlainTextResponse(
+        metrics_service.REGISTRY.render_prometheus(),
+        media_type="text/plain; version=0.0.4")
 
 
 @app.get("/ops/traffic")
