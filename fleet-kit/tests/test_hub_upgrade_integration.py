@@ -125,6 +125,136 @@ def test_stale_claim_takeover_after_heartbeat_stops():
     assert (rid, created) == ("card-new", True)
     os.unlink(path)
 
+# ---------- B1/B2/minor pins (wuse FAIL) ----------
+def _load_wired_modules():
+    """Load named_acks/secret_vault by path with stub app.* deps, so pins
+    run locally and in-repo without touching a real Hub DB."""
+    import importlib.util, os, sys, tempfile, types
+    here = os.path.dirname(os.path.abspath(__file__))
+    cand = [here, os.path.join(here, "..", "app")]
+    appdir = next(d for d in cand if os.path.exists(os.path.join(d, "named_acks.py")))
+    dbpath = tempfile.mktemp(suffix=".db")
+    storage = types.ModuleType("app.storage")
+    def _connect():
+        c = sqlite3.connect(dbpath, timeout=10); c.row_factory = sqlite3.Row
+        return c
+    storage.connect = _connect
+    storage.list_agents = lambda tenant_id=None: [
+        {"agent_id": a, "name": a, "status": "Active"} for a in ("alice", "bob", "carol")]
+    storage.insert_ledger_in_txn = lambda conn, **kw: None
+    storage.SECRET_EXPIRY_KEEP = object()
+    storage.list_granted_secrets = lambda t, a: [
+        {"name": "granted-one", "updated_at": "2026-12-25T00:00:00Z", "expires_at": None}]
+    storage.get_granted_secret = lambda t, n, a: (
+        {"name": n, "expires_at": None} if n == "granted-one" else None)
+    app = types.ModuleType("app"); app.__path__ = []
+    mentions = types.ModuleType("app.mentions")
+    mentions.is_all_alias = lambda t: t.lower() in ("all", "everyone")
+    mentions.strip_non_mention_spans = lambda t: t
+    config = types.ModuleType("app.config"); config.DATABASE_PATH = dbpath
+    messaging = types.ModuleType("app.messaging")
+    messaging.now_iso = lambda: "2026-12-25T00:00:00Z"
+    integ = types.ModuleType("app.hub_upgrade_integration")
+    for n in ("guard_create", "onboarding_defaults", "check_tenant_access",
+              "ensure_idempotency_table", "idempotency_key"):
+        setattr(integ, n, globals()[n])
+    crypto = types.ModuleType("cryptography"); exc = types.ModuleType("cryptography.exceptions")
+    class InvalidTag(Exception): pass
+    exc.InvalidTag = InvalidTag
+    haz = types.ModuleType("cryptography.hazmat"); prim = types.ModuleType("cryptography.hazmat.primitives")
+    ciph = types.ModuleType("cryptography.hazmat.primitives.ciphers"); aead = types.ModuleType("cryptography.hazmat.primitives.ciphers.aead")
+    aead.AESGCM = object
+    saved = {}
+    mods = {"app": app, "app.storage": storage, "app.mentions": mentions,
+            "app.config": config, "app.messaging": messaging,
+            "app.hub_upgrade_integration": integ, "cryptography": crypto,
+            "cryptography.exceptions": exc, "cryptography.hazmat": haz,
+            "cryptography.hazmat.primitives": prim,
+            "cryptography.hazmat.primitives.ciphers": ciph,
+            "cryptography.hazmat.primitives.ciphers.aead": aead}
+    for k, v in mods.items():
+        saved[k] = sys.modules.get(k); sys.modules[k] = v
+    try:
+        out = {}
+        for name in ("named_acks", "secret_vault"):
+            spec = importlib.util.spec_from_file_location(
+                f"pin_{name}", os.path.join(appdir, name + ".py"))
+            mod = importlib.util.module_from_spec(spec); spec.loader.exec_module(mod)
+            out[name] = mod
+        return out["named_acks"], out["secret_vault"], dbpath
+    finally:
+        for k, v in saved.items():
+            if v is None: sys.modules.pop(k, None)
+            else: sys.modules[k] = v
+
+def test_mirror_subset_then_expanded_books_delta_only():
+    na, _sv, dbpath = _load_wired_modules()
+    import os
+    payload = {"message_ref": "m1", "sender": "carol",
+               "original_at": "2026-12-25T00:00:00Z", "for": ["alice"]}
+    r1 = na.mirror("t1", payload)
+    assert r1["booked"] == ["alice"] and r1["idempotent_replay"] is False, r1
+    r2 = na.mirror("t1", {**payload, "for": ["alice", "bob"]})
+    assert r2["booked"] == ["bob"], r2  # delta only, B not swallowed
+    r3 = na.mirror("t1", {**payload, "for": ["alice", "bob"]})
+    assert r3["booked"] == [] and r3["idempotent_replay"] is True, r3
+    os.path.exists(dbpath) and os.unlink(dbpath)
+
+def test_presence_connection_defaults_pin():
+    na, _sv, dbpath = _load_wired_modules()
+    import os
+    view = na.presence_view("t1")
+    entries = view["core"] + view["others"]
+    assert entries, view
+    for e in entries:
+        d = e["connection_defaults"]
+        assert d["connection"] == "push_sse" and d["watchdog"] is False \
+            and d["polling"] is False and d["agent"] == e["agent_id"], e
+    os.path.exists(dbpath) and os.unlink(dbpath)
+
+def test_vault_requester_missing_cross_same_shape():
+    _na, sv, dbpath = _load_wired_modules()
+    import os
+    for req in (None, "", "other-tenant", 123):
+        for fn in (lambda: sv.list_for_agent("t1", "alice", req),
+                   lambda: sv.get_for_agent("t1", "alice", "granted-one", req)):
+            try:
+                fn(); assert False, req
+            except sv.VaultError as e:
+                assert str(e) == "secret_not_granted", (req, e)
+            except PermissionError:
+                assert False, f"raw PermissionError leaked for {req!r}"
+    # omitted requester also fails closed (no tautology default)
+    try:
+        sv.list_for_agent("t1", "alice"); assert False
+    except sv.VaultError as e:
+        assert str(e) == "secret_not_granted"
+    os.path.exists(dbpath) and os.unlink(dbpath)
+
+def test_vault_same_tenant_granted_normal():
+    _na, sv, dbpath = _load_wired_modules()
+    import os
+    rows = sv.list_for_agent("t1", "alice", requester_tenant_id="t1")
+    assert [r["name"] for r in rows] == ["granted-one"], rows
+    sv.current_master_key = lambda: b"k" * 32
+    sv._old_master_keys = lambda: []
+    sv._decrypt = lambda keys, t, n, row: "plain-value"
+    assert sv.get_for_agent("t1", "alice", "granted-one",
+                            requester_tenant_id="t1") == "plain-value"
+    os.path.exists(dbpath) and os.unlink(dbpath)
+
+def test_guard_nonstring_result_rejected():
+    for bad in (0, False, b"card", 123, "  "):
+        conn = sqlite3.connect(":memory:")
+        try:
+            guard_create(conn, "evt-bad", "hub", "mirror", lambda bad=bad: bad)
+            assert False, bad
+        except ValueError:
+            pass
+        assert conn.execute("SELECT result_id FROM idempotency_keys").fetchone() is None
+        rid, created = guard_create(conn, "evt-bad", "hub", "mirror", lambda: "card-ok")
+        assert (rid, created) == ("card-ok", True)
+
 if __name__ == "__main__":
     for name, fn in sorted(globals().items()):
         if name.startswith("test_"):
