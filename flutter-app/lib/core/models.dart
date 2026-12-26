@@ -68,6 +68,7 @@ class Agent {
     this.responseTier = 'realtime',
     this.canDispatch = true,
     this.sortOrder,
+    this.createdAt,
     this.disconnectedAt,
     this.nativeHandshakeState = '',
     this.nativeHubCanWake = false,
@@ -96,6 +97,9 @@ class Agent {
   /// 主人拖动排序位 (Hub agents.sort_order, #yta086); null = 未排过,
   /// Hub 按创建时间排在已排序成员之后。列表顺序以 Hub 返回为准。
   final int? sortOrder;
+  /// 连接时间 (Hub agents.created_at, 注册/连上时刻); 旧 Hub 或
+  /// 解析失败为 null。连接时间排序只认它, 不用 lastSeenAt 冒充。
+  final DateTime? createdAt;
   /// #jwwcpv: 主人断开该成员的时间 (Hub disconnected_at); null=未断开
   /// 或已用新连接码连回。
   final DateTime? disconnectedAt;
@@ -200,6 +204,7 @@ class Agent {
       sortOrder: json['sort_order'] is num
           ? (json['sort_order'] as num).toInt()
           : null,
+      createdAt: _parseDateTime(json['created_at']),
       disconnectedAt: _parseDateTime(json['disconnected_at']),
       nativeHandshakeState: json['native_handshake'] is Map
           ? (json['native_handshake']['state']?.toString() ?? '')
@@ -234,6 +239,7 @@ class Agent {
         'response_tier': responseTier,
         'can_dispatch': canDispatch,
         'sort_order': sortOrder,
+        'created_at': createdAt?.toIso8601String(),
         'disconnected_at': disconnectedAt?.toIso8601String(),
       };
 }

@@ -1053,6 +1053,8 @@ const Map<String, String> kEnglishStrings = <String, String>{
   '撤销失败, 请重试': 'Undo failed, please retry',
   '拒绝审批': 'Reject approval',
   '拖动排序': 'Drag to reorder',
+  '手动': 'Manual',
+  '连接时间': 'Connected',
   '拦截连不进来; 若 agent 连不上, 关掉再打开远程连接, 优先换 ': 'Blocked; cannot connect in. If the Agent cannot connect, turn remote connection off and on again, preferably switch to ',
   '持有 {0}{1}{2}{3}': 'Holding {0}{1}{2}{3}',
   '持有人: {0} · {1} · ': 'Holder: {0} · {1} · ',

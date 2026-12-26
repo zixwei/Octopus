@@ -6,6 +6,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
 import '../theme/app_theme.dart';
+import 'agent_sort.dart';
 import 'l10n.dart';
 
 /// vendor 值 -> 本地官方 logo (§4.14)。大圆 / 列表 / 会话头 / 注册预览全走这张表。
@@ -107,11 +108,16 @@ class VendorAvatar extends StatefulWidget {
     required this.vendor,
     required this.name,
     this.size = 40,
+    this.neutralPlaceholder = false,
   });
 
   final String? vendor;
   final String name;
   final double size;
+
+  /// 选人场景 (主人 2026-12-26): 无官方 logo 时只露中性占位图标,
+  /// 不拿名字字母冒充 logo。默认 false 保持列表头像旧口径。
+  final bool neutralPlaceholder;
 
   @override
   State<VendorAvatar> createState() => _VendorAvatarState();
@@ -146,6 +152,23 @@ class _VendorAvatarState extends State<VendorAvatar> {
   }
 
   Widget _letters() {
+    if (widget.neutralPlaceholder) {
+      return Container(
+        width: widget.size,
+        height: widget.size,
+        alignment: Alignment.center,
+        decoration: BoxDecoration(
+          shape: BoxShape.circle,
+          color: AppColors.accentMuted,
+          border: Border.all(color: AppColors.glassBorder(context)),
+        ),
+        child: Icon(
+          Icons.smart_toy_outlined,
+          size: widget.size * 0.55,
+          color: Theme.of(context).colorScheme.onSurfaceVariant,
+        ),
+      );
+    }
     return Container(
       width: widget.size,
       height: widget.size,
@@ -187,6 +210,68 @@ class _VendorAvatarState extends State<VendorAvatar> {
   }
 }
 
+/// 选人行文案 (主人 2026-12-26): 用户命名 + 产品名称。
+/// 产品为空、与命名完全相同、或命名已带「· 产品」后缀时只显命名,
+/// 永不出现「xuse (xuse)」式重复。
+String agentIdentityLabel(String name, String product) {
+  final String n = name.trim();
+  final String p = product.trim();
+  if (p.isEmpty || p == n) return n;
+  String norm(String v) => v
+      .trim()
+      .toLowerCase()
+      .replaceAll(RegExp(r'\s*·\s*'), '·')
+      .replaceAll(RegExp(r'\s+'), ' ');
+  if (norm(n).endsWith('·${norm(p)}')) return n;
+  return '$n · $p';
+}
+
+/// 选已连接 agent 的统一行 (主人 2026-12-26): 官方 logo +
+/// 用户命名 + 产品名称。凡要选 agent 的按钮/下拉/勾选一律用它;
+/// 无官方 logo 露中性占位, 不伪造、不拿文字当 logo。
+class AgentIdentityRow extends StatelessWidget {
+  const AgentIdentityRow({
+    super.key,
+    required this.name,
+    this.product = '',
+    this.vendor,
+    this.logoSize = 24,
+  });
+
+  /// 用户命名 (空时调用方传 agentId)。
+  final String name;
+
+  /// 产品名称 (agent.product); 空或与命名相同则不显示。
+  final String product;
+
+  /// logo 查表键; 缺省用产品名查 (vendorKey 含别名表)。
+  final String? vendor;
+  final double logoSize;
+
+  @override
+  Widget build(BuildContext context) {
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: <Widget>[
+        VendorAvatar(
+          vendor: vendor ?? product,
+          name: name,
+          size: logoSize,
+          neutralPlaceholder: true,
+        ),
+        const SizedBox(width: 8),
+        Flexible(
+          child: Text(
+            agentIdentityLabel(name, product),
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+          ),
+        ),
+      ],
+    );
+  }
+}
+
 /// 解析持久化的三栏宽度: 只认 contacts/board 两键的有限数值,
 /// 其余形状 (非对象顶层/字符串/数组/布尔/嵌套/坏 JSON) 一律丢弃回退默认。
 /// 范围钳制在 agents_page 的 sanitizePaneWidth 做, 这里只管形状与有限性。
@@ -223,6 +308,7 @@ class VendorStore {
   static const String _keyRoleMap = 'role_map';
   static const String _keyMainSlot = 'main_slot_agent_id';
   static const String _keyPaneWidths = 'agents_pane_widths';
+  static const String _keyAgentSortMode = 'agent_sort_mode';
   static String defaultMainSlot = 'muse';
   static String get defaultMainSlotRole => tr('总协调 · 主脑');
 
@@ -283,6 +369,25 @@ class VendorStore {
       await _storage.write(key: _keyPaneWidths, value: jsonEncode(widths));
     } catch (_) {
       // 写失败只丢持久化, 本次拖动仍生效。
+    }
+  }
+
+  /// 成员排序模式 (手动/状态/连接时间), 本地持久化重启恢复;
+  /// 缺失/损坏回退手动, 与 parseAgentSortMode 同口径。
+  Future<AgentSortMode> readAgentSortMode() async {
+    try {
+      return parseAgentSortMode(await _storage.read(key: _keyAgentSortMode));
+    } catch (_) {
+      return AgentSortMode.manual;
+    }
+  }
+
+  Future<void> writeAgentSortMode(AgentSortMode mode) async {
+    try {
+      await _storage.write(
+          key: _keyAgentSortMode, value: agentSortModeName(mode));
+    } catch (_) {
+      // 写失败只丢持久化, 本次切换仍生效。
     }
   }
 }

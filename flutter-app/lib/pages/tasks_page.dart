@@ -526,7 +526,10 @@ class _TasksPageState extends ConsumerState<TasksPage> {
                 decoration: InputDecoration(labelText: tr('指派给')),
                 items: [
                   DropdownMenuItem<String?>(value: null, child: Text(tr('待领池'))),
-                  for (final m in members) DropdownMenuItem<String?>(value: m, child: Text(m)),
+                  for (final m in members)
+                    DropdownMenuItem<String?>(
+                        value: m,
+                        child: AgentIdentityRow(name: m, vendor: m)),
                 ],
                 onChanged: (v) => setLocal(() => assignee = v),
               ),
@@ -535,7 +538,10 @@ class _TasksPageState extends ConsumerState<TasksPage> {
                 decoration: InputDecoration(labelText: tr('验收人')),
                 items: [
                   DropdownMenuItem<String?>(value: 'user', child: Text(tr('主人'))),
-                  for (final m in members) DropdownMenuItem<String?>(value: m, child: Text(m)),
+                  for (final m in members)
+                    DropdownMenuItem<String?>(
+                        value: m,
+                        child: AgentIdentityRow(name: m, vendor: m)),
                 ],
                 onChanged: (v) => setLocal(() => reviewer = v),
               ),
@@ -741,7 +747,7 @@ class _TasksPageState extends ConsumerState<TasksPage> {
               Padding(
                 padding: const EdgeInsets.only(right: AppSpacing.sm),
                 child: ChoiceChip(
-                  avatar: CircleAvatar(child: Text(a.isEmpty ? '?' : a[0].toUpperCase(), style: const TextStyle(fontSize: 10))),
+                  avatar: VendorAvatar(vendor: a, name: a, size: 20, neutralPlaceholder: true),
                   label: Text(a),
                   selected: _agentFilter == a,
                   onSelected: (bool sel) =>

@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../core/models.dart';
+import '../core/vendor_logos.dart';
 import '../theme/app_theme.dart';
 import '../core/l10n.dart';
 
@@ -173,11 +174,14 @@ class _ProjectEditorDialogState extends State<_ProjectEditorDialog> {
                         dense: true,
                         contentPadding: EdgeInsets.zero,
                         value: checked,
-                        title: Text(a.name.isNotEmpty ? a.name : a.agentId),
+                        title: AgentIdentityRow(
+                          name: a.displayName,
+                          product: a.product,
+                        ),
                         subtitle: a.role.isNotEmpty
                             ? Text(a.role,
                                 maxLines: 1, overflow: TextOverflow.ellipsis)
-                            : Text(a.agentId),
+                            : null,
                         onChanged: (bool? v) {
                           setState(() {
                             if (v == true) {
@@ -389,8 +393,9 @@ class _ProjectQuickTaskDialogState extends State<_ProjectQuickTaskDialog> {
               items: widget.candidateAgents
                   .map((Agent a) => DropdownMenuItem<String>(
                         value: a.agentId,
-                        child: Text(
-                          a.name.isNotEmpty ? '${a.name} (${a.agentId})' : a.agentId,
+                        child: AgentIdentityRow(
+                          name: a.displayName,
+                          product: a.product,
                         ),
                       ))
                   .toList(),
