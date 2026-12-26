@@ -4,12 +4,19 @@ import 'package:flutter/material.dart';
 
 import '../theme/app_theme.dart';
 
-/// 日常可见动效层 (主人 2026-12-26: v0.1.97 动效看不见, 液态金属没做)。
+/// 日常可见动效层 (主人 2026-12-26: v0.1.97 动效看不见; 液金太亮,
+/// 只放主按钮, 卡片/pill 恢复克制玻璃)。
 ///
-/// 全部有限循环: 液态金属光泽跑 3 轮停、状态呼吸跑数轮停, hover 再触发。
-/// 不做无限 repeat, 避免 widget test pumpAndSettle 永不 settle,
-/// 也避免桌面端常驻重绘耗电。尊重 reduceMotion 偏好与系统
-/// disableAnimations, 关时直接静态呈现。
+/// 逐库复刻 (Flutter 原生, 非引 React 库):
+/// - React Bits ShinyText/Magnet: 金属光泽扫过文字 / 元素被光标磁吸。
+/// - Aceternity UI MovingBorder: 光点沿容器周长行进。
+/// - Motion Primitives TextEffect/TransitionPanel: 逐字入场 / 面板转场。
+/// - Cult UI Dock: macOS 式 hover 放大, 邻居按距离衰减。
+/// - Animate UI SlidingNumber: 数字逐位滚动如里程表。
+/// - Libraries.dev MetalFx/BorderBeam: 液态金属光标反射 (只主按钮,
+///   降亮) / 柔光束沿边框行进。
+/// 全部有限循环, hover 再触发; 不无限 repeat (pumpAndSettle/耗电)。
+/// 尊重 reduceMotion 与系统 disableAnimations。
 
 bool motionReduced(BuildContext context) =>
     GlassScope.of(context).reduceMotion ||
@@ -75,19 +82,20 @@ class _LiquidMetalSurfaceState extends State<LiquidMetalSurface>
   Widget build(BuildContext context) {
     final bool reduce = motionReduced(context);
     final double scale = reduce ? 1.0 : (_down ? 0.97 : (_hover ? 1.03 : 1.0));
+    // 主人反馈太亮: 深紫打底, 高光只到淡紫不冲白, 饱和压低。
     final List<Color> metal = widget.intense
         ? const <Color>[
-            Color(0xFF6D28D9),
-            Color(0xFFA78BFA),
-            Color(0xFFE9E4FF),
-            Color(0xFF8B5CFF),
+            Color(0xFF3B1470),
             Color(0xFF5B21B6),
+            Color(0xFF8B7BC7),
+            Color(0xFF6D28D9),
+            Color(0xFF2E1065),
           ]
         : const <Color>[
-            Color(0x338B5CFF),
-            Color(0x1F38BDF8),
-            Color(0x40FFFFFF),
-            Color(0x338B5CFF),
+            Color(0x268B5CFF),
+            Color(0x1A38BDF8),
+            Color(0x26C4B5FD),
+            Color(0x268B5CFF),
           ];
     return MouseRegion(
       onHover: (PointerHoverEvent e) {
@@ -151,13 +159,38 @@ class _LiquidMetalSurfaceState extends State<LiquidMetalSurface>
                   boxShadow: <BoxShadow>[
                     BoxShadow(
                       color: AppColors.accent
-                          .withValues(alpha: _hover ? 0.45 : 0.28),
+                          .withValues(alpha: _hover ? 0.30 : 0.18),
                       blurRadius: _hover ? 22 : 14,
                       offset: const Offset(0, 5),
                     ),
                   ],
                 ),
-                child: child,
+                child: Stack(
+                  children: <Widget>[
+                    // MetalFx: 光标处一团柔和反射光, 跟随指针。
+                    if (_hover && !reduce)
+                      Positioned.fill(
+                        child: IgnorePointer(
+                          child: DecoratedBox(
+                            decoration: BoxDecoration(
+                              borderRadius:
+                                  BorderRadius.circular(widget.borderRadius),
+                              gradient: RadialGradient(
+                                center: Alignment(
+                                    _spot.dx * 2 - 1, _spot.dy * 2 - 1),
+                                radius: 0.9,
+                                colors: const <Color>[
+                                  Color(0x33E9E4FF),
+                                  Color(0x00E9E4FF),
+                                ],
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                    child ?? const SizedBox.shrink(),
+                  ],
+                ),
               );
             },
             child: widget.child,
@@ -359,6 +392,424 @@ class _PageEnterState extends State<PageEnter>
           scale: Tween<double>(begin: 0.992, end: 1).animate(eased),
           child: widget.child,
         ),
+      ),
+    );
+  }
+}
+
+/// React Bits ShinyText 复刻: 一道金属光泽周期扫过文字 (ShaderMask
+/// 线性渐变平移), 3 轮停, hover 由父级按钮触发不了时靠入场跑满。
+/// 参数对齐原组件: speed=2 (约 2s 一扫), spread 120 度斜向。
+class ShinyText extends StatefulWidget {
+  const ShinyText(this.text, {super.key, this.style});
+  final String text;
+  final TextStyle? style;
+  @override
+  State<ShinyText> createState() => _ShinyTextState();
+}
+
+class _ShinyTextState extends State<ShinyText>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _c = AnimationController(
+      vsync: this, duration: const Duration(milliseconds: 2200));
+  int _rounds = 0;
+  @override
+  void initState() {
+    super.initState();
+    _c.addStatusListener((AnimationStatus s) {
+      if (s == AnimationStatus.completed && ++_rounds < 3 && mounted &&
+          !motionReduced(context)) {
+        _c.forward(from: 0);
+      }
+    });
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && !motionReduced(context)) _c.forward();
+    });
+  }
+
+  @override
+  void dispose() {
+    _c.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (motionReduced(context)) return Text(widget.text, style: widget.style);
+    return AnimatedBuilder(
+      animation: _c,
+      builder: (BuildContext context, Widget? child) {
+        final double t = _c.value;
+        return ShaderMask(
+          blendMode: BlendMode.srcIn,
+          shaderCallback: (Rect r) => LinearGradient(
+            begin: Alignment(-1.6 + 3.2 * t, -0.4),
+            end: Alignment(-0.4 + 3.2 * t, 0.4),
+            colors: const <Color>[
+              Color(0xFFE9E4FF),
+              Color(0xFFFFFFFF),
+              Color(0xFFC4B5FD),
+              Color(0xFFE9E4FF),
+            ],
+            stops: const <double>[0, 0.45, 0.6, 1],
+          ).createShader(r),
+          child: child,
+        );
+      },
+      child: Text(widget.text, style: widget.style),
+    );
+  }
+}
+
+/// React Bits Magnet 复刻: 元素被光标磁吸, 朝指针方向位移
+/// (原组件 padding/magnetStrength; 这里位移上限 4px, 离开弹簧回位)。
+class Magnet extends StatefulWidget {
+  const Magnet({super.key, required this.child, this.strength = 4});
+  final Widget child;
+  final double strength;
+  @override
+  State<Magnet> createState() => _MagnetState();
+}
+
+class _MagnetState extends State<Magnet> {
+  Offset _off = Offset.zero;
+  @override
+  Widget build(BuildContext context) {
+    final bool reduce = motionReduced(context);
+    return MouseRegion(
+      onHover: reduce
+          ? null
+          : (PointerHoverEvent e) {
+              final RenderBox? box =
+                  context.findRenderObject() as RenderBox?;
+              if (box == null || !box.hasSize) return;
+              final Offset c = box.size.center(Offset.zero);
+              final Offset d = box.globalToLocal(e.position) - c;
+              setState(() => _off = Offset(
+                    (d.dx / box.size.width).clamp(-0.5, 0.5) *
+                        2 *
+                        widget.strength,
+                    (d.dy / box.size.height).clamp(-0.5, 0.5) *
+                        2 *
+                        widget.strength,
+                  ));
+            },
+      onExit: (_) => setState(() => _off = Offset.zero),
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 180),
+        curve: Curves.easeOutCubic,
+        transform: Matrix4.translationValues(_off.dx, _off.dy, 0),
+        child: widget.child,
+      ),
+    );
+  }
+}
+
+/// Aceternity UI MovingBorder 复刻: 一颗光点沿圆角矩形周长行进
+/// (原组件 duration=3000ms 一圈), 3 圈停, hover 重跑。
+class MovingBorder extends StatefulWidget {
+  const MovingBorder(
+      {super.key, required this.child, this.borderRadius = AppRadius.md});
+  final Widget child;
+  final double borderRadius;
+  @override
+  State<MovingBorder> createState() => _MovingBorderState();
+}
+
+class _MovingBorderState extends State<MovingBorder>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _c = AnimationController(
+      vsync: this, duration: const Duration(milliseconds: 3000));
+  int _rounds = 0;
+  void _run() {
+    _rounds = 0;
+    if (!motionReduced(context)) _c.forward(from: 0);
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    _c.addStatusListener((AnimationStatus s) {
+      if (s == AnimationStatus.completed && ++_rounds < 3 && mounted &&
+          !motionReduced(context)) {
+        _c.forward(from: 0);
+      }
+    });
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _run();
+    });
+  }
+
+  @override
+  void dispose() {
+    _c.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return MouseRegion(
+      onEnter: (_) => _run(),
+      child: AnimatedBuilder(
+        animation: _c,
+        builder: (BuildContext context, Widget? child) => CustomPaint(
+          foregroundPainter: motionReduced(context)
+              ? null
+              : _PerimeterPainter(
+                  t: _c.value,
+                  radius: widget.borderRadius,
+                  beam: false),
+          child: child,
+        ),
+        child: widget.child,
+      ),
+    );
+  }
+}
+
+/// Libraries.dev BorderBeam (border-beam) 复刻: 一段柔光束沿边框
+/// 行进并带光晕, 比 MovingBorder 的光点更宽更柔; 3 圈停。
+class BorderBeam extends StatefulWidget {
+  const BorderBeam(
+      {super.key, required this.child, this.borderRadius = AppRadius.small});
+  final Widget child;
+  final double borderRadius;
+  @override
+  State<BorderBeam> createState() => _BorderBeamState();
+}
+
+class _BorderBeamState extends State<BorderBeam>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _c = AnimationController(
+      vsync: this, duration: const Duration(milliseconds: 3600));
+  int _rounds = 0;
+  @override
+  void initState() {
+    super.initState();
+    _c.addStatusListener((AnimationStatus s) {
+      if (s == AnimationStatus.completed && ++_rounds < 3 && mounted &&
+          !motionReduced(context)) {
+        _c.forward(from: 0);
+      }
+    });
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && !motionReduced(context)) _c.forward();
+    });
+  }
+
+  @override
+  void dispose() {
+    _c.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AnimatedBuilder(
+      animation: _c,
+      builder: (BuildContext context, Widget? child) => CustomPaint(
+        foregroundPainter: motionReduced(context)
+            ? null
+            : _PerimeterPainter(
+                t: _c.value, radius: widget.borderRadius, beam: true),
+        child: child,
+      ),
+      child: widget.child,
+    );
+  }
+}
+
+class _PerimeterPainter extends CustomPainter {
+  const _PerimeterPainter(
+      {required this.t, required this.radius, required this.beam});
+  final double t;
+  final double radius;
+  final bool beam;
+  @override
+  void paint(Canvas canvas, Size size) {
+    final RRect rr = RRect.fromRectAndRadius(
+        Offset.zero & size, Radius.circular(radius));
+    final Path path = Path()..addRRect(rr);
+    final metric = path.computeMetrics().first;
+    final double len = metric.length;
+    final double seg = beam ? len * 0.22 : len * 0.045;
+    final double start = t * len;
+    final Paint glow = Paint()
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = beam ? 2.4 : 2
+      ..strokeCap = StrokeCap.round
+      ..color = AppColors.accent.withValues(alpha: beam ? 0.55 : 0.9)
+      ..maskFilter = MaskFilter.blur(BlurStyle.normal, beam ? 5 : 3);
+    // 段跨过起点时拆两段画。
+    void drawSeg(double a, double b) {
+      if (b > a) canvas.drawPath(metric.extractPath(a, b), glow);
+    }
+
+    if (start + seg <= len) {
+      drawSeg(start, start + seg);
+    } else {
+      drawSeg(start, len);
+      drawSeg(0, start + seg - len);
+    }
+  }
+
+  @override
+  bool shouldRepaint(_PerimeterPainter old) =>
+      old.t != t || old.radius != radius || old.beam != beam;
+}
+
+/// Motion Primitives TextEffect (per=char, preset=slide) 复刻:
+/// 逐字淡入+上滑, 字间隔 28ms; 文本变化重跑。
+class TextEffect extends StatefulWidget {
+  const TextEffect(this.text, {super.key, this.style});
+  final String text;
+  final TextStyle? style;
+  @override
+  State<TextEffect> createState() => _TextEffectState();
+}
+
+class _TextEffectState extends State<TextEffect>
+    with SingleTickerProviderStateMixin {
+  late AnimationController _c;
+  @override
+  void initState() {
+    super.initState();
+    _c = AnimationController(
+        vsync: this,
+        duration: Duration(
+            milliseconds: 320 + math.min(widget.text.length, 24) * 28));
+    WidgetsBinding.instance.addPostFrameCallback((_) => _start());
+  }
+
+  void _start() {
+    if (!mounted) return;
+    if (motionReduced(context)) {
+      _c.value = 1;
+    } else {
+      _c.forward(from: 0);
+    }
+  }
+
+  @override
+  void didUpdateWidget(TextEffect old) {
+    super.didUpdateWidget(old);
+    if (old.text != widget.text) _start();
+  }
+
+  @override
+  void dispose() {
+    _c.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final List<String> chars =
+        widget.text.runes.map(String.fromCharCode).toList();
+    return Semantics(
+      label: widget.text,
+      child: AnimatedBuilder(
+        animation: _c,
+        builder: (BuildContext context, Widget? _) => Row(
+          mainAxisSize: MainAxisSize.min,
+          children: <Widget>[
+            for (int i = 0; i < chars.length; i++)
+              Builder(builder: (BuildContext context) {
+                final double start = chars.length <= 1
+                    ? 0
+                    : (i / chars.length) * 0.55;
+                final double v = Interval(start, math.min(start + 0.45, 1),
+                        curve: Curves.easeOutCubic)
+                    .transform(_c.value);
+                return Opacity(
+                  opacity: v,
+                  child: Transform.translate(
+                    offset: Offset(0, (1 - v) * 7),
+                    child: Text(chars[i], style: widget.style),
+                  ),
+                );
+              }),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// Cult UI Dock 复刻: hover 的一项放大, 邻居按距离高斯衰减
+/// (macOS Dock magnification)。同组 DockItem 共享 hover 索引。
+final ValueNotifier<int?> _dockHover = ValueNotifier<int?>(null);
+
+class DockItem extends StatelessWidget {
+  const DockItem({super.key, required this.index, required this.child});
+  final int index;
+  final Widget child;
+  @override
+  Widget build(BuildContext context) {
+    final bool reduce = motionReduced(context);
+    return MouseRegion(
+      onEnter: reduce ? null : (_) => _dockHover.value = index,
+      onExit: reduce
+          ? null
+          : (_) {
+              if (_dockHover.value == index) _dockHover.value = null;
+            },
+      child: ValueListenableBuilder<int?>(
+        valueListenable: _dockHover,
+        builder: (BuildContext context, int? hover, Widget? child) {
+          double scale = 1;
+          if (hover != null && !reduce) {
+            final double d = (index - hover).abs().toDouble();
+            scale = 1 + 0.16 * math.exp(-d * d / 1.4);
+          }
+          return AnimatedScale(
+            scale: scale,
+            duration: const Duration(milliseconds: 170),
+            curve: Curves.easeOutCubic,
+            child: child,
+          );
+        },
+        child: child,
+      ),
+    );
+  }
+}
+
+/// Animate UI SlidingNumber 复刻: 每位数字在轮子上滚到新值
+/// (原组件 spring stiffness 200/damping 20/mass 0.4; 这里
+/// easeOutCubic 420ms 纵向滚动, reduced-motion 直接换)。
+class SlidingNumber extends StatelessWidget {
+  const SlidingNumber(this.value, {super.key, this.style});
+  final int value;
+  final TextStyle? style;
+  @override
+  Widget build(BuildContext context) {
+    final String s = value.toString();
+    final bool reduce = motionReduced(context);
+    return Semantics(
+      label: s,
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: <Widget>[
+          for (int i = 0; i < s.length; i++)
+            ClipRect(
+              child: AnimatedSwitcher(
+                duration: reduce
+                    ? Duration.zero
+                    : const Duration(milliseconds: 420),
+                transitionBuilder: (Widget child, Animation<double> anim) {
+                  final Animation<Offset> slide = Tween<Offset>(
+                    begin: const Offset(0, 0.9),
+                    end: Offset.zero,
+                  ).animate(
+                      CurvedAnimation(parent: anim, curve: Curves.easeOutCubic));
+                  return SlideTransition(position: slide, child: child);
+                },
+                child: Text(s[i],
+                    key: ValueKey<String>('$i-${s[i]}'), style: style),
+              ),
+            ),
+        ],
       ),
     );
   }

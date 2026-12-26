@@ -28,4 +28,18 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('页'), findsOneWidget);
   });
+
+  testWidgets('six-library replicas render and settle', (tester) async {
+    await tester.pumpWidget(_wrap(const Column(children: <Widget>[
+      Magnet(child: LiquidMetalSurface(child: ShinyText('新建项目'))),
+      MovingBorder(child: Text('主卡')),
+      BorderBeam(child: Text('搜索')),
+      TextEffect('muse'),
+      DockItem(index: 1, child: Text('Octopus')),
+      SlidingNumber(138),
+    ])));
+    expect(find.text('新建项目'), findsOneWidget);
+    expect(find.text('138'), findsNothing); // 逐位渲染
+    await tester.pumpAndSettle();
+  });
 }

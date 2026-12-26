@@ -1558,6 +1558,7 @@ class _AgentsPageState extends ConsumerState<AgentsPage> {
         children: <Widget>[
           _ProjectPill(
             key: const Key('project-pill-all'),
+            index: 0,
             label: tr('全部项目'),
             selected: active == null,
             onTap: () {
@@ -1592,6 +1593,7 @@ class _AgentsPageState extends ConsumerState<AgentsPage> {
                     child: Tooltip(
                       message: tr('拖动排序'),
                       child: _ProjectPill(
+                        index: index + 1,
                         label: '${p.name} · ${p.memberAgentIds.length}',
                         selected: active?.projectId == p.projectId,
                         onTap: () {
@@ -1639,15 +1641,30 @@ class _AgentsPageState extends ConsumerState<AgentsPage> {
             ),
           ],
           const SizedBox(width: AppSpacing.xs),
-          OutlinedButton.icon(
-            key: const Key('project-create-button'),
-            onPressed: () => _openProjectEditor(),
-            style: OutlinedButton.styleFrom(
-              visualDensity: VisualDensity.compact,
-              padding: const EdgeInsets.symmetric(horizontal: 10),
+          Magnet(
+            child: InkWell(
+              key: const Key('project-create-button'),
+              borderRadius: BorderRadius.circular(AppRadius.small),
+              onTap: () => _openProjectEditor(),
+              child: LiquidMetalSurface(
+                borderRadius: AppRadius.small,
+                child: Padding(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: <Widget>[
+                      const Icon(Icons.add, size: 15, color: Colors.white),
+                      const SizedBox(width: 4),
+                      ShinyText(tr('新建项目'),
+                          style: theme.textTheme.labelSmall?.copyWith(
+                              color: Colors.white,
+                              fontWeight: FontWeight.w600)),
+                    ],
+                  ),
+                ),
+              ),
             ),
-            icon: const Icon(Icons.add, size: 15),
-            label: Text(tr('新建项目'), style: theme.textTheme.labelSmall),
           ),
         ],
       ),
@@ -1743,9 +1760,22 @@ class _AgentsPageState extends ConsumerState<AgentsPage> {
                     ),
                   ),
                 ),
-                TextButton(
-                  onPressed: () => _refresh(showSpinner: true),
-                  child: Text(tr('重试')),
+                Magnet(
+                  child: InkWell(
+                    borderRadius: BorderRadius.circular(AppRadius.small),
+                    onTap: () => _refresh(showSpinner: true),
+                    child: LiquidMetalSurface(
+                      borderRadius: AppRadius.small,
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 14, vertical: 6),
+                        child: ShinyText(tr('重试'),
+                            style: theme.textTheme.labelMedium?.copyWith(
+                                color: Colors.white,
+                                fontWeight: FontWeight.w600)),
+                      ),
+                    ),
+                  ),
                 ),
               ],
             ),
@@ -1759,13 +1789,15 @@ class _AgentsPageState extends ConsumerState<AgentsPage> {
               Row(
                 children: <Widget>[
                   Expanded(
-                    child: TextField(
+                    child: BorderBeam(
+                      child: TextField(
                       decoration: InputDecoration(
                         isDense: true,
                         hintText: tr('搜索名字或角色'),
                         prefixIcon: Icon(Icons.search, size: 18),
                       ),
-                      onChanged: (String v) => setState(() => _query = v),
+                        onChanged: (String v) => setState(() => _query = v),
+                      ),
                     ),
                   ),
                   const SizedBox(width: AppSpacing.sm),
@@ -2077,11 +2109,22 @@ class _MainSlot extends StatelessWidget {
       child: PressScale(
         onTap: onTap,
         onSecondaryTapDown: onSecondaryTapDown,
-        child: LiquidMetalSurface(
-          intense: selected,
+        child: MovingBorder(
           child: Container(
           padding: const EdgeInsets.symmetric(
               horizontal: AppSpacing.md, vertical: AppSpacing.sm),
+          decoration: BoxDecoration(
+            color: selected
+                ? AppColors.accentMuted
+                : AppColors.glassFill(context),
+            borderRadius: BorderRadius.circular(AppRadius.md),
+            border: Border.all(
+              color: selected
+                  ? AppColors.accent
+                  : AppColors.glassBorder(context),
+              width: selected ? 1.5 : 1,
+            ),
+          ),
           child: Row(
             children: <Widget>[
               Container(
@@ -2103,9 +2146,7 @@ class _MainSlot extends StatelessWidget {
                     Row(
                       children: <Widget>[
                         Expanded(
-                          child: Text(name,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
+                          child: TextEffect(name,
                               style: theme.textTheme.titleMedium),
                         ),
                         if (state != null) _StateBadge(state: state!),
@@ -4301,11 +4342,13 @@ class _WakeChannelDialogState extends State<WakeChannelDialog> {
 class _ProjectPill extends StatelessWidget {
   const _ProjectPill({
     super.key,
+    required this.index,
     required this.label,
     required this.selected,
     required this.onTap,
   });
 
+  final int index;
   final String label;
   final bool selected;
   final VoidCallback onTap;
@@ -4313,35 +4356,48 @@ class _ProjectPill extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final ThemeData theme = Theme.of(context);
-    final Widget pill = Container(
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-        decoration: selected
-            ? null
-            : BoxDecoration(
-                borderRadius: BorderRadius.circular(AppRadius.small),
-                color: theme.colorScheme.surface.withValues(alpha: 0.45),
-                border: Border.all(color: theme.dividerColor),
+    final TextStyle? style = theme.textTheme.labelSmall?.copyWith(
+      color: selected
+          ? AppColors.accentTextDark
+          : theme.textTheme.bodyMedium?.color,
+      fontWeight: FontWeight.w600,
+    );
+    // 标签尾数走 Animate UI SlidingNumber 逐位滚动。
+    final RegExpMatch? m = RegExp(r'^(.* · )(\d+)$').firstMatch(label);
+    final Widget labelWidget = m == null
+        ? Text(label, maxLines: 1, overflow: TextOverflow.ellipsis, style: style)
+        : Row(
+            mainAxisSize: MainAxisSize.min,
+            children: <Widget>[
+              Flexible(
+                child: Text(m.group(1)!,
+                    maxLines: 1, overflow: TextOverflow.ellipsis, style: style),
               ),
-        alignment: Alignment.center,
-        child: Text(
-          label,
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
-          style: theme.textTheme.labelSmall?.copyWith(
-            color: selected ? Colors.white : theme.textTheme.bodyMedium?.color,
-            fontWeight: FontWeight.w600,
+              SlidingNumber(int.parse(m.group(2)!), style: style),
+            ],
+          );
+    // 主人定: pill 不放液金, 克制玻璃; 动效靠 Cult Dock 放大。
+    return DockItem(
+      index: index,
+      child: InkWell(
+        borderRadius: BorderRadius.circular(AppRadius.small),
+        onTap: onTap,
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(AppRadius.small),
+            color: selected
+                ? AppColors.accentMuted
+                : theme.colorScheme.surface.withValues(alpha: 0.45),
+            border: Border.all(
+              color: selected ? AppColors.accent : theme.dividerColor,
+              width: selected ? 1.5 : 1,
+            ),
           ),
+          alignment: Alignment.center,
+          child: labelWidget,
         ),
-      );
-    return InkWell(
-      borderRadius: BorderRadius.circular(AppRadius.small),
-      onTap: onTap,
-      child: selected
-          ? LiquidMetalSurface(
-              borderRadius: AppRadius.small,
-              child: pill,
-            )
-          : pill,
+      ),
     );
   }
 }
