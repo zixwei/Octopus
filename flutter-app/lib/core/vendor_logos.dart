@@ -6,6 +6,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
 import '../theme/app_theme.dart';
+import 'agent_sort.dart';
 import 'l10n.dart';
 
 /// vendor 值 -> 本地官方 logo (§4.14)。大圆 / 列表 / 会话头 / 注册预览全走这张表。
@@ -223,6 +224,7 @@ class VendorStore {
   static const String _keyRoleMap = 'role_map';
   static const String _keyMainSlot = 'main_slot_agent_id';
   static const String _keyPaneWidths = 'agents_pane_widths';
+  static const String _keyAgentSortMode = 'agent_sort_mode';
   static String defaultMainSlot = 'muse';
   static String get defaultMainSlotRole => tr('总协调 · 主脑');
 
@@ -283,6 +285,25 @@ class VendorStore {
       await _storage.write(key: _keyPaneWidths, value: jsonEncode(widths));
     } catch (_) {
       // 写失败只丢持久化, 本次拖动仍生效。
+    }
+  }
+
+  /// 成员排序模式 (手动/状态/连接时间), 本地持久化重启恢复;
+  /// 缺失/损坏回退手动, 与 parseAgentSortMode 同口径。
+  Future<AgentSortMode> readAgentSortMode() async {
+    try {
+      return parseAgentSortMode(await _storage.read(key: _keyAgentSortMode));
+    } catch (_) {
+      return AgentSortMode.manual;
+    }
+  }
+
+  Future<void> writeAgentSortMode(AgentSortMode mode) async {
+    try {
+      await _storage.write(
+          key: _keyAgentSortMode, value: agentSortModeName(mode));
+    } catch (_) {
+      // 写失败只丢持久化, 本次切换仍生效。
     }
   }
 }
