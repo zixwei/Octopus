@@ -179,32 +179,39 @@ class AgentSortSelector extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return SegmentedButton<AgentSortMode>(
-      showSelectedIcon: false,
-      style: const ButtonStyle(
-        visualDensity: VisualDensity.compact,
-        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-        padding: WidgetStatePropertyAll<EdgeInsets>(
-            EdgeInsets.symmetric(horizontal: 8)),
+    // 窄栏/大字号兜底: 三段总宽超栏宽时整体等比缩小, 不溢出
+    // (CI 实测与只看未读同行溢出 7.6-16px, 独占一行+FittedBox)。
+    return FittedBox(
+      fit: BoxFit.scaleDown,
+      alignment: Alignment.centerLeft,
+      child: SegmentedButton<AgentSortMode>(
+        showSelectedIcon: false,
+        style: const ButtonStyle(
+          visualDensity: VisualDensity.compact,
+          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+          padding: WidgetStatePropertyAll<EdgeInsets>(
+              EdgeInsets.symmetric(horizontal: 8)),
+        ),
+        segments: <ButtonSegment<AgentSortMode>>[
+          ButtonSegment<AgentSortMode>(
+            value: AgentSortMode.manual,
+            label: Text(tr('手动'), key: const Key('agent-sort-manual')),
+          ),
+          ButtonSegment<AgentSortMode>(
+            value: AgentSortMode.status,
+            label: Text(tr('状态'), key: const Key('agent-sort-status')),
+          ),
+          ButtonSegment<AgentSortMode>(
+            value: AgentSortMode.connected,
+            label:
+                Text(tr('连接时间'), key: const Key('agent-sort-connected')),
+          ),
+        ],
+        selected: <AgentSortMode>{mode},
+        onSelectionChanged: (Set<AgentSortMode> picked) {
+          if (picked.isNotEmpty) onChanged(picked.first);
+        },
       ),
-      segments: <ButtonSegment<AgentSortMode>>[
-        ButtonSegment<AgentSortMode>(
-          value: AgentSortMode.manual,
-          label: Text(tr('手动'), key: const Key('agent-sort-manual')),
-        ),
-        ButtonSegment<AgentSortMode>(
-          value: AgentSortMode.status,
-          label: Text(tr('状态'), key: const Key('agent-sort-status')),
-        ),
-        ButtonSegment<AgentSortMode>(
-          value: AgentSortMode.connected,
-          label: Text(tr('连接时间'), key: const Key('agent-sort-connected')),
-        ),
-      ],
-      selected: <AgentSortMode>{mode},
-      onSelectionChanged: (Set<AgentSortMode> picked) {
-        if (picked.isNotEmpty) onChanged(picked.first);
-      },
     );
   }
 }
