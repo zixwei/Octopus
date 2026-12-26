@@ -245,4 +245,22 @@ void main() {
     );
     expect(button.selected, <AgentSortMode>{AgentSortMode.connected});
   });
+
+  testWidgets('排序切换控件: 窄栏 200px 不溢出', (WidgetTester tester) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: SizedBox(
+            width: 200,
+            child: AgentSortSelector(
+              mode: AgentSortMode.manual,
+              onChanged: (_) {},
+            ),
+          ),
+        ),
+      ),
+    );
+    expect(tester.takeException(), isNull);
+    expect(find.text('连接时间'), findsOneWidget);
+  });
 }
