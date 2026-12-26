@@ -1,6 +1,7 @@
 // 英文字典: 键为中文原文 (含 {0} 占位符模板), 由中国旗舰模型批量翻译生成。
 // 缺译回退中文并记 missingTranslations, 清单见 docs/i18n-missing.md。
 const Map<String, String> kEnglishStrings = <String, String>{
+  '连接远程服务器': 'Connect to remote server',
   '连接远程服务器…': 'Connect to remote server…',
   '改为连接远程服务器 (高级)': 'Connect to a remote server instead (Advanced)',
   '服务器地址': 'Server address',
