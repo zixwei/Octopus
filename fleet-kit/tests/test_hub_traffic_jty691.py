@@ -729,3 +729,64 @@ def test_task_messages_rate_limit_and_counter_template(
         - before["not_modified_304"] == 3
     assert row["rate_limited_429"] >= 1
     assert all("task-0" not in k for k in routes)
+
+
+def test_bootstrap_etag_304_and_counter(client):
+    """INM0 fix: /bootstrap is a polling route: ETag issued,
+    matching If-None-Match 304s, counters record the route."""
+    main.app.dependency_overrides[main.require_tenant_auth] = \
+        lambda: {"tenant_id": "t-traffic", "agent_id": None}
+    before = traffic.COUNTERS.snapshot()["routes"].get(
+        "/bootstrap", {"requests": 0, "not_modified_304": 0})
+    r = client.get("/bootstrap")
+    assert r.status_code == 200
+    etag = r.headers["etag"]
+    r = client.get("/bootstrap", headers={"If-None-Match": etag})
+    assert r.status_code == 304
+    row = traffic.COUNTERS.snapshot()["routes"]["/bootstrap"]
+    assert row["requests"] - before["requests"] == 2
+    assert row["not_modified_304"] - before["not_modified_304"] == 1
+
+
+def test_caller_split_accounting(client):
+    """INM0 fix: counters split desktop/script/anonymous so the
+    304 gate is measurable per caller; version value and raw
+    credential never recorded, classes are the fixed enum."""
+    _seed_tasks(1)
+
+    def crow(caller):
+        row = traffic.COUNTERS.snapshot()["routes"].get("/tasks", {})
+        return row.get("by_caller", {}).get(caller, {
+            "requests": 0, "not_modified_304": 0,
+            "if_none_match_present": 0, "gzip_accepted": 0})
+
+    before = {c: crow(c) for c in traffic.CALLER_CLASSES}
+    desktop = {"X-Octopus-Client-Version": "0.1.98",
+               "X-API-Key": "tenant-key", "Accept-Encoding": "gzip"}
+    etag = client.get("/tasks", headers=desktop).headers["etag"]
+    assert client.get("/tasks", headers={
+        **desktop, "If-None-Match": etag}).status_code == 304
+    client.get("/tasks", headers={"X-API-Key": "agent-key"})
+    client.get("/tasks")
+    after = {c: crow(c) for c in traffic.CALLER_CLASSES}
+    assert after["desktop"]["requests"] \
+        - before["desktop"]["requests"] == 2
+    assert after["desktop"]["not_modified_304"] \
+        - before["desktop"]["not_modified_304"] == 1
+    assert after["desktop"]["if_none_match_present"] \
+        - before["desktop"]["if_none_match_present"] == 1
+    assert after["desktop"]["gzip_accepted"] \
+        - before["desktop"]["gzip_accepted"] == 2
+    assert after["script"]["requests"] \
+        - before["script"]["requests"] == 1
+    assert after["script"]["if_none_match_present"] \
+        - before["script"]["if_none_match_present"] == 0
+    assert after["anonymous"]["requests"] \
+        - before["anonymous"]["requests"] == 1
+    snap = str(traffic.COUNTERS.snapshot())
+    assert "0.1.98" not in snap
+    assert "tenant-key" not in snap and "agent-key" not in snap
+    assert traffic.caller_class(
+        {"x-octopus-client-version": "9.9"}) == "desktop"
+    assert traffic.caller_class({"x-api-key": "k"}) == "script"
+    assert traffic.caller_class({}) == "anonymous"

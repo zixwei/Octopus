@@ -266,4 +266,37 @@ void main() {
     expect((await c.get('/agents'))['v'], 2);
     expect(calls, 2);
   });
+
+  test('bootstrap revalidates with If-None-Match, 304 serves stale',
+      () async {
+    // #jty691 INM0 fix: fetchBootstrap used to ignore the
+    // retained etag, so the main refresh route never 304'd.
+    final _Adapter adapter = _Adapter((RequestOptions o) async {
+      if (o.headers['If-None-Match'] == 'W/"boot1"') {
+        return ResponseBody.fromString('', 304,
+            headers: <String, List<String>>{
+              'etag': <String>['W/"boot1"']
+            });
+      }
+      return _json(<String, dynamic>{
+        'agents': <dynamic>[],
+        'tasks': <dynamic>[],
+        'group_chats': <dynamic>[],
+        'needs_you': <String, dynamic>{},
+        'errors': <String, dynamic>{},
+      }, 200, <String, List<String>>{
+        'etag': <String>['W/"boot1"']
+      });
+    });
+    final ApiClient c = make(adapter);
+    final BootstrapSnapshot first = await c.fetchBootstrap();
+    expect(first.agents, isEmpty);
+    expect(adapter.requests.single.headers['If-None-Match'], isNull);
+    await Future<void>.delayed(const Duration(seconds: 6));
+    final BootstrapSnapshot second = await c.fetchBootstrap();
+    expect(second.agents, isEmpty);
+    expect(adapter.requests.last.path, '/bootstrap');
+    expect(adapter.requests.last.headers['If-None-Match'],
+        'W/"boot1"');
+  });
 }

@@ -1257,3 +1257,53 @@ def test_skills_sync_malformed_installs_shapes(monkeypatch, capsys, tmp_path):
     args = SimpleNamespace(dir=str(tmp_path), json=False)
     assert mod.cmd_skills_sync(args) == 1
     assert not (tmp_path / "demo-skill" / "SKILL.md").exists()
+
+
+def test_request_etag_cache_sends_inm_and_replays_304(monkeypatch):
+    """#jty691 INM0 fix: polling GETs cache ETag+body per
+    hub+path+credential scope, resend If-None-Match, and a 304
+    (urllib HTTPError) replays the cached body as 200. A
+    different credential never replays another scope's body."""
+    import urllib.error
+    mod = _load()
+    seen = []
+
+    class FakeResp:
+        status = 200
+        headers = {"ETag": 'W/"abc"'}
+
+        def read(self):
+            return b'{"v": 1}'
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+    class FakeOpener:
+        def open(self, req, timeout=None):
+            headers = dict(req.header_items())
+            seen.append(headers)
+            if headers.get("If-none-match") == 'W/"abc"':
+                raise urllib.error.HTTPError(
+                    req.full_url, 304, "Not Modified", {}, None)
+            return FakeResp()
+
+    monkeypatch.setattr(
+        mod.urllib.request, "build_opener", lambda *a, **k: FakeOpener())
+    status, payload = mod.request(
+        "GET", "/tasks", hub="https://hub.example", key="key-a")
+    assert (status, payload) == (200, {"v": 1})
+    assert "If-none-match" not in seen[0]
+    assert seen[0].get("Accept-encoding") == "gzip"
+    status, payload = mod.request(
+        "GET", "/tasks", hub="https://hub.example", key="key-a")
+    assert (status, payload) == (200, {"v": 1})
+    assert seen[1].get("If-none-match") == 'W/"abc"'
+    # Different credential: no INM from key-a's scope, full fetch.
+    status, payload = mod.request(
+        "GET", "/tasks", hub="https://hub.example", key="key-b")
+    assert (status, payload) == (200, {"v": 1})
+    assert "If-none-match" not in seen[2]
+    assert all("key-a" not in str(k) for k in mod._ETAG_CACHE)

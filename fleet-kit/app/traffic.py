@@ -2,7 +2,7 @@
 
 Polling traffic = frequency x full body. gzip/pagination/long-poll
 already existed; this module adds, for the polling GET routes
-(six exact routes plus the /tasks/{id}/messages pattern):
+(seven exact routes plus the /tasks/{id}/messages pattern):
 conditional requests (weak ETag / 304), a per-credential token
 bucket for non-304 responses, and per-route traffic counters.
 
@@ -39,8 +39,27 @@ from datetime import datetime, timedelta, timezone
 
 POLLING_ROUTES = frozenset({
     "/tasks", "/deliveries/mine", "/agents", "/fleet/board",
-    "/group-chats", "/approvals",
+    "/group-chats", "/approvals", "/bootstrap",
 })
+
+# Caller classes for split accounting (2026-12-26 INM0 root cause):
+# counters aggregated every credential, so fleet script pollers
+# that never send If-None-Match drowned the desktop 304 rate and
+# the 304>=50% gate was unmeasurable. Fixed enum only: header
+# presence maps to a class, the header value itself (version
+# string) is never recorded, so cardinality stays bounded.
+CALLER_CLASSES = ("desktop", "script", "anonymous")
+
+
+def caller_class(headers_in: dict) -> str:
+    """desktop = app client (self-reports client version);
+    script = credentialed non-app caller; anonymous = neither."""
+    if (headers_in.get("x-octopus-client-version") or "").strip():
+        return "desktop"
+    if (headers_in.get("x-api-key")
+            or headers_in.get("authorization")):
+        return "script"
+    return "anonymous"
 
 # Pattern polling route: one task's message list. The id segment
 # is any single non-empty segment (URL-decoded by the server
@@ -176,8 +195,11 @@ class TrafficCounters:
         self._routes: dict[str, dict] = {}
 
     def record(self, path, status, identity_bytes, wire_bytes,
-               if_none_match_present=False):
+               if_none_match_present=False, caller="anonymous",
+               gzip_accepted=False):
         route = route_template(path)
+        if caller not in CALLER_CLASSES:
+            caller = "anonymous"
         with self._lock:
             if (route not in self._routes
                     and len(self._routes) >= _MAX_COUNTER_ROUTES):
@@ -185,13 +207,27 @@ class TrafficCounters:
             row = self._routes.setdefault(route, {
                 "requests": 0, "status_2xx": 0, "status_3xx": 0,
                 "status_4xx": 0, "status_5xx": 0, "not_modified_304": 0,
-                "if_none_match_present": 0,
+                "if_none_match_present": 0, "gzip_accepted": 0,
+                "rate_limited_429": 0, "identity_bytes": 0,
+                "wire_bytes_estimate": 0, "by_caller": {}})
+            # Split accounting: same fields per caller class so the
+            # 304 gate can be judged per caller (desktop vs script)
+            # instead of one drowned aggregate. Classes are the
+            # fixed CALLER_CLASSES enum; nothing dynamic is keyed.
+            crow = row["by_caller"].setdefault(caller, {
+                "requests": 0, "not_modified_304": 0,
+                "if_none_match_present": 0, "gzip_accepted": 0,
                 "rate_limited_429": 0, "identity_bytes": 0,
                 "wire_bytes_estimate": 0})
-            row["requests"] += 1
+            for target in (row, crow):
+                target["requests"] += 1
+                if status == 304:
+                    target["not_modified_304"] += 1
+                if gzip_accepted:
+                    target["gzip_accepted"] += 1
+                target["identity_bytes"] += identity_bytes
+                target["wire_bytes_estimate"] += wire_bytes
             row[f"status_{min(status // 100, 5)}xx"] += 1
-            if status == 304:
-                row["not_modified_304"] += 1
             if if_none_match_present:
                 # Zero-304 diagnosis: distinguishes "client never
                 # sent If-None-Match" (present stays flat while
@@ -199,18 +235,20 @@ class TrafficCounters:
                 # (present climbs, 304 flat). Route template only;
                 # the raw ETag/user/tenant is never recorded.
                 row["if_none_match_present"] += 1
+                crow["if_none_match_present"] += 1
             if status == 429:
                 row["rate_limited_429"] += 1
-            row["identity_bytes"] += identity_bytes
-            row["wire_bytes_estimate"] += wire_bytes
+                crow["rate_limited_429"] += 1
 
     def snapshot(self):
         with self._lock:
             return {
                 "uptime_seconds": round(time.time() - self._started, 1),
                 "counting": "per-process; resets on restart",
-                "routes": {k: dict(v) for k, v in
-                           sorted(self._routes.items())},
+                "routes": {k: {**v, "by_caller": {
+                               c: dict(r) for c, r in
+                               v.get("by_caller", {}).items()}}
+                           for k, v in sorted(self._routes.items())},
             }
 
 
@@ -332,7 +370,7 @@ def parse_updated_cursor(value: str, now=None):
 
 class TrafficMiddleware:
     """ASGI middleware, registered inside gzip (identity body seen
-    here, gzip outside). Only the polling GET routes (six exact
+    here, gzip outside). Only the polling GET routes (seven exact
     plus /tasks/{id}/messages) get ETag/304 + rate limiting;
     counters see only these polling routes (non-polling GETs
     pass through uncounted, B1). Auth runs in
@@ -381,6 +419,9 @@ class TrafficMiddleware:
         identity_bytes = len(body)
         inm_present = bool(
             (headers_in.get("if-none-match") or "").strip())
+        caller = caller_class(headers_in)
+        gzip_accepted = "gzip" in headers_in.get(
+            "accept-encoding", "")
         try:
             if (polling and status == 200
                     and "application/json" in
@@ -396,7 +437,9 @@ class TrafficMiddleware:
                              (b"cache-control",
                               b"private, no-cache")]
                     COUNTERS.record(path, 304, 0, 0,
-                                    if_none_match_present=inm_present)
+                                    if_none_match_present=inm_present,
+                                    caller=caller,
+                                    gzip_accepted=gzip_accepted)
                     await send({"type": "http.response.start",
                                 "status": 304, "headers": keep})
                     await send({"type": "http.response.body",
@@ -424,7 +467,9 @@ class TrafficMiddleware:
                         }).encode()
                         COUNTERS.record(
                             path, 429, len(payload), len(payload),
-                            if_none_match_present=inm_present)
+                            if_none_match_present=inm_present,
+                            caller=caller,
+                            gzip_accepted=gzip_accepted)
                         await send({
                             "type": "http.response.start", "status": 429,
                             "headers": [
@@ -445,7 +490,9 @@ class TrafficMiddleware:
                     and "content-encoding" not in header_map):
                 wire = len(gzip.compress(body))
             COUNTERS.record(path, status, identity_bytes, wire,
-                            if_none_match_present=inm_present)
+                            if_none_match_present=inm_present,
+                            caller=caller,
+                            gzip_accepted=gzip_accepted)
         except Exception:
             pass  # fail open: never break reads for accounting (D5)
         await send({"type": "http.response.start", "status": status,

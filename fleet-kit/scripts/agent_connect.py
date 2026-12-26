@@ -241,6 +241,22 @@ def save_state(path, state):
     os.chmod(path, 0o600)
 
 
+# #jty691 INM0 fix: process-local ETag cache for polling GETs.
+# Script pollers that never send If-None-Match re-download full
+# bodies every cycle and drown the Hub 304 accounting. Keyed by
+# hub + path + credential hash, so a cached body can only be
+# replayed inside the identity scope that fetched it; the raw
+# key is never stored. Bounded; oldest entry evicted first.
+_ETAG_CACHE: dict[tuple, tuple[str, object]] = {}
+_ETAG_CACHE_MAX = 256
+
+
+def _etag_cache_key(hub_url: str, path: str, api_key: str):
+    scope = hashlib.sha256(
+        (api_key or "").encode()).hexdigest()[:16]
+    return (hub_url, path, scope)
+
+
 def request(method: str, path: str, body: dict | None = None,
             hub: str | None = None, key: str | None = None,
             timeout: float = 30):
@@ -256,6 +272,12 @@ def request(method: str, path: str, body: dict | None = None,
     api_key = AGENT_KEY if key is None else key
     if api_key:
         headers["X-API-Key"] = api_key
+    cache_key = None
+    if method == "GET":
+        cache_key = _etag_cache_key(hub or HUB_URL, path, api_key)
+        cached = _ETAG_CACHE.get(cache_key)
+        if cached is not None:
+            headers["If-None-Match"] = cached[0]
     req = urllib.request.Request(
         f"{hub or HUB_URL}{path}",
         data=data,
@@ -280,8 +302,27 @@ def request(method: str, path: str, body: dict | None = None,
                         "Content-Encoding") == "gzip":
                     body = gzip.decompress(body)
                 raw = body.decode("utf-8")
-                return resp.status, json.loads(raw) if raw else {}
+                payload = json.loads(raw) if raw else {}
+                if cache_key is not None and resp.status == 200:
+                    etag = (getattr(resp, "headers", None)
+                            or {}).get("ETag")
+                    if etag:
+                        while (len(_ETAG_CACHE) >= _ETAG_CACHE_MAX
+                               and cache_key not in _ETAG_CACHE):
+                            _ETAG_CACHE.pop(next(iter(_ETAG_CACHE)))
+                        _ETAG_CACHE[cache_key] = (etag, payload)
+                    else:
+                        # 200 without ETag: old entry guards the
+                        # old body, never replay it later.
+                        _ETAG_CACHE.pop(cache_key, None)
+                return resp.status, payload
         except urllib.error.HTTPError as exc:
+            # urllib raises for 304: replay the cached body the
+            # ETag we sent guards, as a plain 200 to callers.
+            if exc.code == 304 and cache_key is not None:
+                cached = _ETAG_CACHE.get(cache_key)
+                if cached is not None:
+                    return 200, cached[1]
             # 错误体读取也可能被中继掐断 (IncompleteRead 等):
             # 状态码已拿到, 读不到体就回占位 detail, 不崩 (F2c)。
             try:
