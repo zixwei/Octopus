@@ -213,9 +213,21 @@ class PageHeader extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final ThemeData theme = Theme.of(context);
+    // 被 push 打开的页 (Skillpedia/搜索等顶栏入口) 必须有返回键:
+    // 主壳 tab 页 canPop=false 不显示, push 页自动显示, 不靠各页记得加。
+    final bool canPop = Navigator.of(context).canPop();
     return Row(
       crossAxisAlignment: CrossAxisAlignment.center,
       children: <Widget>[
+        if (canPop) ...<Widget>[
+          IconButton(
+            key: const Key('page-header-back'),
+            tooltip: tr('返回'),
+            icon: const Icon(Icons.arrow_back),
+            onPressed: () => Navigator.of(context).maybePop(),
+          ),
+          const SizedBox(width: AppSpacing.sm),
+        ],
         Expanded(
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,

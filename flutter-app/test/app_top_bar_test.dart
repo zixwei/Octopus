@@ -206,4 +206,37 @@ void main() {
     expect(find.byKey(const Key('sse-status-pill')), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
+
+  testWidgets('PageHeader push 页有返回键且能回, 根页没有',
+      (WidgetTester tester) async {
+    await tester.pumpWidget(MaterialApp(
+      theme: AppTheme.dark,
+      home: Builder(
+        builder: (BuildContext context) => Scaffold(
+          body: Column(children: <Widget>[
+            const PageHeader(title: '工作台'),
+            TextButton(
+              key: const Key('open-skillpedia'),
+              onPressed: () => Navigator.of(context).push(
+                MaterialPageRoute<void>(
+                  builder: (_) => const Scaffold(
+                    body: PageHeader(title: 'Skillpedia'),
+                  ),
+                ),
+              ),
+              child: const Text('open'),
+            ),
+          ]),
+        ),
+      ),
+    ));
+    expect(find.byKey(const Key('page-header-back')), findsNothing);
+    await tester.tap(find.byKey(const Key('open-skillpedia')));
+    await tester.pumpAndSettle();
+    expect(find.text('Skillpedia'), findsOneWidget);
+    expect(find.byKey(const Key('page-header-back')), findsOneWidget);
+    await tester.tap(find.byKey(const Key('page-header-back')));
+    await tester.pumpAndSettle();
+    expect(find.text('工作台'), findsOneWidget);
+  });
 }
