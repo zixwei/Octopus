@@ -240,6 +240,21 @@
     .cmdk-item.sel,.cmdk-item:hover{background:rgba(56,189,248,.14)}
     .cmdk-item kbd{color:var(--muted);font-size:11px}
     .num-flow{font-variant-numeric:tabular-nums}
+
+    /* === Visible motion (2026-12-26): liquid metal / stagger / breathing === */
+    .btn.primary{position:relative;overflow:hidden;background:linear-gradient(115deg,#6d28d9,#a78bfa 32%,#e9e4ff 50%,#8b5cff 68%,#5b21b6);background-size:220% 220%;animation:liquid-metal 3.2s ease-in-out 3;box-shadow:0 6px 22px rgba(139,92,255,.45);transition:transform .16s var(--ease-jelly)}
+    .btn.primary:hover{transform:scale(1.04)} .btn.primary:active{transform:scale(.96)}
+    @keyframes liquid-metal{0%{background-position:0% 50%}50%{background-position:100% 50%}100%{background-position:0% 50%}}
+    .dot.live{animation:breathe 1.6s ease-in-out 6;box-shadow:0 0 10px var(--ok)}
+    @keyframes breathe{50%{box-shadow:0 0 0 6px rgba(52,211,153,.18),0 0 18px var(--ok);opacity:.8}}
+    .list-item{animation:stagger-in .42s var(--ease-out) both;transition:transform .16s var(--ease-out),background .16s}
+    .list-item:hover{transform:translateX(3px)}
+    .list-item:nth-child(2){animation-delay:.05s}.list-item:nth-child(3){animation-delay:.1s}
+    .list-item:nth-child(4){animation-delay:.15s}.list-item:nth-child(5){animation-delay:.2s}
+    .list-item:nth-child(6){animation-delay:.25s}.list-item:nth-child(n+7){animation-delay:.3s}
+    @keyframes stagger-in{from{opacity:0;transform:translateY(12px)}to{opacity:1;transform:none}}
+    .card,.bubble{animation:stagger-in .38s var(--ease-out) both}
+    @media (prefers-reduced-motion: reduce){.btn.primary,.dot.live,.list-item,.card,.bubble{animation:none!important;transition:none!important}}
   </style>
 </head>
 <body>

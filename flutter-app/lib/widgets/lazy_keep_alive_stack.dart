@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
 
+import 'motion.dart';
+
 /// 懒保活页面栈 (高延迟优化): 访问过的页保活在 IndexedStack
 /// 里, 切走不销毁 State, 切回不重拉数据不转圈; 未访问的页
 /// 只放占位, builder 不调用, 启动时不齐发所有页的请求。
@@ -35,7 +37,10 @@ class _LazyKeepAliveStackState extends State<LazyKeepAliveStack> {
           if (_visited.contains(i))
             KeyedSubtree(
               key: ValueKey<int>(i),
-              child: widget.builders[i](),
+              child: PageEnter(
+                active: i == widget.index,
+                child: widget.builders[i](),
+              ),
             )
           else
             SizedBox.shrink(key: ValueKey<String>('unvisited-$i')),

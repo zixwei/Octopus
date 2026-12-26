@@ -1,0 +1,34 @@
+<!doctype html><meta charset="utf-8"><title>Octopus 动效改前改后</title>
+<style>
+body{margin:0;font-family:"Microsoft YaHei",sans-serif;background:#f7f3ea;color:#241e33}
+.wrap{display:flex;gap:24px;padding:28px}
+.col{flex:1;background:#fffdf7;border:1px solid #e5ddf5;border-radius:20px;padding:22px}
+h2{margin:0 0 16px;font-size:20px}.tag{font-size:12px;color:#6b6580}
+.pill{display:inline-block;padding:8px 18px;border-radius:12px;font-weight:700;margin:0 8px 14px 0}
+.before .pill.sel{background:#8b5cff;color:#fff}.pill.plain{background:#efe7d8}
+.card{border-radius:16px;padding:16px;margin:14px 0;background:rgba(139,92,255,.12);border:1px solid #c4b5fd}
+.row{display:flex;align-items:center;gap:10px;padding:10px 12px;border-radius:12px;margin:8px 0;background:#fff}
+.dot{width:9px;height:9px;border-radius:50%;background:#22c55e}
+.dot.red{background:#ef4444}
+.after .pill.sel{color:#fff;background:linear-gradient(115deg,#6d28d9,#a78bfa 32%,#e9e4ff 50%,#8b5cff 68%,#5b21b6);background-size:220% 220%;background-position:78% 50%;box-shadow:0 8px 24px rgba(139,92,255,.5);transform:scale(1.04)}
+.after .card{background:linear-gradient(115deg,rgba(139,92,255,.28),rgba(56,189,248,.14) 38%,rgba(255,255,255,.55) 52%,rgba(139,92,255,.28));border:1.2px solid #a78bfa;box-shadow:0 10px 28px rgba(139,92,255,.35)}
+.after .dot{box-shadow:0 0 0 5px rgba(34,197,94,.18),0 0 18px #22c55e}
+.after .dot.red{box-shadow:0 0 0 5px rgba(239,68,68,.18),0 0 18px #ef4444}
+.after .row{box-shadow:0 4px 14px rgba(91,33,182,.10)}
+.note{font-size:13px;color:#4f4966;line-height:1.7}
+</style>
+<div class="wrap">
+<div class="col before"><h2>v0.1.97 改前</h2><div class="tag">静态紫色, 无光泽/呼吸/入场</div><br>
+<span class="pill sel">全部项目</span><span class="pill plain">YPP项目 · 1</span><span class="pill plain">Octopus · 7</span>
+<div class="card"><b>muse</b> &nbsp;<span class="dot red" style="display:inline-block"></span> 离线<br><span class="tag">Muse · 总协调</span></div>
+<div class="row"><span class="dot"></span> xuse · 空闲</div>
+<div class="row"><span class="dot"></span> wuse · 空闲</div>
+<div class="row"><span class="dot red"></span> guse · 离线</div></div>
+<div class="col after"><h2>本 PR 改后</h2><div class="tag">液态金属高光扫过 + hover 放大磁吸 / 状态呼吸光 / 成员 stagger 入场 / 切页转场</div><br>
+<span class="pill sel">全部项目</span><span class="pill plain">YPP项目 · 1</span><span class="pill plain">Octopus · 7</span>
+<div class="card"><b>muse</b> &nbsp;<span class="dot red" style="display:inline-block"></span> 离线<br><span class="tag">Muse · 总协调 (液态金属主卡片)</span></div>
+<div class="row"><span class="dot"></span> xuse · 空闲</div>
+<div class="row"><span class="dot"></span> wuse · 空闲</div>
+<div class="row"><span class="dot red"></span> guse · 离线</div>
+<p class="note">静态截图只能定格高光一帧; 实际为高光 2.4s 扫过 x3、hover 重扫+磁吸、呼吸光晕扩散、列表逐行滑入、切页淡入上滑。</p></div>
+</div>

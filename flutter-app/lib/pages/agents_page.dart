@@ -25,6 +25,7 @@ import '../core/tunnel.dart';
 import '../core/vendor_logos.dart';
 import '../theme/app_theme.dart';
 import '../widgets/chat_bubble_row.dart';
+import '../widgets/motion.dart';
 import '../widgets/nav_badge.dart';
 import '../widgets/password_field.dart';
 import '../widgets/quota_snapshot_row.dart';
@@ -1870,7 +1871,10 @@ class _AgentsPageState extends ConsumerState<AgentsPage> {
                                 _onReorderMembers(list, oldIndex, newIndex)),
                         itemBuilder: (BuildContext context, int index) {
                           final Agent a = list[index];
-                          return _MemberRow(
+                          return StaggerIn(
+                            key: ValueKey<String>('stagger-${a.agentId}'),
+                            index: index,
+                            child: _MemberRow(
                             key: ValueKey<String>(a.agentId),
                             agent: a,
                             vendor: _vendorFor(a.agentId),
@@ -1887,6 +1891,7 @@ class _AgentsPageState extends ConsumerState<AgentsPage> {
                             onEdit: () => _openEditMember(a),
                             onSecondaryTapDown: (TapDownDetails d) =>
                                 _showMemberMenu(a, d.globalPosition),
+                            ),
                           );
                         },
                       )
@@ -2013,14 +2018,7 @@ class _StateBadge extends StatelessWidget {
     return Row(
       mainAxisSize: MainAxisSize.min,
       children: <Widget>[
-        Container(
-          width: 8,
-          height: 8,
-          decoration: BoxDecoration(
-            shape: BoxShape.circle,
-            color: agentStateColor(state),
-          ),
-        ),
+        BreathingDot(color: agentStateColor(state)),
         const SizedBox(width: AppSpacing.xs),
         Text(agentStateLabel(state),
             style: Theme.of(context).textTheme.labelMedium),
@@ -2079,21 +2077,11 @@ class _MainSlot extends StatelessWidget {
       child: PressScale(
         onTap: onTap,
         onSecondaryTapDown: onSecondaryTapDown,
-        child: Container(
+        child: LiquidMetalSurface(
+          intense: selected,
+          child: Container(
           padding: const EdgeInsets.symmetric(
               horizontal: AppSpacing.md, vertical: AppSpacing.sm),
-          decoration: BoxDecoration(
-            color: selected
-                ? AppColors.accentMuted
-                : AppColors.accentMuted.withValues(alpha: 0.28),
-            borderRadius: BorderRadius.circular(AppRadius.md),
-            border: Border.all(
-              color: selected
-                  ? AppColors.accent
-                  : AppColors.glassBorder(context),
-              width: selected ? 1.5 : 1,
-            ),
-          ),
           child: Row(
             children: <Widget>[
               Container(
@@ -2139,6 +2127,7 @@ class _MainSlot extends StatelessWidget {
                 ),
               ),
             ],
+          ),
           ),
         ),
       ),
@@ -4324,20 +4313,15 @@ class _ProjectPill extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final ThemeData theme = Theme.of(context);
-    return InkWell(
-      borderRadius: BorderRadius.circular(AppRadius.small),
-      onTap: onTap,
-      child: Container(
+    final Widget pill = Container(
         padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-        decoration: BoxDecoration(
-          borderRadius: BorderRadius.circular(AppRadius.small),
-          color: selected
-              ? AppColors.accent
-              : theme.colorScheme.surface.withValues(alpha: 0.45),
-          border: Border.all(
-            color: selected ? AppColors.accent : theme.dividerColor,
-          ),
-        ),
+        decoration: selected
+            ? null
+            : BoxDecoration(
+                borderRadius: BorderRadius.circular(AppRadius.small),
+                color: theme.colorScheme.surface.withValues(alpha: 0.45),
+                border: Border.all(color: theme.dividerColor),
+              ),
         alignment: Alignment.center,
         child: Text(
           label,
@@ -4348,7 +4332,16 @@ class _ProjectPill extends StatelessWidget {
             fontWeight: FontWeight.w600,
           ),
         ),
-      ),
+      );
+    return InkWell(
+      borderRadius: BorderRadius.circular(AppRadius.small),
+      onTap: onTap,
+      child: selected
+          ? LiquidMetalSurface(
+              borderRadius: AppRadius.small,
+              child: pill,
+            )
+          : pill,
     );
   }
 }
