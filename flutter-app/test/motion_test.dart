@@ -29,6 +29,17 @@ void main() {
     expect(find.text('页'), findsOneWidget);
   });
 
+  testWidgets('text effect truncates long name in narrow width (B2)',
+      (tester) async {
+    await tester.pumpWidget(_wrap(const SizedBox(
+      width: 80,
+      child: TextEffect('a-very-long-agent-name-that-overflows'),
+    )));
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    expect(find.text('…'), findsOneWidget);
+  });
+
   testWidgets('six-library replicas render and settle', (tester) async {
     await tester.pumpWidget(_wrap(const Column(children: <Widget>[
       Magnet(child: LiquidMetalSurface(child: ShinyText('新建项目'))),

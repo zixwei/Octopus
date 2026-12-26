@@ -704,16 +704,43 @@ class _TextEffectState extends State<TextEffect>
 
   @override
   Widget build(BuildContext context) {
-    final List<String> chars =
-        widget.text.runes.map(String.fromCharCode).toList();
     return Semantics(
       label: widget.text,
-      child: AnimatedBuilder(
-        animation: _c,
-        builder: (BuildContext context, Widget? _) => Row(
-          mainAxisSize: MainAxisSize.min,
-          children: <Widget>[
-            for (int i = 0; i < chars.length; i++)
+      child: LayoutBuilder(
+        builder: (BuildContext context, BoxConstraints constraints) {
+          // B2: restore truncation the old Text(maxLines:1, ellipsis) had.
+          // Measure with TextPainter and drop trailing chars + ellipsis
+          // until it fits; FittedBox below is the safety net.
+          List<String> chars =
+              widget.text.runes.map(String.fromCharCode).toList();
+          if (constraints.maxWidth.isFinite && chars.length > 1) {
+            double widthOf(List<String> cs) {
+              final TextPainter tp = TextPainter(
+                text: TextSpan(text: cs.join(), style: widget.style),
+                maxLines: 1,
+                textDirection: Directionality.of(context),
+              )..layout();
+              return tp.width;
+            }
+
+            bool truncated = false;
+            while (chars.length > 1 &&
+                widthOf(<String>[...chars, if (truncated) '…']) >
+                    constraints.maxWidth) {
+              chars = chars.sublist(0, chars.length - 1);
+              truncated = true;
+            }
+            if (truncated) chars = <String>[...chars, '…'];
+          }
+          return FittedBox(
+            fit: BoxFit.scaleDown,
+            alignment: Alignment.centerLeft,
+            child: AnimatedBuilder(
+              animation: _c,
+              builder: (BuildContext context, Widget? _) => Row(
+                mainAxisSize: MainAxisSize.min,
+                children: <Widget>[
+                  for (int i = 0; i < chars.length; i++)
               Builder(builder: (BuildContext context) {
                 final double start = chars.length <= 1
                     ? 0
@@ -728,9 +755,12 @@ class _TextEffectState extends State<TextEffect>
                     child: Text(chars[i], style: widget.style),
                   ),
                 );
-              }),
-          ],
-        ),
+                    }),
+                ],
+              ),
+            ),
+          );
+        },
       ),
     );
   }

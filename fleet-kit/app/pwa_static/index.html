@@ -242,7 +242,8 @@
     .num-flow{font-variant-numeric:tabular-nums}
 
     /* === Visible motion (2026-12-26): liquid metal / stagger / breathing === */
-    .btn.primary{position:relative;overflow:hidden;background:linear-gradient(115deg,#6d28d9,#a78bfa 32%,#e9e4ff 50%,#8b5cff 68%,#5b21b6);background-size:220% 220%;animation:liquid-metal 3.2s ease-in-out 3;box-shadow:0 6px 22px rgba(139,92,255,.45);transition:transform .16s var(--ease-jelly)}
+    /* Liquid metal: main (.primary) buttons only, dimmed palette matching Flutter #3B1470..#8B7BC7 (owner: too bright). */
+    .btn.primary{position:relative;overflow:hidden;background:linear-gradient(115deg,#3b1470,#5b21b6 32%,#8b7bc7 50%,#6d28d9 68%,#2e1065);background-size:220% 220%;animation:liquid-metal 3.2s ease-in-out 3;box-shadow:0 4px 14px rgba(91,33,182,.35);transition:transform .16s var(--ease-jelly)}
     .btn.primary:hover{transform:scale(1.04)} .btn.primary:active{transform:scale(.96)}
     @keyframes liquid-metal{0%{background-position:0% 50%}50%{background-position:100% 50%}100%{background-position:0% 50%}}
     .dot.live{animation:breathe 1.6s ease-in-out 6;box-shadow:0 0 10px var(--ok)}
