@@ -2824,7 +2824,8 @@ class _SettingsPanelState extends ConsumerState<SettingsPanel> {
   Widget _billingPurchase() {
     final BillingPurchaseState b = _billing;
     final List<Widget> children = <Widget>[];
-    if (b.plans != null && b.plans!.plans.isNotEmpty) {
+    // A6: 收款未开放时套餐下拉收起, 只留禁用按钮说明。
+    if (b.gateOpen && b.plans != null && b.plans!.plans.isNotEmpty) {
       children.add(Row(
         children: <Widget>[
           Expanded(child: Text(tr('选择套餐'))),
@@ -2862,12 +2863,19 @@ class _SettingsPanelState extends ConsumerState<SettingsPanel> {
             onPressed: _verifyCredit, child: Text(tr('再次核验'))));
       case BillingPurchasePhase.failed:
         if (b.error != null) children.add(Text(b.error!));
-        children.add(FilledButton(
-            onPressed: () {
-              setState(() => _billing = BillingPurchaseMachine.retry(_billing));
-              _loadBillingPlans();
-            },
-            child: Text(tr('购买失败, 重试'))));
+        if (b.plans != null && !b.gateOpen) {
+          // A6: 已知收款未开放, 不再显可点的购买重试。
+          children.add(FilledButton(
+              onPressed: null, child: Text(tr('收款未开放'))));
+        } else {
+          children.add(FilledButton(
+              onPressed: () {
+                setState(
+                    () => _billing = BillingPurchaseMachine.retry(_billing));
+                _loadBillingPlans();
+              },
+              child: Text(tr('重新加载套餐'))));
+        }
       case BillingPurchasePhase.idle:
         children.add(FilledButton(
           onPressed:
@@ -3034,10 +3042,13 @@ class _SettingsPanelState extends ConsumerState<SettingsPanel> {
                 children: <Widget>[
                   if (loginController.needsAvatarRefresh)
                     FilledButton(
-                      onPressed: () {
-                        Navigator.of(context).pop();
-                        unawaited(loginController.signInWithGoogle());
-                      },
+                      // A6: Google 登录未配置时禁用, 不先关设置再扑空。
+                      onPressed: loginController.configured
+                          ? () {
+                              Navigator.of(context).pop();
+                              unawaited(loginController.signInWithGoogle());
+                            }
+                          : null,
                       child: Text(tr('重新登录刷新头像')),
                     ),
                   if (loginController.needsAvatarBackfill)
@@ -3064,13 +3075,21 @@ class _SettingsPanelState extends ConsumerState<SettingsPanel> {
           Align(
             alignment: Alignment.centerLeft,
             child: FilledButton(
-              onPressed: () {
-                Navigator.of(context).pop();
-                unawaited(loginController.openLoginPage());
-              },
+              key: const Key('settings-google-login'),
+              // A6: Google 登录未配置时禁用收起, 下面给用户话说明。
+              onPressed: loginController.configured
+                  ? () {
+                      Navigator.of(context).pop();
+                      unawaited(loginController.openLoginPage());
+                    }
+                  : null,
               child: Text(tr('使用 Google 登录…')),
             ),
           ),
+          if (!loginController.configured) ...<Widget>[
+            const SizedBox(height: AppSpacing.sm),
+            Text(tr('Google 登录尚未配置, 可先本地使用')),
+          ],
         ]);
       },
     );
@@ -3425,7 +3444,7 @@ class _SettingsPanelState extends ConsumerState<SettingsPanel> {
                                     ? null
                                     : () => _showSubscription(
                                         valid.isEmpty ? agents.first : valid.first),
-                                child: Text(tr('续费')),
+                                child: Text(tr('查看订阅详情')),
                               ),
                               const SizedBox(height: AppSpacing.sm),
                               _billingPurchase(),
