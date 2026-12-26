@@ -135,3 +135,25 @@ per-process 重启清零, 观察窗内重启则重计。
   `updated_at` 为服务端生成, 现实形 SQL/Python 一致, 故不阻断;
   仓外直写异形时间戳不在保证内。
 - 真机 UNKNOWN。
+
+## 7. INM0 根因与门槛拆账 (2026-12-26)
+
+24h 窗起算样本 (主人 v0.1.98, Hub 15d1e578): 总 304 占比
+0.058% FAIL, 但主轮询 /tasks、/tasks/{id}/messages、
+/group-chats INM=0, 桌面路径 /agents INM>0、/approvals 与
+/fleet/board 有 304。根因: 计数聚合全部凭证, 舰队脚本轮询
+不带 If-None-Match 淹没桌面 304; 另桌面 fetchBootstrap 忽略
+保留 ETag 且服务端轮询集不含 /bootstrap, 主刷新永不 304。
+
+本 PR: /bootstrap 入轮询集 (ETag/304+计数+限流桶), 桌面
+fetchBootstrap 发 If-None-Match, 仓内脚本客户端
+agent_connect.py 进程内 ETag 缓存 (hub+path+凭证哈希分键)
++304 回缓存体 (gzip 原已带), 计数按调用方拆账
+by_caller (desktop=带客户端版本头 / script=有凭证无版本头 /
+anonymous, 固定枚举, 不记版本值与凭证), 含 gzip_accepted。
+
+门槛拆账口径 (报 muse 定版, 限速不擅删): 304>=50% 按
+by_caller 分开判——desktop 类达标证明桌面路径成立; script
+类未达标时先修仓外脚本轮询 (带 INM+gzip/降频) 再谈删限速,
+不拿聚合数一票否决桌面。429<0.1% 与出口<32KB/s 不变。
+仓外脚本不在本仓, 本 PR 不假装已修; 真机 UNKNOWN。

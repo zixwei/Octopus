@@ -461,11 +461,20 @@ class ApiClient {
       '/bootstrap',
       null,
       (Options options, String? etag) async {
+        // #jty691 INM0 fix: bootstrap revalidates like every other
+        // polling GET; ignoring the retained etag made the main
+        // refresh route never 304.
         final Response<dynamic> response = await _request(
           () => _dio.get<dynamic>(
             '/bootstrap',
             options: Options(
               extra: options.extra,
+              headers: <String, dynamic>{
+                ...?options.headers,
+                if (etag != null) 'If-None-Match': etag,
+              },
+              validateStatus: (int? s) =>
+                  s != null && ((s >= 200 && s < 300) || s == 304),
               connectTimeout: bootstrapProbeTimeout,
               sendTimeout: bootstrapProbeTimeout,
               receiveTimeout: bootstrapProbeTimeout,
@@ -476,7 +485,7 @@ class ApiClient {
         return (
           data: response.data,
           etag: response.headers.value('etag'),
-          notModified: false,
+          notModified: response.statusCode == 304,
         );
       },
     );
