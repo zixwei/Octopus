@@ -1,7 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:octopus/core/agent_sort.dart';
-import 'package:octopus/core/agent_state.dart';
 import 'package:octopus/core/models.dart';
 import 'package:octopus/pages/agents_page.dart';
 
