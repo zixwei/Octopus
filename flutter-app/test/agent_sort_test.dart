@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:octopus/core/agent_sort.dart';
 import 'package:octopus/core/models.dart';
+import 'package:octopus/core/vendor_logos.dart';
 import 'package:octopus/pages/agents_page.dart';
 
 Agent _agent(String id, {String? createdAt, String? lastSeenAt}) {
@@ -262,5 +263,155 @@ void main() {
     );
     expect(tester.takeException(), isNull);
     expect(find.text('连接时间'), findsOneWidget);
+  });
+
+  group('拖动手柄与整卡长按 (主人 2026-12-26)', () {
+    Widget harness({
+      required bool manual,
+      required void Function(int, int) onReorder,
+      required void Function(String) onTap,
+    }) {
+      final List<String> names = <String>['a', 'b', 'c'];
+      Widget row(int i) => GestureDetector(
+            onTap: () => onTap(names[i]),
+            child: Container(
+              height: 60,
+              color: Colors.white,
+              child: Row(
+                children: <Widget>[
+                  Expanded(child: Text(names[i])),
+                  if (manual) MemberDragHandle(index: i),
+                ],
+              ),
+            ),
+          );
+      return MaterialApp(
+        home: Scaffold(
+          body: manual
+              ? ReorderableListView.builder(
+                  buildDefaultDragHandles: false,
+                  itemCount: names.length,
+                  onReorder: onReorder,
+                  itemBuilder: (BuildContext context, int i) =>
+                      ReorderableDelayedDragStartListener(
+                    key: ValueKey<String>(names[i]),
+                    index: i,
+                    child: row(i),
+                  ),
+                )
+              : Column(
+                  children: <Widget>[for (int i = 0; i < 3; i++) row(i)],
+                ),
+        ),
+      );
+    }
+
+    testWidgets('手柄热区 32x40, 图标放大', (WidgetTester tester) async {
+      await tester.pumpWidget(harness(
+        manual: true,
+        onReorder: (_, __) {},
+        onTap: (_) {},
+      ));
+      expect(
+        tester.getSize(find.byKey(const Key('member-drag-handle')).first),
+        const Size(32, 40),
+      );
+      final Icon icon = tester.widget(
+        find.byIcon(Icons.drag_indicator).first,
+      );
+      expect(icon.size, greaterThanOrEqualTo(22));
+    });
+
+    testWidgets('整卡长按拖触发 reorder', (WidgetTester tester) async {
+      final List<List<int>> moves = <List<int>>[];
+      await tester.pumpWidget(harness(
+        manual: true,
+        onReorder: (int o, int n) => moves.add(<int>[o, n]),
+        onTap: (_) {},
+      ));
+      final TestGesture gesture =
+          await tester.startGesture(tester.getCenter(find.text('a')));
+      await tester.pump(const Duration(milliseconds: 600));
+      await gesture.moveBy(const Offset(0, 130));
+      await tester.pump();
+      await gesture.up();
+      await tester.pumpAndSettle();
+      expect(moves, isNotEmpty);
+      expect(moves.first.first, 0);
+    });
+
+    testWidgets('普通点击只选中不拖', (WidgetTester tester) async {
+      final List<List<int>> moves = <List<int>>[];
+      String? tapped;
+      await tester.pumpWidget(harness(
+        manual: true,
+        onReorder: (int o, int n) => moves.add(<int>[o, n]),
+        onTap: (String n) => tapped = n,
+      ));
+      await tester.tap(find.text('b'));
+      await tester.pumpAndSettle();
+      expect(tapped, 'b');
+      expect(moves, isEmpty);
+    });
+
+    testWidgets('非手动模式无手柄, 长按不 reorder', (WidgetTester tester) async {
+      final List<List<int>> moves = <List<int>>[];
+      await tester.pumpWidget(harness(
+        manual: false,
+        onReorder: (int o, int n) => moves.add(<int>[o, n]),
+        onTap: (_) {},
+      ));
+      expect(find.byIcon(Icons.drag_indicator), findsNothing);
+      await tester.longPress(find.text('a'));
+      await tester.pumpAndSettle();
+      expect(moves, isEmpty);
+    });
+  });
+
+  group('选人行 logo+命名+产品 (主人 2026-12-26)', () {
+    test('文案: 产品不同显示, 相同/空只显命名, 不重复', () {
+      expect(agentIdentityLabel('xuse', 'Muse'), 'xuse · Muse');
+      expect(agentIdentityLabel('xuse', 'xuse'), 'xuse');
+      expect(agentIdentityLabel('xuse', ''), 'xuse');
+      expect(agentIdentityLabel('xuse · Muse', 'Muse'), 'xuse · Muse');
+      expect(agentIdentityLabel(' xuse ', ' Muse '), 'xuse · Muse');
+    });
+
+    testWidgets('行含 logo 与命名产品, 无 name (name) 重复',
+        (WidgetTester tester) async {
+      await tester.pumpWidget(
+        const MaterialApp(
+          home: Scaffold(
+            body: AgentIdentityRow(name: 'xuse', product: 'Muse'),
+          ),
+        ),
+      );
+      expect(find.byType(VendorAvatar), findsOneWidget);
+      expect(find.text('xuse · Muse'), findsOneWidget);
+      expect(find.textContaining('(xuse)'), findsNothing);
+    });
+
+    testWidgets('产品与命名相同只显一次, 无 logo 露中性占位非字母',
+        (WidgetTester tester) async {
+      await tester.pumpWidget(
+        const MaterialApp(
+          home: Scaffold(
+            body: AgentIdentityRow(name: 'xuse', product: 'xuse'),
+          ),
+        ),
+      );
+      expect(find.text('xuse'), findsOneWidget);
+      expect(find.textContaining('·'), findsNothing);
+      // xuse 别名映射 Muse 官方 logo; 未知厂商才露中性占位。
+      await tester.pumpWidget(
+        const MaterialApp(
+          home: Scaffold(
+            body: AgentIdentityRow(name: 'someone', product: 'UnknownCo'),
+          ),
+        ),
+      );
+      expect(find.byIcon(Icons.smart_toy_outlined), findsOneWidget);
+      expect(find.text('SO'), findsNothing);
+    });
   });
 }

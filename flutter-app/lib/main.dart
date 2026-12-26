@@ -28,6 +28,7 @@ import 'core/identity_binding.dart';
 import 'core/login_controller.dart';
 import 'core/models.dart';
 import 'core/subscription_status.dart';
+import 'core/vendor_logos.dart';
 import 'core/thin_client.dart';
 import 'core/tunnel.dart';
 import 'core/window_bounds.dart';
@@ -3407,8 +3408,8 @@ class _SettingsPanelState extends ConsumerState<SettingsPanel> {
                               ListTile(
                                 contentPadding: EdgeInsets.zero,
                                 dense: true,
-                                title: Text(a.name.isEmpty ? a.agentId : a.name,
-                                    overflow: TextOverflow.ellipsis),
+                                title: AgentIdentityRow(
+                                    name: a.displayName, product: a.product),
                                 trailing: Builder(builder: (BuildContext _) {
                                   final SubscriptionReminder r = subscriptionReminder(
                                       a.subscriptionStatus, a.subscriptionExpiresAt);

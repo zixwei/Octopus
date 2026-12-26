@@ -216,6 +216,87 @@ class AgentSortSelector extends StatelessWidget {
   }
 }
 
+/// 成员拖动手柄 (主人 2026-12-26: 原 16px 小图标认不出是拖动)。
+/// 热区 32x40, 图标 22px, hover 抓取光标+底色, tooltip 保留;
+/// 手柄即拖 (ReorderableDragStartListener), 整卡长按拖是第二入口
+/// (itemBuilder 的 ReorderableDelayedDragStartListener), 点击仍选中。
+class MemberDragHandle extends StatefulWidget {
+  const MemberDragHandle({super.key, required this.index});
+
+  final int index;
+
+  static const double hitWidth = 32;
+  static const double hitHeight = 40;
+
+  @override
+  State<MemberDragHandle> createState() => _MemberDragHandleState();
+}
+
+class _MemberDragHandleState extends State<MemberDragHandle> {
+  bool _hover = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final ThemeData theme = Theme.of(context);
+    return ReorderableDragStartListener(
+      index: widget.index,
+      child: MouseRegion(
+        cursor: SystemMouseCursors.grab,
+        onEnter: (_) => setState(() => _hover = true),
+        onExit: (_) => setState(() => _hover = false),
+        child: Tooltip(
+          message: tr('拖动排序'),
+          child: Container(
+            key: const Key('member-drag-handle'),
+            width: MemberDragHandle.hitWidth,
+            height: MemberDragHandle.hitHeight,
+            alignment: Alignment.center,
+            decoration: BoxDecoration(
+              color: _hover
+                  ? AppColors.accentMuted.withValues(alpha: 0.55)
+                  : Colors.transparent,
+              borderRadius: BorderRadius.circular(AppRadius.small),
+            ),
+            child: Icon(
+              Icons.drag_indicator,
+              size: 22,
+              color: _hover
+                  ? theme.colorScheme.onSurface
+                  : theme.textTheme.labelMedium?.color,
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// 拖动中的卡片反馈: 抬起阴影 + 微缩放 (reduceMotion 时只留阴影)。
+Widget memberReorderProxyDecorator(
+  Widget child,
+  int index,
+  Animation<double> animation, {
+  bool reduceMotion = false,
+}) {
+  return AnimatedBuilder(
+    animation: animation,
+    builder: (BuildContext context, Widget? inner) {
+      final double t = Curves.easeInOut.transform(animation.value);
+      return Transform.scale(
+        scale: reduceMotion ? 1.0 : 1.0 + 0.02 * t,
+        child: Material(
+          elevation: 8 * t,
+          shadowColor: Colors.black.withValues(alpha: 0.35),
+          borderRadius: BorderRadius.circular(AppRadius.md),
+          color: Colors.transparent,
+          child: inner,
+        ),
+      );
+    },
+    child: child,
+  );
+}
+
 /// 三栏拖动调宽的边界: 左右栏各自最小/最大, 中间主聊保底宽度。
 const double kPaneMinWidth = 220;
 const double kContactsMaxWidth = 480;
@@ -1986,6 +2067,15 @@ class _AgentsPageState extends ConsumerState<AgentsPage> {
                         shrinkWrap: true,
                         physics: const NeverScrollableScrollPhysics(),
                         buildDefaultDragHandles: false,
+                        proxyDecorator: (Widget child, int index,
+                                Animation<double> animation) =>
+                            memberReorderProxyDecorator(
+                          child,
+                          index,
+                          animation,
+                          reduceMotion:
+                              GlassScope.of(context).reduceMotion,
+                        ),
                         itemCount: list.length,
                         onReorder: (int oldIndex, int newIndex) =>
                             unawaited(
@@ -1995,7 +2085,12 @@ class _AgentsPageState extends ConsumerState<AgentsPage> {
                           return StaggerIn(
                             key: ValueKey<String>('stagger-${a.agentId}'),
                             index: index,
-                            child: _MemberRow(
+                            // 整卡长按拖 (第二入口); 普通点击仍走
+                            // _MemberRow 的 onTap 选中, 手柄即拖。
+                            // 非手动模式不进此分支, 长按不触发排序。
+                            child: ReorderableDelayedDragStartListener(
+                              index: index,
+                              child: _MemberRow(
                             key: ValueKey<String>(a.agentId),
                             agent: a,
                             vendor: _vendorFor(a.agentId),
@@ -2012,6 +2107,7 @@ class _AgentsPageState extends ConsumerState<AgentsPage> {
                             onEdit: () => _openEditMember(a),
                             onSecondaryTapDown: (TapDownDetails d) =>
                                 _showMemberMenu(a, d.globalPosition),
+                              ),
                             ),
                           );
                         },
@@ -2389,21 +2485,7 @@ class _MemberRow extends StatelessWidget {
                             onPressed: onEdit,
                           ),
                         if (dragIndex != null)
-                          ReorderableDragStartListener(
-                            index: dragIndex!,
-                            child: Tooltip(
-                              message: tr('拖动排序'),
-                              child: Padding(
-                                padding: const EdgeInsets.symmetric(
-                                    horizontal: 1, vertical: 4),
-                                child: Icon(
-                                  Icons.drag_indicator,
-                                  size: 16,
-                                  color: theme.textTheme.labelMedium?.color,
-                                ),
-                              ),
-                            ),
-                          ),
+                          MemberDragHandle(index: dragIndex!),
                       ],
                     ),
                     Tooltip(

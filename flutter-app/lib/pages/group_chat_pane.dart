@@ -45,8 +45,6 @@ const int kGroupTextMaxLength = 4000;
 bool isGroupEligible(Agent agent) =>
     agent.agentId != kConsoleAgentId && agent.status.toLowerCase() == 'active';
 
-String _agentLabel(Agent a) => a.name.isEmpty ? a.agentId : a.name;
-
 /// 自动 ack 是状态不是正文: 连续 ack 折叠成一组渲染一行状态标记,
 /// 不进气泡、不顶走真实消息。每组要么是单个非 ack 条目, 要么是一串 ack。
 List<List<GroupTimelineEntry>> groupAckRuns(List<GroupTimelineEntry> entries) {
@@ -328,8 +326,12 @@ class _CreateGroupChatDialogState extends ConsumerState<CreateGroupChatDialog> {
                     CheckboxListTile(
                       dense: true,
                       value: _picked.contains(a.agentId),
-                      title: Text(_agentLabel(a)),
-                      subtitle: Text(a.agentId),
+                      title: AgentIdentityRow(
+                        name: a.displayName,
+                        product: a.product,
+                        vendor: a.product,
+                      ),
+                      subtitle: a.role.isNotEmpty ? Text(a.role) : null,
                       onChanged: _busy ||
                               (!_picked.contains(a.agentId) &&
                                   _picked.length >= kGroupMembersMax)
@@ -690,7 +692,12 @@ class _GroupChatInfoDialogState extends ConsumerState<GroupChatInfoDialog> {
                     itemBuilder: (_) => <PopupMenuEntry<String>>[
                       for (final Agent a in addable)
                         PopupMenuItem<String>(
-                            value: a.agentId, child: Text(_agentLabel(a))),
+                            value: a.agentId,
+                            child: AgentIdentityRow(
+                              name: a.displayName,
+                              product: a.product,
+                              vendor: a.product,
+                            )),
                     ],
                     child: Padding(
                       padding: EdgeInsets.all(AppSpacing.sm),
@@ -955,7 +962,11 @@ class _GroupChatPaneState extends ConsumerState<GroupChatPane> {
           for (final GroupChatMember m in choices)
             SimpleDialogOption(
               onPressed: () => Navigator.of(ctx).pop(m.agentId),
-              child: Text(m.displayName),
+              child: AgentIdentityRow(
+                name: m.displayName,
+                product: m.product,
+                vendor: widget.vendorFor(m.agentId) ?? m.product,
+              ),
             ),
         ],
       ),
@@ -1619,7 +1630,11 @@ class _HandoffDialogState extends State<_HandoffDialog> {
               items: <DropdownMenuItem<String>>[
                 for (final GroupChatMember m in widget.targets)
                   DropdownMenuItem<String>(
-                      value: m.agentId, child: Text(m.displayName)),
+                      value: m.agentId,
+                      child: AgentIdentityRow(
+                        name: m.displayName,
+                        product: m.product,
+                      )),
               ],
               onChanged: (String? v) => setState(() => _target = v ?? _target),
             ),

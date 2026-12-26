@@ -9,6 +9,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../core/api_client.dart';
 import '../core/errors.dart';
 import '../core/models.dart';
+import '../core/vendor_logos.dart';
 import '../theme/app_theme.dart';
 import '../widgets/app_top_bar.dart';
 import 'agents_page.dart' show isDisplayMember;
@@ -771,7 +772,7 @@ class _StartRunDialogState extends State<_StartRunDialog> {
                         for (final Agent a in widget.agents)
                           DropdownMenuItem<String>(
                             value: a.agentId,
-                            child: Text(a.name.isEmpty ? a.agentId : a.name),
+                            child: AgentIdentityRow(name: a.displayName, product: a.product),
                           ),
                       ],
                       onChanged: (String? value) {

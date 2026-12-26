@@ -108,11 +108,16 @@ class VendorAvatar extends StatefulWidget {
     required this.vendor,
     required this.name,
     this.size = 40,
+    this.neutralPlaceholder = false,
   });
 
   final String? vendor;
   final String name;
   final double size;
+
+  /// 选人场景 (主人 2026-12-26): 无官方 logo 时只露中性占位图标,
+  /// 不拿名字字母冒充 logo。默认 false 保持列表头像旧口径。
+  final bool neutralPlaceholder;
 
   @override
   State<VendorAvatar> createState() => _VendorAvatarState();
@@ -147,6 +152,23 @@ class _VendorAvatarState extends State<VendorAvatar> {
   }
 
   Widget _letters() {
+    if (widget.neutralPlaceholder) {
+      return Container(
+        width: widget.size,
+        height: widget.size,
+        alignment: Alignment.center,
+        decoration: BoxDecoration(
+          shape: BoxShape.circle,
+          color: AppColors.accentMuted,
+          border: Border.all(color: AppColors.glassBorder(context)),
+        ),
+        child: Icon(
+          Icons.smart_toy_outlined,
+          size: widget.size * 0.55,
+          color: Theme.of(context).colorScheme.onSurfaceVariant,
+        ),
+      );
+    }
     return Container(
       width: widget.size,
       height: widget.size,
@@ -184,6 +206,68 @@ class _VendorAvatarState extends State<VendorAvatar> {
           return _letters();
         },
       ),
+    );
+  }
+}
+
+/// 选人行文案 (主人 2026-12-26): 用户命名 + 产品名称。
+/// 产品为空、与命名完全相同、或命名已带「· 产品」后缀时只显命名,
+/// 永不出现「xuse (xuse)」式重复。
+String agentIdentityLabel(String name, String product) {
+  final String n = name.trim();
+  final String p = product.trim();
+  if (p.isEmpty || p == n) return n;
+  String norm(String v) => v
+      .trim()
+      .toLowerCase()
+      .replaceAll(RegExp(r'\s*·\s*'), '·')
+      .replaceAll(RegExp(r'\s+'), ' ');
+  if (norm(n).endsWith('·${norm(p)}')) return n;
+  return '$n · $p';
+}
+
+/// 选已连接 agent 的统一行 (主人 2026-12-26): 官方 logo +
+/// 用户命名 + 产品名称。凡要选 agent 的按钮/下拉/勾选一律用它;
+/// 无官方 logo 露中性占位, 不伪造、不拿文字当 logo。
+class AgentIdentityRow extends StatelessWidget {
+  const AgentIdentityRow({
+    super.key,
+    required this.name,
+    this.product = '',
+    this.vendor,
+    this.logoSize = 24,
+  });
+
+  /// 用户命名 (空时调用方传 agentId)。
+  final String name;
+
+  /// 产品名称 (agent.product); 空或与命名相同则不显示。
+  final String product;
+
+  /// logo 查表键; 缺省用产品名查 (vendorKey 含别名表)。
+  final String? vendor;
+  final double logoSize;
+
+  @override
+  Widget build(BuildContext context) {
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: <Widget>[
+        VendorAvatar(
+          vendor: vendor ?? product,
+          name: name,
+          size: logoSize,
+          neutralPlaceholder: true,
+        ),
+        const SizedBox(width: 8),
+        Flexible(
+          child: Text(
+            agentIdentityLabel(name, product),
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+          ),
+        ),
+      ],
     );
   }
 }

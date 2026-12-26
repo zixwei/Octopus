@@ -7,6 +7,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../core/api_client.dart';
 import '../core/errors.dart';
 import '../core/models.dart';
+import '../core/vendor_logos.dart';
 import '../theme/app_theme.dart';
 import '../widgets/app_top_bar.dart';
 import '../widgets/password_field.dart';
@@ -110,6 +111,13 @@ class _SecretsPageState extends ConsumerState<SecretsPage> {
       if (agent.agentId == agentId) return agent.displayName;
     }
     return agentId;
+  }
+
+  String _agentProduct(String agentId) {
+    for (final Agent agent in _agents) {
+      if (agent.agentId == agentId) return agent.product;
+    }
+    return '';
   }
 
   String _formatTime(DateTime? time) {
@@ -730,8 +738,11 @@ class _SecretsPageState extends ConsumerState<SecretsPage> {
                 children: <Widget>[
                   for (final String agentId in secret.agentIds)
                     Chip(
-                      avatar: const Icon(Icons.smart_toy_outlined, size: 16),
-                      label: Text(_agentLabel(agentId)),
+                      label: AgentIdentityRow(
+                        name: _agentLabel(agentId),
+                        product: _agentProduct(agentId),
+                        logoSize: 18,
+                      ),
                     ),
                 ],
               ),
@@ -813,7 +824,7 @@ class _SecretsPageState extends ConsumerState<SecretsPage> {
           CheckboxListTile(
             dense: true,
             contentPadding: EdgeInsets.zero,
-            title: Text(agent.displayName),
+            title: AgentIdentityRow(name: agent.displayName, product: agent.product),
             subtitle: agent.status == 'Active'
                 ? null
                 : Text(trf('状态: {0}', <Object?>[agent.status])),
