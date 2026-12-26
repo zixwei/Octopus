@@ -1891,22 +1891,22 @@ class _AgentsPageState extends ConsumerState<AgentsPage> {
                 ],
               ),
               const SizedBox(height: AppSpacing.xs),
-              Row(
-                children: <Widget>[
-                  FilterChip(
-                    visualDensity: VisualDensity.compact,
-                    materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                    label:
-                        Text(_unreadTotal > 0 ? trf('只看未读 {0}', <Object?>[_unreadTotal]) : tr('只看未读')),
-                    selected: _onlyUnread,
-                    onSelected: (bool v) => setState(() => _onlyUnread = v),
-                  ),
-                  const Spacer(),
-                  AgentSortSelector(
-                    mode: _sortMode,
-                    onChanged: _setSortMode,
-                  ),
-                ],
+              FilterChip(
+                visualDensity: VisualDensity.compact,
+                materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                label:
+                    Text(_unreadTotal > 0 ? trf('只看未读 {0}', <Object?>[_unreadTotal]) : tr('只看未读')),
+                selected: _onlyUnread,
+                onSelected: (bool v) => setState(() => _onlyUnread = v),
+              ),
+              const SizedBox(height: AppSpacing.xs),
+              // 排序切换独占一行: 与只看未读同行在窄栏溢出 (CI 实测)。
+              Align(
+                alignment: Alignment.centerLeft,
+                child: AgentSortSelector(
+                  mode: _sortMode,
+                  onChanged: _setSortMode,
+                ),
               ),
             ],
           ),
