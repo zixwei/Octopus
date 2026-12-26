@@ -10,7 +10,7 @@ enum AgentSortMode { manual, status, connected }
 /// 持久化字符串 (不存 enum index, 枚举重排不串位); 未知/损坏
 /// 一律回退手动, 不崩不猜。
 AgentSortMode parseAgentSortMode(String? raw) {
-  switch (raw?.trim()) {
+  switch (raw?.trim().toLowerCase()) {
     case 'status':
       return AgentSortMode.status;
     case 'connected':
