@@ -1,7 +1,7 @@
 {
-  "notes": "0.1.98: visible motion (#444 liquid metal / breathing / stagger / page enter) + update manifest fallback chain (#443 cache-bust raw -> plain raw -> jsDelivr). Reconnect cloud Hub after update.",
-  "version": "0.1.98",
-  "windows_sha256": "3095cb77d58eab4735311459afecbd4b8553b57f14c30a6904e92b3a8155bbeb",
+  "notes": "0.1.99: agent sort modes manual/status/connected with persistence (#449, drag handle + long-press drag) + bootstrap ETag and caller-split traffic accounting (#450). Reconnect cloud Hub after update.",
+  "version": "0.1.99",
+  "windows_sha256": "83b395194ed15ccbeebe4f4dacea1e92f0e0b2a294afb4d941443d596499c376",
   "windows_size_mb": 52.5,
-  "windows_url": "https://github.com/zixwei/Octopus/releases/download/v0.1.98/octopus-setup-0.1.98.exe"
+  "windows_url": "https://github.com/zixwei/Octopus/releases/download/v0.1.99/octopus-setup-0.1.99.exe"
 }
