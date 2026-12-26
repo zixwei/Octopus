@@ -266,8 +266,20 @@ class _FleetBoardPaneState extends State<FleetBoardPane> {
             children: <Widget>[
               Padding(
                 padding: const EdgeInsets.all(AppSpacing.md),
-                child: Text(trf('{0} ({1})', <Object?>[title, tasks.length]),
-                    style: Theme.of(sheetContext).textTheme.titleMedium),
+                child: Row(children: <Widget>[
+                  Expanded(
+                    child: Text(
+                        trf('{0} ({1})', <Object?>[title, tasks.length]),
+                        style:
+                            Theme.of(sheetContext).textTheme.titleMedium),
+                  ),
+                  IconButton(
+                    key: const Key('fleet-sheet-close-readonly'),
+                    icon: const Icon(Icons.close),
+                    tooltip: tr('关闭'),
+                    onPressed: () => Navigator.of(sheetContext).pop(),
+                  ),
+                ]),
               ),
               Expanded(
                 child: tasks.isEmpty
@@ -756,8 +768,18 @@ class FleetTaskCard extends StatelessWidget {
           child: ListView(
             padding: const EdgeInsets.all(AppSpacing.md),
             children: <Widget>[
-              Text(task.title.isEmpty ? task.taskId : task.title,
-                  style: Theme.of(sheetContext).textTheme.titleMedium),
+              Row(children: <Widget>[
+                Expanded(
+                  child: Text(task.title.isEmpty ? task.taskId : task.title,
+                      style: Theme.of(sheetContext).textTheme.titleMedium),
+                ),
+                IconButton(
+                  key: const Key('fleet-sheet-close-detail'),
+                  icon: const Icon(Icons.close),
+                  tooltip: tr('关闭'),
+                  onPressed: () => Navigator.of(sheetContext).pop(),
+                ),
+              ]),
               Text(trf('舰队 {0} · {1}', <Object?>[
                 task.taskId,
                 task.statusLabel ?? fleetTaskStatusLabel(task.status),
@@ -991,6 +1013,12 @@ class _NamedAcksSheetState extends State<_NamedAcksSheet> {
                   icon: const Icon(Icons.refresh),
                   tooltip: tr('刷新'),
                   onPressed: _reload,
+                ),
+                IconButton(
+                  key: const Key('fleet-sheet-close-acks'),
+                  icon: const Icon(Icons.close),
+                  tooltip: tr('关闭'),
+                  onPressed: () => Navigator.of(context).pop(),
                 ),
               ]),
             ),
