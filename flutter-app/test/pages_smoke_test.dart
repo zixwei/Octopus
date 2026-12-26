@@ -991,7 +991,8 @@ void main() {
     expect(find.text('worker'), findsNothing);
     expect(find.text('muse'), findsNothing);
     expect(find.text('未注册'), findsNothing);
-    expect(find.text('未连接'), findsOneWidget);
+    // 主聊名走 TextEffect 逐字渲染, 整词在 Semantics label 上。
+    expect(find.bySemanticsLabel('未连接'), findsOneWidget);
     expect(find.text('还没有连接 agent'), findsNWidgets(2));
     expect(find.text('0 运行中 · 0 空闲 · 0 等批准 · 0 离线'), findsOneWidget);
     expect(find.text('添加成员'), findsOneWidget);
