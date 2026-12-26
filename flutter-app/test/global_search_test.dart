@@ -5,6 +5,7 @@ import 'package:octopus/core/api_client.dart';
 import 'package:octopus/core/auth_store.dart';
 import 'package:octopus/core/errors.dart';
 import 'package:octopus/core/models.dart';
+import 'package:octopus/core/vendor_logos.dart';
 import 'package:octopus/pages/search_page.dart';
 
 /// 全局搜索页: 一个搜索框, 结果按类型分组, 点进任务详情 / 群聊。
@@ -212,7 +213,11 @@ void main() {
     await tester.pump();
     // 任务详情页: 顶栏与正文都带任务标题。
     expect(find.text('季度报表整理'), findsWidgets);
-    expect(find.textContaining('Agent: alice'), findsOneWidget);
+    // A2: 负责人走 identity row, 不再直显 Agent: id。
+    expect(
+        find.descendant(
+            of: find.byType(AgentIdentityRow), matching: find.text('alice')),
+        findsOneWidget);
   });
 
   testWidgets('点群聊消息进群聊详情, 能看到那条消息', (WidgetTester tester) async {
