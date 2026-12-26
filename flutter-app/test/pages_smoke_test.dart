@@ -981,6 +981,7 @@ void main() {
   testWidgets('AgentsPage seed-only shows empty state, no fake members',
       (WidgetTester tester) async {
     _tallView(tester);
+    final semantics = tester.ensureSemantics();
     await tester
         .pumpWidget(_wrap(const AgentsPage(), _SeedOnlyFakeApiClient()));
     await tester.pump();
@@ -991,10 +992,12 @@ void main() {
     expect(find.text('worker'), findsNothing);
     expect(find.text('muse'), findsNothing);
     expect(find.text('未注册'), findsNothing);
-    expect(find.text('未连接'), findsOneWidget);
+    // 主聊名走 TextEffect 逐字渲染, 整词在 Semantics label 上。
+    expect(find.bySemanticsLabel(RegExp('未连接')), findsWidgets);
     expect(find.text('还没有连接 agent'), findsNWidgets(2));
     expect(find.text('0 运行中 · 0 空闲 · 0 等批准 · 0 离线'), findsOneWidget);
     expect(find.text('添加成员'), findsOneWidget);
+    semantics.dispose();
   });
 
   testWidgets('连接 agent: 中文名自动生成 agent_id, 请求不带空 endpoint',
