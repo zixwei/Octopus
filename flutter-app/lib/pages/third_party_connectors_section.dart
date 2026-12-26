@@ -335,7 +335,7 @@ class _ThirdPartyConnectorsSectionState
         Text(tr('第三方连接'), style: Theme.of(context).textTheme.titleSmall),
         const SizedBox(height: 4),
         Text(
-          tr('连上后 agent 可以用这些服务干活。密钥加密存入云端 Hub 密钥库, 本机只作缓存。'),
+          tr('连上后 agent 可以用这些服务干活。密钥加密存入云端密钥库, 本机只作缓存。'),
           style: Theme.of(context).textTheme.bodySmall
               ?.copyWith(color: Theme.of(context).colorScheme.onSurfaceVariant),
         ),
@@ -359,7 +359,10 @@ class _ThirdPartyConnectorsSectionState
           // 无数据不编); 点分类只显该类; 搜索跨分类全库匹配。
           _buildCategoryBar(context),
           const SizedBox(height: 8),
-          for (final ThirdPartyConnection connection in _visible)
+          // A4: comingSoon 不再成排禁用卡占版面, 收进底部折叠区;
+          // 搜索命中时自动展开, 存量账号仍在卡内可断开。
+          for (final ThirdPartyConnection connection
+              in _visible.where((ThirdPartyConnection c) => !c.comingSoon))
             ...<Widget>[
               _ThirdPartyCard(
                 connection: connection,
@@ -370,6 +373,36 @@ class _ThirdPartyConnectorsSectionState
               ),
               const SizedBox(height: 8),
             ],
+          if (_visible.any((ThirdPartyConnection c) => c.comingSoon))
+            ExpansionTile(
+              key: ValueKey<String>(
+                  'coming-soon-${_query.trim().isNotEmpty}'),
+              initiallyExpanded: _query.trim().isNotEmpty,
+              tilePadding: EdgeInsets.zero,
+              childrenPadding: EdgeInsets.zero,
+              title: Text(
+                trf('即将支持 ({0})', <Object?>[
+                  _visible
+                      .where((ThirdPartyConnection c) => c.comingSoon)
+                      .length
+                ]),
+                style: Theme.of(context).textTheme.titleSmall,
+              ),
+              children: <Widget>[
+                for (final ThirdPartyConnection connection in _visible
+                    .where((ThirdPartyConnection c) => c.comingSoon))
+                  ...<Widget>[
+                    _ThirdPartyCard(
+                      connection: connection,
+                      busy: _busyIds.contains(connection.def.id),
+                      onConnect: () => _connect(connection),
+                      onDisconnectAccount: (ThirdPartyAccount account) =>
+                          _disconnect(connection, account),
+                    ),
+                    const SizedBox(height: 8),
+                  ],
+              ],
+            ),
           if (_visible.isEmpty)
             Padding(
               padding: const EdgeInsets.symmetric(vertical: 16),
@@ -497,7 +530,7 @@ class _ThirdPartyConnectorsSectionState
       description: custom.description,
       authKind: ThirdPartyAuthKind.apiKey,
       keyHint: tr('密钥 / 令牌'),
-      keyHelp: trf('粘贴 {0} 的密钥。密钥加密存入云端 Hub 密钥库, 本机只作缓存。', <Object?>[custom.name]),
+      keyHelp: trf('粘贴 {0} 的密钥。密钥加密存入云端密钥库, 本机只作缓存。', <Object?>[custom.name]),
     );
   }
 
@@ -668,7 +701,7 @@ class _ThirdPartyCard extends StatelessWidget {
   }
 }
 
-/// 已连接账号一行: 头像首字 + 账号名 + 独立断开。
+/// 已连接账号一行: 中性占位图标 + 账号名 + 独立断开。
 class _AccountRow extends StatelessWidget {
   const _AccountRow({
     required this.account,
@@ -729,9 +762,11 @@ class _AccountRow extends StatelessWidget {
           CircleAvatar(
             radius: 14,
             backgroundColor: colorScheme.primaryContainer,
-            child: Text(
-              label.isEmpty ? '?' : label.characters.first.toUpperCase(),
-              style: Theme.of(context).textTheme.labelMedium,
+            // A5: 无 logo 不拿账号首字母冒充头像, 中性占位图标。
+            child: Icon(
+              Icons.person_outline,
+              size: 16,
+              color: colorScheme.onPrimaryContainer,
             ),
           ),
           const SizedBox(width: 10),

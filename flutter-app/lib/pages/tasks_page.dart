@@ -1156,12 +1156,37 @@ class _TaskListItem extends StatelessWidget {
                 ],
               ),
               const SizedBox(height: AppSpacing.xs),
-              Text(trf('任务ID: {0}', <Object?>[task.taskId]),
-                  style: Theme.of(context).textTheme.bodySmall),
-              Text('Agent: ${task.agentId}',
-                  style: Theme.of(context).textTheme.bodySmall),
-              Text(trf('重试次数: {0}', <Object?>[task.attemptCount]),
-                  style: Theme.of(context).textTheme.bodySmall),
+              // A2: 负责人走统一 identity row (logo/中性占位 + 命名),
+              // 不再直显 Agent: agentId; 内部 ID 收进技术详情。
+              AgentIdentityRow(
+                name: task.agentId.isEmpty ? tr('未指派') : task.agentId,
+                vendor: task.agentId,
+                logoSize: 20,
+              ),
+              ExpansionTile(
+                tilePadding: EdgeInsets.zero,
+                childrenPadding: EdgeInsets.zero,
+                title: Text(tr('技术详情'),
+                    style: Theme.of(context).textTheme.bodySmall),
+                children: <Widget>[
+                  Align(
+                    alignment: Alignment.centerLeft,
+                    child: Text(trf('任务编号: {0}', <Object?>[task.taskId]),
+                        style: Theme.of(context).textTheme.bodySmall),
+                  ),
+                  Align(
+                    alignment: Alignment.centerLeft,
+                    child: Text(trf('负责人编号: {0}', <Object?>[task.agentId]),
+                        style: Theme.of(context).textTheme.bodySmall),
+                  ),
+                  Align(
+                    alignment: Alignment.centerLeft,
+                    child: Text(
+                        trf('重试次数: {0}', <Object?>[task.attemptCount]),
+                        style: Theme.of(context).textTheme.bodySmall),
+                  ),
+                ],
+              ),
               if (task.failureReason != null && task.failureReason!.isNotEmpty)
                 Padding(
                   padding: const EdgeInsets.only(top: AppSpacing.xs),

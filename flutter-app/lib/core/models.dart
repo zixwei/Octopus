@@ -1454,7 +1454,8 @@ String hubTaskStatusLabel(String status) {
     case 'cancelled':
       return tr('已取消');
     default:
-      return status;
+      // A2: 未知状态不直显英文原值, 内部值收进技术详情。
+      return tr('未知状态');
   }
 }
 
@@ -1497,7 +1498,7 @@ class TaskItem {
 
   bool get isArchived => archivedAt != null;
 
-  /// #wff3cu: 状态中文名, 未知状态原样显示不编造。
+  /// #wff3cu: 状态中文名; 未知状态显「未知状态」, 不直显英文原值。
   String get statusLabel => hubTaskStatusLabel(status);
 
   factory TaskItem.fromJson(Map<String, dynamic> json) {

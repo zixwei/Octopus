@@ -108,15 +108,15 @@ class VendorAvatar extends StatefulWidget {
     required this.vendor,
     required this.name,
     this.size = 40,
-    this.neutralPlaceholder = false,
+    this.neutralPlaceholder = true,
   });
 
   final String? vendor;
   final String name;
   final double size;
 
-  /// 选人场景 (主人 2026-12-26): 无官方 logo 时只露中性占位图标,
-  /// 不拿名字字母冒充 logo。默认 false 保持列表头像旧口径。
+  /// 无官方 logo 时只露中性占位图标, 不拿名字首字母冒充 logo
+  /// (A5, 默认开; 显式 false 才露字母圆)。
   final bool neutralPlaceholder;
 
   @override

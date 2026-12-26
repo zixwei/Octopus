@@ -11,6 +11,7 @@ import '../core/errors.dart';
 import '../core/event_stream.dart';
 import '../core/event_stream_fallback.dart';
 import '../core/models.dart';
+import '../core/vendor_logos.dart';
 import '../theme/app_theme.dart';
 import '../widgets/app_top_bar.dart';
 import '../widgets/chat_bubble_row.dart';
@@ -500,12 +501,34 @@ class _TaskDetailPageState extends ConsumerState<TaskDetailPage> {
                         child: Text(task.title,
                             style: Theme.of(context).textTheme.titleLarge),
                       ),
-                      Chip(label: Text(task.status)),
+                      Chip(label: Text(task.statusLabel)),
                     ],
                   ),
                   const SizedBox(height: AppSpacing.xs),
-                  Text('Agent: ${task.agentId}'),
-                  Text('Trace ID: ${task.traceId ?? '-'}'),
+                  // A2: 中文状态 + identity row; Trace/内部 ID 收起。
+                  AgentIdentityRow(
+                    name: task.agentId.isEmpty ? tr('未指派') : task.agentId,
+                    vendor: task.agentId,
+                    logoSize: 20,
+                  ),
+                  ExpansionTile(
+                    tilePadding: EdgeInsets.zero,
+                    childrenPadding: EdgeInsets.zero,
+                    title: Text(tr('技术详情'),
+                        style: Theme.of(context).textTheme.bodySmall),
+                    children: <Widget>[
+                      Align(
+                        alignment: Alignment.centerLeft,
+                        child: Text(
+                            trf('负责人编号: {0}', <Object?>[task.agentId])),
+                      ),
+                      Align(
+                        alignment: Alignment.centerLeft,
+                        child: Text(trf('追踪编号: {0}',
+                            <Object?>[task.traceId ?? '-'])),
+                      ),
+                    ],
+                  ),
                   if (task.failureReason != null &&
                       task.failureReason!.isNotEmpty)
                     Padding(
