@@ -12,7 +12,8 @@ import 'package:octopus/main.dart'
         shouldAutoDownloadUpdate,
         takeUpdateErrorSentinel,
         updateInstallerBatch,
-        updateManifestUrlAt;
+        updateManifestUrlAt,
+        updateManifestUrlsAt;
 
 void main() {
   group('版本比较 (数值比, 不是字符串比)', () {
@@ -76,6 +77,22 @@ void main() {
     final String url =
         updateManifestUrlAt(DateTime.fromMillisecondsSinceEpoch(12345));
     expect(url, contains('update-manifest.json?t=12345'));
+  });
+
+  test('manifest 地址链: cache-bust raw -> plain raw -> jsDelivr 镜像', () {
+    final List<String> urls =
+        updateManifestUrlsAt(DateTime.fromMillisecondsSinceEpoch(12345));
+    expect(urls, hasLength(3));
+    expect(urls[0],
+        'https://raw.githubusercontent.com/zixwei/Octopus/main/update-manifest.json?t=12345');
+    expect(urls[1],
+        'https://raw.githubusercontent.com/zixwei/Octopus/main/update-manifest.json');
+    expect(urls[2],
+        'https://cdn.jsdelivr.net/gh/zixwei/Octopus@main/update-manifest.json');
+    // 备用路不带 cache-bust 参数, 三路互不重复。
+    expect(urls[1], isNot(contains('?t=')));
+    expect(urls[2], isNot(contains('?t=')));
+    expect(urls.toSet(), hasLength(3));
   });
 
   test('安装器批处理: 先等退出再静默安装, 路径百分号转义', () {

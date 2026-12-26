@@ -67,6 +67,11 @@ const String kAppVersion = String.fromEnvironment(
 /// 清单尚未建立: 留空 = "未找到版本清单"; xuse 建好后只改这一处。
 const String kUpdateManifestUrl = 'https://raw.githubusercontent.com/zixwei/Octopus/main/update-manifest.json';
 
+/// raw 域不可达/503 时的清单备用源 (jsDelivr 镜像同一文件)。
+/// 只在主源失败时用; 版本比较防降级, 安装包仍由清单 sha256 校验。
+const String kUpdateManifestFallbackUrl =
+    'https://cdn.jsdelivr.net/gh/zixwei/Octopus@main/update-manifest.json';
+
 /// 设置面板各组 (§4.6) 的默认值, 键名与 Chrome storage.js 的 DEFAULT_PREFS 一致。
 const Map<String, dynamic> kDefaultPrefs = <String, dynamic>{
   'language': 'zh-CN',
@@ -2170,6 +2175,15 @@ String updateManifestUrlAt(DateTime now) {
   return '$kUpdateManifestUrl${sep}t=${now.millisecondsSinceEpoch}';
 }
 
+/// 检查更新的清单地址链: 带 cache-bust 的 raw -> 不带参数的 raw
+/// (cache-bust 被代理拒/503 时走 CDN 缓存) -> jsDelivr 镜像。
+/// 任一路拿到可解析且字段齐的清单即停; 全失败才报最后一路的错。
+List<String> updateManifestUrlsAt(DateTime now) => <String>[
+      updateManifestUrlAt(now),
+      kUpdateManifestUrl,
+      kUpdateManifestFallbackUrl,
+    ];
+
 bool shouldAutoDownloadUpdate({
   required String version,
   required String? launchedVersion,
@@ -2342,22 +2356,44 @@ class UpdateService extends ChangeNotifier {
     }
     _set(UpdateState.checking);
     try {
-      final Response<dynamic> res = await _dio.get<dynamic>(
-        updateManifestUrlAt(DateTime.now()),
-        options: Options(headers: <String, String>{
-          'Cache-Control': 'no-cache',
-          'Pragma': 'no-cache',
-        }),
-      );
-      final Map<String, dynamic> m = asJsonMap(
-          res.data is String ? jsonDecode(res.data as String) : res.data);
-      final String? version = readString(m, 'version');
-      final String? url = readString(m, 'windows_url');
-      if (version == null || version.isEmpty || url == null || url.isEmpty) {
-        available = null;
-        _set(UpdateState.notFound);
-        return;
+      // 逐路试清单地址: 网络错 (含 503) 与 200 但内容不可解析/
+      // 字段缺失都走下一路, 不让单点失败卡死更新。
+      Map<String, dynamic>? manifest;
+      Object? lastError;
+      for (final String manifestUrl in updateManifestUrlsAt(DateTime.now())) {
+        try {
+          final Response<dynamic> res = await _dio.get<dynamic>(
+            manifestUrl,
+            options: Options(
+              connectTimeout: const Duration(seconds: 10),
+              receiveTimeout: const Duration(seconds: 15),
+              headers: <String, String>{
+                'Cache-Control': 'no-cache',
+                'Pragma': 'no-cache',
+              },
+            ),
+          );
+          final Map<String, dynamic> parsed = asJsonMap(
+              res.data is String ? jsonDecode(res.data as String) : res.data);
+          final String? v = readString(parsed, 'version');
+          final String? u = readString(parsed, 'windows_url');
+          if (v == null || v.isEmpty || u == null || u.isEmpty) {
+            throw const FormatException('manifest missing version/windows_url');
+          }
+          manifest = parsed;
+          break;
+        } on DioException catch (e) {
+          lastError = e;
+        } on FormatException catch (e) {
+          lastError = e;
+        }
       }
+      if (manifest == null) {
+        throw lastError ?? const FormatException('manifest unavailable');
+      }
+      final Map<String, dynamic> m = manifest;
+      final String version = readString(m, 'version')!;
+      final String url = readString(m, 'windows_url')!;
       if (_cmp(version, kAppVersion) <= 0) {
         available = null;
         _set(UpdateState.upToDate);
