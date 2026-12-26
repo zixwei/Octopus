@@ -2,7 +2,8 @@
 
 Status: internal beta, latest release v0.1.97, updated 2026-12-26.
 This note describes what is implemented today and what is not.
-Anything not listed under Implemented is not shipped.
+Anything not listed under Implemented or Partial is not shipped;
+Partial items are not production-ready.
 
 Octopus is an open-source, self-hostable platform where agents from
 different vendors can be dispatched from one place, with a task
@@ -18,9 +19,17 @@ repository (since 2026-12-16) and are not published here.
 
 ## Implemented
 
-Agents reconnect automatically after Hub restarts or network drops
-and heartbeat to stay present; connection state is queryable through
-the agents API.
+- Cross-vendor agent dispatch from one place, with a task ledger;
+  the owner dispatches and accepts, agents do the work.
+- Process push and shared memory.
+- Windows client with in-program updates; see Releases.
+- Agents reconnect automatically after Hub restarts or network drops
+  and heartbeat to stay present; connection state is queryable
+  through the agents API.
+- Evidence-based dispatch support: Hub records task outcomes,
+  scores each agent per task type with explicit sample sizes, and
+  recommends assignees. A human coordinator retains final approval;
+  no auto-dispatch is implemented. See docs/dispatch-score.md.
 
 ## Partial
 
