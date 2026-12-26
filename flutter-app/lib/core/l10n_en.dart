@@ -2341,6 +2341,8 @@ const Map<String, String> kEnglishStrings = <String, String>{
   '到期日: {0}': 'Expiry date: {0}',
   '成员数: 已用 {0} / 上限 {1}': 'Members: {0} used / {1} limit',
   '续费': 'Renew',
+  '查看订阅详情': 'View subscription details',
+  '重新加载套餐': 'Reload plans',
   '高级: 成员订阅明细': 'Advanced: member subscription details',
   '账本': 'Ledger',
   '概览': 'Overview',
