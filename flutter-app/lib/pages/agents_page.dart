@@ -8,6 +8,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../core/agent_sort.dart';
 import '../core/agent_state.dart';
 import '../core/api_client.dart';
 import '../core/auth_store.dart';
@@ -161,6 +162,51 @@ List<String> mergeReorderedIds(List<String> fullIds, List<String> visibleIds,
     for (final String id in fullIds)
       if (visible.contains(id)) newVisibleIds[next++] else id,
   ];
+}
+
+/// 成员排序切换 (手动|状态|连接时间): 手动才可拖, 其余两模式
+/// 禁拖 (canReorderAgents 单一判定)。选择本地持久化, 见
+/// VendorStore.readAgentSortMode/writeAgentSortMode。
+class AgentSortSelector extends StatelessWidget {
+  const AgentSortSelector({
+    super.key,
+    required this.mode,
+    required this.onChanged,
+  });
+
+  final AgentSortMode mode;
+  final ValueChanged<AgentSortMode> onChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    return SegmentedButton<AgentSortMode>(
+      showSelectedIcon: false,
+      style: const ButtonStyle(
+        visualDensity: VisualDensity.compact,
+        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+        padding: WidgetStatePropertyAll<EdgeInsets>(
+            EdgeInsets.symmetric(horizontal: 8)),
+      ),
+      segments: <ButtonSegment<AgentSortMode>>[
+        ButtonSegment<AgentSortMode>(
+          value: AgentSortMode.manual,
+          label: Text(tr('手动'), key: const Key('agent-sort-manual')),
+        ),
+        ButtonSegment<AgentSortMode>(
+          value: AgentSortMode.status,
+          label: Text(tr('状态'), key: const Key('agent-sort-status')),
+        ),
+        ButtonSegment<AgentSortMode>(
+          value: AgentSortMode.connected,
+          label: Text(tr('连接时间'), key: const Key('agent-sort-connected')),
+        ),
+      ],
+      selected: <AgentSortMode>{mode},
+      onSelectionChanged: (Set<AgentSortMode> picked) {
+        if (picked.isNotEmpty) onChanged(picked.first);
+      },
+    );
+  }
 }
 
 /// 三栏拖动调宽的边界: 左右栏各自最小/最大, 中间主聊保底宽度。
@@ -368,6 +414,10 @@ class _AgentsPageState extends ConsumerState<AgentsPage> {
   double? _contactsWidthOverride;
   double? _boardWidthOverride;
   bool _onlyUnread = false;
+  // 成员排序模式: 本地持久化, 读档前默认手动 (与旧行为一致)。
+  AgentSortMode _sortMode = AgentSortMode.manual;
+  // 模式写入串行链: 快速连点不乱序落盘, 内存值是单一真源。
+  Future<void> _sortModeWrite = Future<void>.value();
   Map<String, Map<String, dynamic>> _unread = <String, Map<String, dynamic>>{};
   int _unreadTotal = 0;
   bool _loading = true;
@@ -412,6 +462,7 @@ class _AgentsPageState extends ConsumerState<AgentsPage> {
     final Map<String, String> roles = await store.readRoleMap();
     final String slot = await store.readMainSlot();
     final Map<String, double> paneWidths = await store.readPaneWidths();
+    final AgentSortMode sortMode = await store.readAgentSortMode();
     if (!mounted) return;
     setState(() {
       _vendorMap = vendors;
@@ -419,6 +470,7 @@ class _AgentsPageState extends ConsumerState<AgentsPage> {
       _mainSlotId = slot;
       _contactsWidthOverride = paneWidths['contacts'];
       _boardWidthOverride = paneWidths['board'];
+      _sortMode = sortMode;
     });
   }
 
@@ -1054,9 +1106,11 @@ class _AgentsPageState extends ConsumerState<AgentsPage> {
     return null;
   }
 
-  /// 列表顺序 = Hub 顺序 (#yta086 拖动排序存 Hub sort_order, 未排过
-  /// 的按创建时间在后); 这里只过滤主聊槽位与搜索词, 不再本地重排,
-  /// 否则拖完落位会被本地规则盖回去。
+  /// 手动模式列表顺序 = Hub 顺序 (#yta086 拖动排序存 Hub
+  /// sort_order, 未排过的按创建时间在后), 不再本地重排, 否则拖完
+  /// 落位会被本地规则盖回去。状态/连接时间模式在过滤后本地排
+  /// (sortAgentsForMode, 同组保 Hub 手动序) 且禁拖。只看未读在
+  /// 手动模式保持未读时间序; 非手动模式以模式序为准, 不叠两套。
   List<Agent> get _listAgents {
     final String q = _query.trim().toLowerCase();
     final ProjectItem? proj = _selectedProject;
@@ -1072,20 +1126,23 @@ class _AgentsPageState extends ConsumerState<AgentsPage> {
             a.agentId.toLowerCase().contains(q) ||
             _roleFor(a).toLowerCase().contains(q))
         .toList();
-    if (_onlyUnread) {
+    if (_onlyUnread && _sortMode == AgentSortMode.manual) {
       list.sort((Agent a, Agent b) {
         final String la = _unread[a.agentId]?['latest_at']?.toString() ?? '';
         final String lb = _unread[b.agentId]?['latest_at']?.toString() ?? '';
         return lb.compareTo(la);
       });
+      return list;
     }
-    return list;
+    return sortAgentsForMode(list, _sortMode, _stateOf);
   }
 
   /// 拖动手柄落位: 先本地乐观换位, 再把完整成员顺序存 Hub; 存失败
   /// 回滚到拖前顺序并显式报错, 不静默假装已保存。
   Future<void> _onReorderMembers(
       List<Agent> visible, int oldIndex, int newIndex) async {
+    // 非手动模式禁拖: UI 不给手柄, 回调再挡一层防误写 Hub。
+    if (_sortMode != AgentSortMode.manual) return;
     final List<String> visibleIds =
         visible.map((Agent a) => a.agentId).toList();
     final List<String> newVisible =
@@ -1137,6 +1194,17 @@ class _AgentsPageState extends ConsumerState<AgentsPage> {
     await ref.read(vendorStoreProvider).setMainSlot(agentId);
     if (!mounted) return;
     setState(() => _mainSlotId = agentId);
+  }
+
+  /// 切换排序模式: 先内存生效, 再串行写本地持久化 (不写 Hub,
+  /// 手动序 sort_order 不受模式切换影响)。
+  void _setSortMode(AgentSortMode mode) {
+    if (mode == _sortMode) return;
+    setState(() => _sortMode = mode);
+    final VendorStore store = ref.read(vendorStoreProvider);
+    _sortModeWrite =
+        _sortModeWrite.then((_) => store.writeAgentSortMode(mode));
+    unawaited(_sortModeWrite);
   }
 
   Future<void> _showMemberMenu(Agent agent, Offset position) async {
@@ -1823,13 +1891,22 @@ class _AgentsPageState extends ConsumerState<AgentsPage> {
                 ],
               ),
               const SizedBox(height: AppSpacing.xs),
-              FilterChip(
-                visualDensity: VisualDensity.compact,
-                materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                label:
-                    Text(_unreadTotal > 0 ? trf('只看未读 {0}', <Object?>[_unreadTotal]) : tr('只看未读')),
-                selected: _onlyUnread,
-                onSelected: (bool v) => setState(() => _onlyUnread = v),
+              Row(
+                children: <Widget>[
+                  FilterChip(
+                    visualDensity: VisualDensity.compact,
+                    materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    label:
+                        Text(_unreadTotal > 0 ? trf('只看未读 {0}', <Object?>[_unreadTotal]) : tr('只看未读')),
+                    selected: _onlyUnread,
+                    onSelected: (bool v) => setState(() => _onlyUnread = v),
+                  ),
+                  const Spacer(),
+                  AgentSortSelector(
+                    mode: _sortMode,
+                    onChanged: _setSortMode,
+                  ),
+                ],
               ),
             ],
           ),
@@ -1890,9 +1967,14 @@ class _AgentsPageState extends ConsumerState<AgentsPage> {
                           style: theme.textTheme.labelMedium,
                         ),
                       ),
-                    // 拖动排序 (#yta086): 搜索过滤时是子集, 不给拖
-                    // (落位语义不清); 手柄独立于行内编辑按钮, 不误触。
-                    if (_query.trim().isEmpty && !_onlyUnread && list.length > 1)
+                    // 拖动排序 (#yta086): 只有手动模式可拖; 搜索过滤
+                    // 时是子集不给拖 (落位语义不清), 状态/连接时间
+                    // 模式禁拖; 手柄独立于行内编辑按钮, 不误触。
+                    if (canReorderAgents(
+                        mode: _sortMode,
+                        query: _query,
+                        onlyUnread: _onlyUnread,
+                        count: list.length))
                       ReorderableListView.builder(
                         shrinkWrap: true,
                         physics: const NeverScrollableScrollPhysics(),
