@@ -167,6 +167,8 @@ List<String> mergeReorderedIds(List<String> fullIds, List<String> visibleIds,
 /// 成员排序切换 (手动|状态|连接时间): 手动才可拖, 其余两模式
 /// 禁拖 (canReorderAgents 单一判定)。选择本地持久化, 见
 /// VendorStore.readAgentSortMode/writeAgentSortMode。
+/// muse 2026-12-26: 三段式收成计数行右侧小下拉 (图标+当前模式+
+/// 箭头), 不再独占一行; 当前标签限宽省略, 窄栏不溢出。
 class AgentSortSelector extends StatelessWidget {
   const AgentSortSelector({
     super.key,
@@ -177,40 +179,58 @@ class AgentSortSelector extends StatelessWidget {
   final AgentSortMode mode;
   final ValueChanged<AgentSortMode> onChanged;
 
+  static String labelOf(AgentSortMode mode) {
+    switch (mode) {
+      case AgentSortMode.manual:
+        return tr('手动');
+      case AgentSortMode.status:
+        return tr('状态');
+      case AgentSortMode.connected:
+        return tr('连接时间');
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
-    // 窄栏/大字号兜底: 三段总宽超栏宽时整体等比缩小, 不溢出
-    // (CI 实测与只看未读同行溢出 7.6-16px, 独占一行+FittedBox)。
-    return FittedBox(
-      fit: BoxFit.scaleDown,
-      alignment: Alignment.centerLeft,
-      child: SegmentedButton<AgentSortMode>(
-        showSelectedIcon: false,
-        style: const ButtonStyle(
-          visualDensity: VisualDensity.compact,
-          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-          padding: WidgetStatePropertyAll<EdgeInsets>(
-              EdgeInsets.symmetric(horizontal: 8)),
+    final ThemeData theme = Theme.of(context);
+    return PopupMenuButton<AgentSortMode>(
+      key: const Key('agent-sort-dropdown'),
+      tooltip: tr('排序方式'),
+      padding: EdgeInsets.zero,
+      initialValue: mode,
+      onSelected: onChanged,
+      itemBuilder: (_) => <PopupMenuEntry<AgentSortMode>>[
+        for (final AgentSortMode m in AgentSortMode.values)
+          CheckedPopupMenuItem<AgentSortMode>(
+            value: m,
+            checked: m == mode,
+            child: Text(labelOf(m), key: Key('agent-sort-${m.name}')),
+          ),
+      ],
+      child: Padding(
+        padding: const EdgeInsets.symmetric(
+            horizontal: AppSpacing.xs, vertical: 2),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: <Widget>[
+            Icon(Icons.sort,
+                size: 16, color: theme.textTheme.labelMedium?.color),
+            const SizedBox(width: 2),
+            ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 56),
+              child: Text(
+                labelOf(mode),
+                key: const Key('agent-sort-current'),
+                maxLines: 1,
+                softWrap: false,
+                overflow: TextOverflow.ellipsis,
+                style: theme.textTheme.labelMedium,
+              ),
+            ),
+            Icon(Icons.arrow_drop_down,
+                size: 16, color: theme.textTheme.labelMedium?.color),
+          ],
         ),
-        segments: <ButtonSegment<AgentSortMode>>[
-          ButtonSegment<AgentSortMode>(
-            value: AgentSortMode.manual,
-            label: Text(tr('手动'), key: const Key('agent-sort-manual')),
-          ),
-          ButtonSegment<AgentSortMode>(
-            value: AgentSortMode.status,
-            label: Text(tr('状态'), key: const Key('agent-sort-status')),
-          ),
-          ButtonSegment<AgentSortMode>(
-            value: AgentSortMode.connected,
-            label:
-                Text(tr('连接时间'), key: const Key('agent-sort-connected')),
-          ),
-        ],
-        selected: <AgentSortMode>{mode},
-        onSelectionChanged: (Set<AgentSortMode> picked) {
-          if (picked.isNotEmpty) onChanged(picked.first);
-        },
       ),
     );
   }
@@ -1841,7 +1861,8 @@ class _AgentsPageState extends ConsumerState<AgentsPage> {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: <Widget>[
         Padding(
-          padding: const EdgeInsets.all(AppSpacing.md),
+          padding: const EdgeInsets.fromLTRB(
+              AppSpacing.md, AppSpacing.md, AppSpacing.md, AppSpacing.xs),
           child: _MainSlot(
             agent: slot,
             hasMembers: _members.isNotEmpty,
@@ -1861,6 +1882,8 @@ class _AgentsPageState extends ConsumerState<AgentsPage> {
                     _showMemberMenu(slot, d.globalPosition),
           ),
         ),
+        // 计数行合并 (muse 2026-12-26): 计数 + 排序小下拉 +
+        // 看板开关同一行, 排序不再独占一行。
         Padding(
           padding: const EdgeInsets.symmetric(horizontal: AppSpacing.md),
           child: Row(
@@ -1870,11 +1893,17 @@ class _AgentsPageState extends ConsumerState<AgentsPage> {
                   message: _summaryText,
                   child: Text(
                     _summaryText,
+                    key: const Key('agent-count-summary'),
                     maxLines: 1,
+                    softWrap: false,
                     overflow: TextOverflow.ellipsis,
                     style: theme.textTheme.labelMedium,
                   ),
                 ),
+              ),
+              AgentSortSelector(
+                mode: _sortMode,
+                onChanged: _setSortMode,
               ),
               IconButton(
                 key: const Key('toggle-global-board-button'),
@@ -1936,64 +1965,65 @@ class _AgentsPageState extends ConsumerState<AgentsPage> {
               ],
             ),
           ),
+        // 搜索 + 只看未读同一行 (muse 2026-12-26): 与上方计数行
+        // 的排序下拉合计两行, 不再各占一行。chip 限宽省略,
+        // 英文长标签不挤爆窄栏。
         Padding(
           padding: const EdgeInsets.fromLTRB(
-              AppSpacing.md, AppSpacing.sm, AppSpacing.md, AppSpacing.xs),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
+              AppSpacing.md, AppSpacing.xs, AppSpacing.md, AppSpacing.xs),
+          child: Row(
             children: <Widget>[
-              Row(
-                children: <Widget>[
-                  Expanded(
-                    child: BorderBeam(
-                      child: TextField(
-                      decoration: InputDecoration(
-                        isDense: true,
-                        hintText: tr('搜索名字或角色'),
-                        prefixIcon: Icon(Icons.search, size: 18),
-                      ),
-                        onChanged: (String v) => setState(() => _query = v),
-                      ),
+              Expanded(
+                child: BorderBeam(
+                  child: TextField(
+                    key: const Key('agent-search-field'),
+                    decoration: InputDecoration(
+                      isDense: true,
+                      hintText: tr('搜索名字或角色'),
+                      prefixIcon: Icon(Icons.search, size: 18),
                     ),
+                    onChanged: (String v) => setState(() => _query = v),
                   ),
-                  const SizedBox(width: AppSpacing.sm),
-                  PopupMenuButton<String>(
-                    tooltip: tr('添加成员 / 创建群聊'),
-                    onSelected: _onAddMenu,
-                    itemBuilder: (_) => <PopupMenuEntry<String>>[
-                      PopupMenuItem<String>(
-                          value: 'member', child: Text(tr('添加成员'))),
-                      PopupMenuItem<String>(
-                          value: 'group', child: Text(tr('创建群聊'))),
-                    ],
-                    child: Container(
-                      width: 38,
-                      height: 38,
-                      decoration: BoxDecoration(
-                        color: AppColors.accent,
-                        borderRadius: BorderRadius.circular(AppRadius.small),
-                      ),
-                      child: const Icon(Icons.add, color: Colors.white, size: 20),
-                    ),
+                ),
+              ),
+              const SizedBox(width: AppSpacing.sm),
+              ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 108),
+                child: FilterChip(
+                  key: const Key('only-unread-chip'),
+                  visualDensity: VisualDensity.compact,
+                  materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  labelPadding: const EdgeInsets.symmetric(horizontal: 2),
+                  label: Text(
+                    _unreadTotal > 0
+                        ? trf('只看未读 {0}', <Object?>[_unreadTotal])
+                        : tr('只看未读'),
+                    maxLines: 1,
+                    softWrap: false,
+                    overflow: TextOverflow.ellipsis,
                   ),
+                  selected: _onlyUnread,
+                  onSelected: (bool v) => setState(() => _onlyUnread = v),
+                ),
+              ),
+              const SizedBox(width: AppSpacing.sm),
+              PopupMenuButton<String>(
+                tooltip: tr('添加成员 / 创建群聊'),
+                onSelected: _onAddMenu,
+                itemBuilder: (_) => <PopupMenuEntry<String>>[
+                  PopupMenuItem<String>(
+                      value: 'member', child: Text(tr('添加成员'))),
+                  PopupMenuItem<String>(
+                      value: 'group', child: Text(tr('创建群聊'))),
                 ],
-              ),
-              const SizedBox(height: AppSpacing.xs),
-              FilterChip(
-                visualDensity: VisualDensity.compact,
-                materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                label:
-                    Text(_unreadTotal > 0 ? trf('只看未读 {0}', <Object?>[_unreadTotal]) : tr('只看未读')),
-                selected: _onlyUnread,
-                onSelected: (bool v) => setState(() => _onlyUnread = v),
-              ),
-              const SizedBox(height: AppSpacing.xs),
-              // 排序切换独占一行: 与只看未读同行在窄栏溢出 (CI 实测)。
-              Align(
-                alignment: Alignment.centerLeft,
-                child: AgentSortSelector(
-                  mode: _sortMode,
-                  onChanged: _setSortMode,
+                child: Container(
+                  width: 38,
+                  height: 38,
+                  decoration: BoxDecoration(
+                    color: AppColors.accent,
+                    borderRadius: BorderRadius.circular(AppRadius.small),
+                  ),
+                  child: const Icon(Icons.add, color: Colors.white, size: 20),
                 ),
               ),
             ],
@@ -2246,6 +2276,8 @@ class _StateBadge extends StatelessWidget {
 
 /// 主聊槽位 (§4.2, 2026-12-13 紧凑化): 列表顶部一行, 小圆头像 + 名字/角色/状态,
 /// 不再占大圆面积, 左侧主要高度留给成员列表 (参考 OpenBot 左侧紧凑列表)。
+/// muse 2026-12-26: 压到与成员行同高紧凑 (头像 48->40, 标题降
+/// bodyMedium), 保留置顶标记 + 状态徽标 (空闲等)。
 class _MainSlot extends StatelessWidget {
   const _MainSlot({
     required this.agent,
@@ -2296,6 +2328,7 @@ class _MainSlot extends StatelessWidget {
         onSecondaryTapDown: onSecondaryTapDown,
         child: MovingBorder(
           child: Container(
+          key: const Key('main-slot-card'),
           padding: const EdgeInsets.symmetric(
               horizontal: AppSpacing.md, vertical: AppSpacing.sm),
           decoration: BoxDecoration(
@@ -2313,17 +2346,17 @@ class _MainSlot extends StatelessWidget {
           child: Row(
             children: <Widget>[
               Container(
-                width: 48,
-                height: 48,
-                padding: const EdgeInsets.all(3),
+                width: 40,
+                height: 40,
+                padding: const EdgeInsets.all(2),
                 decoration: BoxDecoration(
                   shape: BoxShape.circle,
                   color: AppColors.glassFill(context),
-                  border: Border.all(color: AppColors.accent, width: 2),
+                  border: Border.all(color: AppColors.accent, width: 1.5),
                 ),
-                child: VendorAvatar(vendor: vendor, name: name, size: 40),
+                child: VendorAvatar(vendor: vendor, name: name, size: 34),
               ),
-              const SizedBox(width: AppSpacing.md),
+              const SizedBox(width: AppSpacing.sm),
               Expanded(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
@@ -2332,14 +2365,26 @@ class _MainSlot extends StatelessWidget {
                       children: <Widget>[
                         Expanded(
                           child: TextEffect(name,
-                              style: theme.textTheme.titleMedium),
+                              style: theme.textTheme.bodyMedium?.copyWith(
+                                  fontWeight: FontWeight.w700)),
                         ),
+                        Tooltip(
+                          message: tr('主聊置顶'),
+                          child: const Icon(Icons.push_pin,
+                              key: Key('main-slot-pin'),
+                              size: 14,
+                              color: AppColors.accent),
+                        ),
+                        const SizedBox(width: AppSpacing.xs),
                         if (state != null) _StateBadge(state: state!),
                         if (onEdit != null)
                           IconButton(
                             tooltip: tr('编辑成员'),
                             icon: const Icon(Icons.edit_outlined, size: 16),
                             visualDensity: VisualDensity.compact,
+                            padding: EdgeInsets.zero,
+                            constraints: const BoxConstraints(
+                                minWidth: 24, minHeight: 24),
                             onPressed: onEdit,
                           ),
                       ],

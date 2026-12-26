@@ -202,7 +202,8 @@ void main() {
     expect(_agent('b').toJson()['created_at'], isNull);
   });
 
-  testWidgets('排序切换控件: 三段可见, 点选回调模式', (WidgetTester tester) async {
+  testWidgets('排序小下拉: 当前模式可见, 菜单点选回调模式',
+      (WidgetTester tester) async {
     AgentSortMode? picked;
     await tester.pumpWidget(
       MaterialApp(
@@ -214,23 +215,32 @@ void main() {
         ),
       ),
     );
+    // 三段式已收成小下拉: 无 SegmentedButton, 只显当前模式。
+    expect(find.byType(SegmentedButton<AgentSortMode>), findsNothing);
+    expect(find.byKey(const Key('agent-sort-dropdown')), findsOneWidget);
+    expect(find.byKey(const Key('agent-sort-current')), findsOneWidget);
+    expect(find.text('手动'), findsOneWidget);
+    expect(find.text('状态'), findsNothing);
+
+    await tester.tap(find.byKey(const Key('agent-sort-dropdown')));
+    await tester.pumpAndSettle();
     expect(find.byKey(const Key('agent-sort-manual')), findsOneWidget);
     expect(find.byKey(const Key('agent-sort-status')), findsOneWidget);
     expect(find.byKey(const Key('agent-sort-connected')), findsOneWidget);
-    expect(find.text('手动'), findsOneWidget);
-    expect(find.text('状态'), findsOneWidget);
-    expect(find.text('连接时间'), findsOneWidget);
-
-    await tester.tap(find.byKey(const Key('agent-sort-status')));
-    await tester.pump();
+    await tester.tap(find.byKey(const Key('agent-sort-status')),
+        warnIfMissed: false);
+    await tester.pumpAndSettle();
     expect(picked, AgentSortMode.status);
 
-    await tester.tap(find.byKey(const Key('agent-sort-connected')));
-    await tester.pump();
+    await tester.tap(find.byKey(const Key('agent-sort-dropdown')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('agent-sort-connected')),
+        warnIfMissed: false);
+    await tester.pumpAndSettle();
     expect(picked, AgentSortMode.connected);
   });
 
-  testWidgets('排序切换控件: 当前模式为选中段', (WidgetTester tester) async {
+  testWidgets('排序小下拉: 菜单勾选当前模式', (WidgetTester tester) async {
     await tester.pumpWidget(
       MaterialApp(
         home: Scaffold(
@@ -241,20 +251,31 @@ void main() {
         ),
       ),
     );
-    final SegmentedButton<AgentSortMode> button = tester.widget(
-      find.byType(SegmentedButton<AgentSortMode>),
+    expect(find.text('连接时间'), findsOneWidget);
+    await tester.tap(find.byKey(const Key('agent-sort-dropdown')));
+    await tester.pumpAndSettle();
+    final List<CheckedPopupMenuItem<AgentSortMode>> items = tester
+        .widgetList<CheckedPopupMenuItem<AgentSortMode>>(
+            find.byType(CheckedPopupMenuItem<AgentSortMode>))
+        .toList();
+    expect(items.length, 3);
+    expect(
+      items
+          .where((CheckedPopupMenuItem<AgentSortMode> i) => i.checked)
+          .single
+          .value,
+      AgentSortMode.connected,
     );
-    expect(button.selected, <AgentSortMode>{AgentSortMode.connected});
   });
 
-  testWidgets('排序切换控件: 窄栏 200px 不溢出', (WidgetTester tester) async {
+  testWidgets('排序小下拉: 窄栏 120px 不溢出', (WidgetTester tester) async {
     await tester.pumpWidget(
       MaterialApp(
         home: Scaffold(
           body: SizedBox(
-            width: 200,
+            width: 120,
             child: AgentSortSelector(
-              mode: AgentSortMode.manual,
+              mode: AgentSortMode.connected,
               onChanged: (_) {},
             ),
           ),
@@ -262,7 +283,7 @@ void main() {
       ),
     );
     expect(tester.takeException(), isNull);
-    expect(find.text('连接时间'), findsOneWidget);
+    expect(find.byKey(const Key('agent-sort-current')), findsOneWidget);
   });
 
   group('拖动手柄与整卡长按 (主人 2026-12-26)', () {

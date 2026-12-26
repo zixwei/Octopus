@@ -11,7 +11,7 @@ import 'package:octopus/widgets/account_avatar.dart';
 import 'package:octopus/widgets/chat_bubble_row.dart';
 
 /// 聊天气泡头像 (主人 2026-12-19): 自己右侧 Google 头像 (无登录回退
-/// 占位), 队员左侧官方 logo, 未知产品回退首字母绝不挂错 logo。
+/// 占位), 队员左侧官方 logo, 未知产品回退中性占位绝不挂错 logo。
 void main() {
   Widget wrap(Widget child) => MaterialApp(
         home: Scaffold(body: Align(alignment: Alignment.topLeft, child: child)),
@@ -125,7 +125,7 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('unknown teammate: initials fallback, never a wrong logo',
+  testWidgets('unknown teammate: neutral placeholder, never a wrong logo',
       (WidgetTester tester) async {
     await tester.pumpWidget(wrap(const SizedBox(
       width: 400,
@@ -138,7 +138,9 @@ void main() {
     )));
     await tester.pump();
     expect(find.byKey(const Key('teammate-chat-avatar')), findsOneWidget);
-    expect(find.text('ZU'), findsOneWidget);
+    // A5: 无 logo 露中性占位, 不拿首字母当 logo。
+    expect(find.byIcon(Icons.smart_toy_outlined), findsOneWidget);
+    expect(find.text('ZU'), findsNothing);
     expect(find.byType(Image), findsNothing);
     expect(tester.takeException(), isNull);
   });
@@ -291,16 +293,22 @@ void main() {
       expect(tester.takeException(), isNull);
     }
 
+    // A5: 无 logo 一律中性占位, 不显首字母/CJK/?。
     await pump(null, 'muse');
-    expect(find.text('MU'), findsOneWidget);
+    expect(find.byIcon(Icons.smart_toy_outlined), findsOneWidget);
+    expect(find.text('MU'), findsNothing);
     await pump('', 'xuse');
-    expect(find.text('XU'), findsOneWidget);
+    expect(find.byIcon(Icons.smart_toy_outlined), findsOneWidget);
+    expect(find.text('XU'), findsNothing);
     await pump('wuse (Muse)', 'wuse');
     expect(find.byType(Image), findsOneWidget);
+    expect(find.byIcon(Icons.smart_toy_outlined), findsNothing);
     await pump('no-such', '小明');
-    expect(find.text('小'), findsOneWidget);
+    expect(find.byIcon(Icons.smart_toy_outlined), findsOneWidget);
+    expect(find.text('小'), findsNothing);
     await pump(null, '');
-    expect(find.text('?'), findsOneWidget);
+    expect(find.byIcon(Icons.smart_toy_outlined), findsOneWidget);
+    expect(find.text('?'), findsNothing);
   });
 
   testWidgets('layout: narrow width + large text scale + long name',

@@ -23,6 +23,6 @@ void main() {
     expect(hubTaskStatusLabel('submitted'), '待处理');
     expect(hubTaskStatusLabel('failed'), '失败');
     expect(hubTaskStatusLabel('cancelled'), '已取消');
-    expect(hubTaskStatusLabel('weird'), 'weird');
+    expect(hubTaskStatusLabel('weird'), '未知状态');
   });
 }

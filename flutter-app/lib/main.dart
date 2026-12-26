@@ -961,7 +961,7 @@ class _RootGateState extends ConsumerState<RootGate> {
     final EmbeddedHubPhase phase = embeddedHub.phase;
     if (_hubProfileDeferred) {
       return _EmbeddedHubErrorPage(
-        message: tr('旧版数据认领未完成或账号目录包含链接, 本地 Hub 已保持停止, '
+        message: tr('旧版数据认领未完成或账号目录包含链接, 本机服务已保持停止, '
             '避免数据串到其他账号。请关闭占用旧目录的程序或移除链接后重试。'),
         onRetry: () => unawaited(_applyAccountProfile()),
         onUseRemote: _openRemoteForm,
@@ -969,7 +969,7 @@ class _RootGateState extends ConsumerState<RootGate> {
     }
     if (phase == EmbeddedHubPhase.failed) {
       return _EmbeddedHubErrorPage(
-        message: embeddedHub.error ?? tr('本地 Hub 启动失败'),
+        message: embeddedHub.error ?? tr('本机服务启动失败'),
         onRetry: () => unawaited(embeddedHub.restart()),
         onUseRemote: _openRemoteForm,
       );
@@ -1039,7 +1039,7 @@ class _EmbeddedHubErrorPage extends StatelessWidget {
     return Scaffold(
       body: Column(
         children: <Widget>[
-          AppTopBar(pageTitle: tr('本地 Hub')),
+          AppTopBar(pageTitle: tr('本机服务')),
           Expanded(
             child: Center(
               child: ConstrainedBox(
@@ -1050,7 +1050,7 @@ class _EmbeddedHubErrorPage extends StatelessWidget {
                     mainAxisSize: MainAxisSize.min,
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: <Widget>[
-                      Text(tr('本地 Hub 未能启动'), style: Theme.of(context).textTheme.titleLarge),
+                      Text(tr('本机服务未能启动'), style: Theme.of(context).textTheme.titleLarge),
                       const SizedBox(height: 12),
                       SelectableText(message),
                       const SizedBox(height: 20),
@@ -1058,7 +1058,7 @@ class _EmbeddedHubErrorPage extends StatelessWidget {
                       const SizedBox(height: 8),
                       TextButton(
                         onPressed: onUseRemote,
-                        child: Text(tr('改为连接远程 Hub (高级)')),
+                        child: Text(tr('改为连接远程服务器 (高级)')),
                       ),
                     ],
                   ),
@@ -1078,7 +1078,7 @@ Future<bool> confirmUseEmbeddedHub(BuildContext context) async {
   final bool? ok = await showDialog<bool>(
     context: context,
     builder: (BuildContext ctx) => AlertDialog(
-      title: Text(tr('改用本地 Hub?')),
+      title: Text(tr('改用本机服务?')),
       content: Text(tr(
           '本地 Hub 是高级自托管方式: 数据只存在这台电脑上, 与云端不互通, 云上的成员和任务不会出现在这里。确定要切换吗?')),
       actions: <Widget>[
@@ -1088,7 +1088,7 @@ Future<bool> confirmUseEmbeddedHub(BuildContext context) async {
         ),
         FilledButton(
           onPressed: () => Navigator.of(ctx).pop(true),
-          child: Text(tr('确定改用本地 Hub')),
+          child: Text(tr('确定改用本机服务')),
         ),
       ],
     ),
@@ -1096,7 +1096,7 @@ Future<bool> confirmUseEmbeddedHub(BuildContext context) async {
   return ok ?? false;
 }
 
-/// 连接远程 Hub (高级设置, 给自托管远程 Hub 的用户): 填写 Hub 地址与租户密钥,
+/// 连接远程服务器 (高级设置, 给自托管远程 Hub 的用户): 填写 Hub 地址与租户密钥,
 /// 保存后切到远程模式并用带密钥的 /agents 校验, 失败则恢复原连接方式; 支持清除凭据。
 /// 默认的内置 Hub 不经过这个表单。
 class SettingsPage extends ConsumerStatefulWidget {
@@ -1126,7 +1126,7 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
     _loadCurrent();
   }
 
-  /// 明文 http 且非本机: 租户密钥将明文传输。
+  /// 明文 http 且非本机: 访问密钥将明文传输。
   bool get _isPlainHttpNonLoopback {
     final uri = Uri.tryParse(_hubUrlController.text.trim());
     if (uri == null || uri.scheme != 'http') return false;
@@ -1159,7 +1159,7 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
     final String hubUrl = _hubUrlController.text.trim();
     final String tenantKey = _tenantKeyController.text.trim();
     if (hubUrl.isEmpty || tenantKey.isEmpty) {
-      showGlobalError(tr('请填写 Hub 地址和租户密钥'));
+      showGlobalError(tr('请填写服务器地址和访问密钥'));
       return;
     }
     setState(() {
@@ -1219,12 +1219,35 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
     widget.onCredentialsSaved?.call();
   }
 
+  /// A1: push 进来的连接页必须能退回去 (返回/取消/Esc);
+  /// 根页面 (远程无凭据) canPop 为假, 不显返回也不退。
+  void _cancel() {
+    if (_verifying) return;
+    if (Navigator.of(context).canPop()) Navigator.of(context).pop();
+  }
+
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
+    final bool canPop = Navigator.of(context).canPop();
+    return CallbackShortcuts(
+      bindings: <ShortcutActivator, VoidCallback>{
+        const SingleActivator(LogicalKeyboardKey.escape): _cancel,
+      },
+      child: Focus(
+        autofocus: true,
+        child: Scaffold(
       body: Column(
         children: <Widget>[
-          AppTopBar(pageTitle: tr('连接远程 Hub')),
+          AppTopBar(
+            pageTitle: tr('连接远程服务器'),
+            leading: canPop
+                ? IconButton(
+                    icon: const Icon(Icons.arrow_back),
+                    tooltip: tr('返回'),
+                    onPressed: _verifying ? null : _cancel,
+                  )
+                : null,
+          ),
           Expanded(
             child: Center(
               child: ConstrainedBox(
@@ -1235,18 +1258,18 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
                     mainAxisSize: MainAxisSize.min,
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: <Widget>[
-                      Text(tr('连接远程 Hub'), style: Theme.of(context).textTheme.titleLarge),
+                      Text(tr('连接远程服务器'), style: Theme.of(context).textTheme.titleLarge),
                       const SizedBox(height: 4),
-                      Text(tr('默认连接云端 Hub。高级自托管可填写自己的 Hub 地址与租户密钥。')),
+                      Text(tr('默认连接云端。高级自托管可填写自己的服务器地址与访问密钥。')),
                       const SizedBox(height: 16),
                       TextField(
                         controller: _hubUrlController,
-                        decoration: InputDecoration(labelText: tr('Hub 地址')),
+                        decoration: InputDecoration(labelText: tr('服务器地址')),
                       ),
                       if (_isPlainHttpNonLoopback) ...[
                         const SizedBox(height: 8),
                         Text(
-                          tr('注意: 该地址为明文 http 且非本机, 租户密钥将明文传输, ') +
+                          tr('注意: 该地址为明文 http 且非本机, 访问密钥将明文传输, ') +
                           tr('建议使用 https 或本机地址。'),
                           style: TextStyle(
                             color: Theme.of(context).colorScheme.error,
@@ -1256,13 +1279,13 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
                       const SizedBox(height: 12),
                       PasswordTextField(
                         controller: _tenantKeyController,
-                        labelText: tr('租户密钥'),
+                        labelText: tr('访问密钥'),
                       ),
                       const SizedBox(height: 12),
                       TextField(
                         controller: _tenantIdController,
                         decoration: InputDecoration(
-                          labelText: tr('租户 ID (预算页用, 可空)'),
+                          labelText: tr('团队编号 (可空)'),
                         ),
                       ),
                       const SizedBox(height: 20),
@@ -1276,6 +1299,13 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
                               )
                             : Text(tr('保存并验证')),
                       ),
+                      if (canPop) ...<Widget>[
+                        const SizedBox(height: 8),
+                        TextButton(
+                          onPressed: _verifying ? null : _cancel,
+                          child: Text(tr('取消')),
+                        ),
+                      ],
                       const SizedBox(height: 8),
                       TextButton(
                         onPressed: _verifying ? null : _clear,
@@ -1285,7 +1315,7 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
                           widget.onUseEmbedded != null)
                         TextButton(
                           onPressed: _verifying ? null : widget.onUseEmbedded,
-                          child: Text(tr('高级: 改用本地 Hub')),
+                          child: Text(tr('高级: 改用本机服务')),
                         ),
                     ],
                   ),
@@ -1294,6 +1324,8 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
             ),
           ),
         ],
+      ),
+        ),
       ),
     );
   }
@@ -1956,12 +1988,12 @@ class _MainShellState extends ConsumerState<MainShell> {
           hubPhase == EmbeddedHubPhase.stopped ||
           hubPhase == EmbeddedHubPhase.idle);
   if (hubDown) {
-    return (tr('未连接'), AppColors.statusRed, trf('Hub 未连接: {0}', <Object?>[embeddedHubPhaseLabel(hubPhase)]));
+    return (tr('未连接'), AppColors.statusRed, trf('未连接: {0}', <Object?>[embeddedHubPhaseLabel(hubPhase)]));
   }
   // 连的是什么: 云端直连 / 本地 Hub 经隧道对外 / 纯本地 Hub。
   final String via = hubMode == HubMode.remote
-      ? tr('云端 Hub')
-      : (tunnelOn && tunnelPhase == TunnelPhase.connected ? tr('隧道') : tr('本地 Hub'));
+      ? tr('云端')
+      : (tunnelOn && tunnelPhase == TunnelPhase.connected ? tr('隧道') : tr('本机服务'));
   if (sse == EventStreamStatus.disconnected) {
     // Hub 在跑但实时连接断了: 已连接但无法正常使用 -> 黄灯。
     return (tr('连接异常'), AppColors.statusAmber, trf('{0} 实时连接已断开', <Object?>[via]));
@@ -1976,17 +2008,17 @@ class _MainShellState extends ConsumerState<MainShell> {
   // 也不能把正常云端直连报成「隧道未启动」黄灯。
   final bool tunnelMatters = hubMode == HubMode.embedded && tunnelOn;
   if (tunnelMatters && tunnelPhase == TunnelPhase.starting) {
-    return (tr('隧道连接中'), AppColors.statusAmber, tr('Hub 已连接, 远程隧道正在连接'));
+    return (tr('隧道连接中'), AppColors.statusAmber, tr('已连接, 远程隧道正在连接'));
   }
   if (tunnelMatters && tunnelPhase == TunnelPhase.off) {
     // 开关开着但隧道没跑起来 (tunnelStatusLabel 的「未启动」):
     // 已连接但外部 agent 进不来, 黄灯, 不能报一切正常。
-    return (tr('隧道未启动'), AppColors.statusAmber, tr('Hub 已连接, 但远程隧道未启动, 外部 agent 连不上'));
+    return (tr('隧道未启动'), AppColors.statusAmber, tr('已连接, 但远程隧道未启动, 外部队员连不上'));
   }
   if (tunnelMatters &&
       (tunnelPhase == TunnelPhase.failed ||
           tunnelPhase == TunnelPhase.reconnecting)) {
-    return (tr('隧道异常'), AppColors.statusAmber, tr('Hub 已连接, 但远程隧道异常, 外部 agent 可能连不上'));
+    return (tr('隧道异常'), AppColors.statusAmber, tr('已连接, 但远程隧道异常, 外部队员可能连不上'));
   }
   return (trf('已连接 · {0}', <Object?>[via]), AppColors.statusGreen, trf('已连接 {0}, 一切正常', <Object?>[via]));
 }
@@ -2626,7 +2658,7 @@ class SettingsPanel extends ConsumerStatefulWidget {
   final String? streamError;
   final UpdateService updates;
 
-  /// 远程: 重新配对; 内嵌: 打开"连接远程 Hub"表单。
+  /// 远程: 重新配对; 内嵌: 打开"连接远程服务器"表单。
   final VoidCallback onRepair;
   final HubMode hubMode;
   final VoidCallback? onUseEmbedded;
@@ -2792,7 +2824,8 @@ class _SettingsPanelState extends ConsumerState<SettingsPanel> {
   Widget _billingPurchase() {
     final BillingPurchaseState b = _billing;
     final List<Widget> children = <Widget>[];
-    if (b.plans != null && b.plans!.plans.isNotEmpty) {
+    // A6: 收款未开放时套餐下拉收起, 只留禁用按钮说明。
+    if (b.gateOpen && b.plans != null && b.plans!.plans.isNotEmpty) {
       children.add(Row(
         children: <Widget>[
           Expanded(child: Text(tr('选择套餐'))),
@@ -2830,12 +2863,19 @@ class _SettingsPanelState extends ConsumerState<SettingsPanel> {
             onPressed: _verifyCredit, child: Text(tr('再次核验'))));
       case BillingPurchasePhase.failed:
         if (b.error != null) children.add(Text(b.error!));
-        children.add(FilledButton(
-            onPressed: () {
-              setState(() => _billing = BillingPurchaseMachine.retry(_billing));
-              _loadBillingPlans();
-            },
-            child: Text(tr('购买失败, 重试'))));
+        if (b.plans != null && !b.gateOpen) {
+          // A6: 已知收款未开放, 不再显可点的购买重试。
+          children.add(FilledButton(
+              onPressed: null, child: Text(tr('收款未开放'))));
+        } else {
+          children.add(FilledButton(
+              onPressed: () {
+                setState(
+                    () => _billing = BillingPurchaseMachine.retry(_billing));
+                _loadBillingPlans();
+              },
+              child: Text(tr('重新加载套餐'))));
+        }
       case BillingPurchasePhase.idle:
         children.add(FilledButton(
           onPressed:
@@ -3002,10 +3042,13 @@ class _SettingsPanelState extends ConsumerState<SettingsPanel> {
                 children: <Widget>[
                   if (loginController.needsAvatarRefresh)
                     FilledButton(
-                      onPressed: () {
-                        Navigator.of(context).pop();
-                        unawaited(loginController.signInWithGoogle());
-                      },
+                      // A6: Google 登录未配置时禁用, 不先关设置再扑空。
+                      onPressed: loginController.configured
+                          ? () {
+                              Navigator.of(context).pop();
+                              unawaited(loginController.signInWithGoogle());
+                            }
+                          : null,
                       child: Text(tr('重新登录刷新头像')),
                     ),
                   if (loginController.needsAvatarBackfill)
@@ -3027,18 +3070,26 @@ class _SettingsPanelState extends ConsumerState<SettingsPanel> {
           ]);
         }
         return _group(tr('账号'), <Widget>[
-          Text(tr('未登录 · 本地模式 (内置 Hub 不需要登录)')),
+          Text(tr('未登录 · 本地模式 (本机服务不需要登录)')),
           const SizedBox(height: AppSpacing.sm),
           Align(
             alignment: Alignment.centerLeft,
             child: FilledButton(
-              onPressed: () {
-                Navigator.of(context).pop();
-                unawaited(loginController.openLoginPage());
-              },
+              key: const Key('settings-google-login'),
+              // A6: Google 登录未配置时禁用收起, 下面给用户话说明。
+              onPressed: loginController.configured
+                  ? () {
+                      Navigator.of(context).pop();
+                      unawaited(loginController.openLoginPage());
+                    }
+                  : null,
               child: Text(tr('使用 Google 登录…')),
             ),
           ),
+          if (!loginController.configured) ...<Widget>[
+            const SizedBox(height: AppSpacing.sm),
+            Text(tr('Google 登录尚未配置, 可先本地使用')),
+          ],
         ]);
       },
     );
@@ -3190,16 +3241,16 @@ class _SettingsPanelState extends ConsumerState<SettingsPanel> {
   Widget _advancedGroup() {
     final bool embedded = widget.hubMode == HubMode.embedded;
     return _group(tr('高级设置'), <Widget>[
-      Text(embedded ? tr('连接方式: 本机内置 Hub (高级自托管)') : tr('连接方式: 云端 Hub (默认)')),
+      Text(embedded ? tr('连接方式: 本机服务 (高级自托管)') : tr('连接方式: 云端 (默认)')),
       if (embedded)
         ListenableBuilder(
           listenable: embeddedHub,
           builder: (BuildContext context, _) =>
-              Text(trf('内置 Hub: {0}', <Object?>[embeddedHubPhaseLabel(embeddedHub.phase)])),
+              Text(trf('本机服务: {0}', <Object?>[embeddedHubPhaseLabel(embeddedHub.phase)])),
         )
       else ...<Widget>[
-        Text(trf('Hub 地址: {0}', <Object?>[_hubUrl]), overflow: TextOverflow.ellipsis),
-        Text(trf('租户 ID: {0}', <Object?>[_tenantId.isEmpty ? tr('未填写') : _tenantId]),
+        Text(trf('服务器地址: {0}', <Object?>[_hubUrl]), overflow: TextOverflow.ellipsis),
+        Text(trf('团队编号: {0}', <Object?>[_tenantId.isEmpty ? tr('未填写') : _tenantId]),
             overflow: TextOverflow.ellipsis),
       ],
       Tooltip(
@@ -3215,20 +3266,20 @@ class _SettingsPanelState extends ConsumerState<SettingsPanel> {
           if (embedded && widget.onRestartEmbedded != null)
             OutlinedButton(
               onPressed: widget.onRestartEmbedded,
-              child: Text(tr('重启内置 Hub')),
+              child: Text(tr('重启本机服务')),
             ),
           if (embedded)
             TextButton(onPressed: _openHubLogs, child: Text(tr('打开日志文件夹'))),
           OutlinedButton(
             onPressed: widget.onRepair,
-            child: Text(embedded ? tr('连接远程 Hub…') : tr('重新配对')),
+            child: Text(embedded ? tr('连接远程服务器…') : tr('重新配对')),
           ),
           if (!kEmbeddedHubDisabled &&
               !embedded &&
               widget.onUseEmbedded != null)
             FilledButton(
               onPressed: widget.onUseEmbedded,
-              child: Text(tr('高级: 改用本地 Hub')),
+              child: Text(tr('高级: 改用本机服务')),
             ),
         ],
       ),
@@ -3393,7 +3444,7 @@ class _SettingsPanelState extends ConsumerState<SettingsPanel> {
                                     ? null
                                     : () => _showSubscription(
                                         valid.isEmpty ? agents.first : valid.first),
-                                child: Text(tr('续费')),
+                                child: Text(tr('查看订阅详情')),
                               ),
                               const SizedBox(height: AppSpacing.sm),
                               _billingPurchase(),
@@ -3644,7 +3695,7 @@ class _HubConfigRecoveryPage extends StatelessWidget {
     return Scaffold(
       body: Column(
         children: <Widget>[
-          AppTopBar(pageTitle: tr('连接远程 Hub')),
+          AppTopBar(pageTitle: tr('连接远程服务器')),
           Expanded(
             child: Center(
               child: ConstrainedBox(
@@ -3655,23 +3706,23 @@ class _HubConfigRecoveryPage extends StatelessWidget {
                     mainAxisSize: MainAxisSize.min,
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: <Widget>[
-                      Text(tr('远程 Hub 配置读不到'),
+                      Text(tr('远程连接配置读不到'),
                           style: Theme.of(context).textTheme.titleLarge),
                       const SizedBox(height: 12),
                       SelectableText(url != null && url.isNotEmpty
-                          ? trf('更新后没能读到已保存的远程 Hub 配置, 已停在这里, 没有切换到本地空 Hub。上次连接的 Hub: {0}', <Object?>[url])
-                          : tr('更新后没能读到已保存的 Hub 配置, 已停在这里, 没有切换到本地空 Hub。')),
+                          ? trf('更新后没能读到已保存的远程连接配置, 已停在这里, 没有切换到本机空服务。上次连接的服务器: {0}', <Object?>[url])
+                          : tr('更新后没能读到已保存的连接配置, 已停在这里, 没有切换到本机空服务。')),
                       const SizedBox(height: 20),
                       FilledButton(
                         onPressed: () => unawaited(onRestore()),
-                        child: Text(tr('一键恢复上次的远程 Hub')),
+                        child: Text(tr('一键恢复上次的远程连接')),
                       ),
                       const SizedBox(height: 8),
                       TextButton(onPressed: onRetry, child: Text(tr('重试读取配置'))),
                       if (!kEmbeddedHubDisabled)
                         TextButton(
                           onPressed: () => unawaited(onUseEmbedded()),
-                          child: Text(tr('高级: 改用本地 Hub')),
+                          child: Text(tr('高级: 改用本机服务')),
                         ),
                     ],
                   ),

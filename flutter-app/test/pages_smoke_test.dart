@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:octopus/core/agent_sort.dart';
 import 'package:octopus/core/api_client.dart';
 import 'package:octopus/core/event_stream.dart';
 import 'package:octopus/theme/app_theme.dart' show GlassPanel;
@@ -1181,6 +1182,25 @@ void main() {
     expect(find.text('0 运行中 · 1 空闲 · 0 等批准 · 0 离线'), findsOneWidget);
     // 添加成员入口不丢 (底部行)。
     expect(find.text('添加成员'), findsOneWidget);
+    // muse 2026-12-26 两行头: 计数+排序下拉同一行, 搜索+只看
+    // 未读同一行, 无三段式; 主卡紧凑同高保留置顶标记。
+    expect(find.byType(SegmentedButton<AgentSortMode>), findsNothing);
+    final double countDy =
+        tester.getCenter(find.byKey(const Key('agent-count-summary'))).dy;
+    final double sortDy =
+        tester.getCenter(find.byKey(const Key('agent-sort-dropdown'))).dy;
+    expect((sortDy - countDy).abs(), lessThan(20));
+    final double searchDy =
+        tester.getCenter(find.byKey(const Key('agent-search-field'))).dy;
+    final double chipDy =
+        tester.getCenter(find.byKey(const Key('only-unread-chip'))).dy;
+    expect(searchDy, greaterThan(countDy));
+    expect((chipDy - searchDy).abs(), lessThan(24));
+    expect(find.byKey(const Key('main-slot-pin')), findsOneWidget);
+    expect(
+      tester.getSize(find.byKey(const Key('main-slot-card'))).height,
+      lessThanOrEqualTo(58),
+    );
   });
 
   testWidgets('ConnectorsPage renders the connector list',

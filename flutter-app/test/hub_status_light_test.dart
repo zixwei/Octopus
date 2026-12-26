@@ -14,7 +14,7 @@ void main() {
       tunnelOn: false,
       tunnelPhase: TunnelPhase.off,
     );
-    expect(ok.$1, '已连接 · 本地 Hub');
+    expect(ok.$1, '已连接 · 本机服务');
     expect(ok.$2, AppColors.statusGreen);
 
     final down = hubStatusView(
@@ -129,7 +129,7 @@ void main() {
       tunnelOn: false,
       tunnelPhase: TunnelPhase.off,
     );
-    expect(remoteOk.$1, '已连接 · 云端 Hub');
+    expect(remoteOk.$1, '已连接 · 云端');
     expect(remoteOk.$2, AppColors.statusGreen);
   });
 
@@ -149,7 +149,7 @@ void main() {
         tunnelOn: true,
         tunnelPhase: phase,
       );
-      expect(cloud.$1, '已连接 · 云端 Hub');
+      expect(cloud.$1, '已连接 · 云端');
       expect(cloud.$2, AppColors.statusGreen);
     }
 
