@@ -1,5 +1,5 @@
 {
-  "notes": "0.1.97: 19-item batch - Hub traffic/message reliability (SSE push, cursor reconcile, wake budget, ETag/304 client fix #430/#436/#437), complete/void deadlock fix (#433), metrics and envelope (#439/#440), restore-drill verifier and cost/routing (#438), plus #425/#426/#428/#429/#431/#432/#434/#435. Reconnect cloud Hub after update.",
+  "notes": "0.1.97: 19-item batch - secret hardening/mirror idempotency/VM onboarding (#425), subscription purchase entry fail-closed (#426), protocol v1 envelope/MCP/cost/routing/alerts/drill (#428), ledger/audit entry + push health (#429), SSE push + reply closure + dual-run reconcile (#430), connector form/token expiry/health (#431), mirror/vault/presence wiring (#432), lead may complete deadlocked in_review card (#433), alert grading + MCP confirm timeout (#434), PWA glass UI upgrade (#435), /tasks/{id}/messages ETag/304 (#436), client ETag retain on invalidation - zero-304 root fix (#437), restore-drill verifier + cost calls/routing (#438), observability metrics/health/alert dedup (#439), message envelope v1 schema (#440). Reconnect cloud Hub after update.",
   "version": "0.1.97",
   "windows_sha256": "76f3d6c6d99beabc565ffb16659ddaf9c36e09208bc4cbbfd9425aa949c4da23",
   "windows_size_mb": 52.5,
